@@ -29,6 +29,7 @@
         "languages": ["SimpChinese"],
         "installMode": "currentUser",
         "compression": "lzma",
+        "installerIcon": "icons/icon.ico",
         "installerHooks": "./nsis/hooks.nsh"
       }
     }
