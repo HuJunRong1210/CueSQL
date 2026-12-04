@@ -22,7 +22,8 @@
 
 - **极速轻量与原生 Win11 Fluent 美学**
   - 严格零前端框架（纯原生 HTML / CSS / JS），CodeMirror 6 与 Tailwind 样式产物已离线内置于 [`ui/vendor/`](ui/vendor/)，安装包小巧、冷启动秒开。
-  - 内置 **7 套主题配色**（纯白 `light`、深邃灰黑 `dark`、纯黑暗夜 `pure-black`、护眼暖纸 `warm-paper`、海洋蔚蓝 `ocean-blue`、薄荷青翠 `mint-forest`、薄雾淡紫 `lavender-mist`），支持 Windows 11 DWM 原生标题栏自动染色、系统缩放适配与位置钳位记忆。
+  - 内置 **7 套主题配色**（纯白 `light`、深邃灰黑 `dark`、纯黑暗夜 `pure-black`、护眼暖纸 `warm-paper`、海洋蔚蓝 `ocean-blue`、薄荷青翠 `mint-forest`、薄雾淡紫 `lavender-mist`），支持 Windows 11 DWM 原生标题栏自动染色、全 `rem` 等比系统缩放、等宽数字对齐（`tabular-nums`）、全局 `:focus-visible` 无障碍焦点环与 `prefers-reduced-motion` 减弱动态兼容。
+  - 采用 **双轨全键盘空间导航（`spatial-nav.js`）**：严格放行 CodeMirror 编辑器、输入框与下拉框原生按键，库表树支持方向键/`Home`/`End` 展开与跳回父库，其余按钮、主题网格、分段开关与弹窗支持二维 `↑ ↓ ← →` 几何最近邻寻路，弹窗关闭后自动归还编辑器焦点并防止快捷键叠窗。
 
 - **正常 / 只读 / 沙盒三态安全模式**
   - 一键切换 **正常（Normal）/ 只读（ReadOnly）/ 沙盒（Sandbox）** 三种执行模式，并与红（重要库）/ 绿（练习库）环境标签安全联动。
@@ -40,7 +41,7 @@
 
 - **离线可用、集中存储与零残留卸载**
   - 全数据集中保存在安装目录旁的 `data/` 目录中（Linux `.AppImage` 位于同级 `CueSQL_data/`），WebView2 缓存统一重定向至 `data/wv/`，绝不污染系统用户目录；连接密码采用本地随机主密钥与 `aes-gcm` 加密存储。
-  - 内置「数据与存储」管理面板，可视化统计缓存、SQL 历史与临时文件占比并支持安全分类清理（保护 `.master.key` 与 `connections.json` 不被误删）。
+  - 内置「数据与存储」统一垂直滚动管理面板，可视化统计缓存、SQL 历史与临时文件占比并支持安全分类清理（保护 `.master.key` 与 `connections.json` 不被误删）。
   - Windows NSIS 安装包自带保护机制：拦截磁盘根目录及受保护系统目录安装；同路径覆盖升级自动保留 `data/`；更换安装盘符时安全复制迁移 `data/`；仅在主动卸载时零残留清理 `data/` 且绝不递归误删外部目录。
 
 ---
@@ -66,8 +67,8 @@
 
 ### 获取安装包
 
-前往 [GitHub Releases](https://github.com/HuJunRong1210/CueSQL/releases) 下载对应平台最新安装包（当前里程碑版本 **`v2.0.0`**）：
-- **Windows**：`CueSQL_2.0.0_x64-setup.exe`（NSIS 中文向导安装版，自动创建快捷方式与数据目录）
+前往 [GitHub Releases](https://github.com/HuJunRong1210/CueSQL/releases) 下载对应平台最新安装包（当前最新版本 **`v2.1.0`**，基于 [MIT License](LICENSE) 于 `v2.0.0` 起正式开源）：
+- **Windows**：`CueSQL_2.1.0_x64-setup.exe`（NSIS 中文向导安装版，自动创建快捷方式与数据目录）
 - **Linux**：`.AppImage` / `.deb`
 
 ### 国内网络与手动更新说明
@@ -122,7 +123,7 @@ cargo tauri build
 | `F1` | 打开 82 条离线 SQL 语法速查表 |
 | `Ctrl + L` | 查看当前会话高频命令学习总结 |
 | `Ctrl + ,` | 打开设置中心 |
-| `Ctrl + Q` | 安全退出（沙盒未提交变更拦截提醒） |
+| `↑ ↓ ← →` | 编辑器外支持全界面二维空间导航；库表树内展开/折叠/跳回父库；编辑区/输入框保持原生光标 |
 
 ---
 

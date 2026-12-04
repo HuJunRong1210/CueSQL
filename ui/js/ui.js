@@ -31,12 +31,65 @@ import {
   checkForUpdatesInteractive,
   scheduleStartupUpdateCheck,
 } from "./updater.js";
+import { initSpatialNavigation } from "./spatial-nav.js";
 
 const $ = (id) => document.getElementById(id);
 
 let contextTarget = null;
 let expandedDbs = new Set();
 let expandedTables = new Set();
+let isLoadingMetadata = false;
+let metadataLoadTimer = null;
+
+function isNativeTextOrSelectControl(target) {
+  if (!target || !(target instanceof Element)) return false;
+  return Boolean(target.closest('.cm-editor, input, textarea, select, [contenteditable="true"]'));
+}
+
+function bindKeyboardActivatable(el, onActivate) {
+  el.setAttribute("role", "button");
+  el.tabIndex = 0;
+  el.addEventListener("keydown", (ev) => {
+    if (isNativeTextOrSelectControl(ev.target)) return;
+    if (ev.key === "Enter" || ev.key === " ") {
+      ev.preventDefault();
+      onActivate(ev);
+    }
+  });
+}
+
+function beginMetadataLoading() {
+  isLoadingMetadata = true;
+  if (metadataLoadTimer) clearTimeout(metadataLoadTimer);
+  metadataLoadTimer = setTimeout(() => {
+    if (isLoadingMetadata) {
+      isLoadingMetadata = false;
+      renderSchemaTree();
+    }
+  }, 10000);
+}
+
+function finishMetadataLoading() {
+  isLoadingMetadata = false;
+  if (metadataLoadTimer) {
+    clearTimeout(metadataLoadTimer);
+    metadataLoadTimer = null;
+  }
+}
+
+async function refreshSchemaMetadata() {
+  if (!appState.activeConnection) return;
+  beginMetadataLoading();
+  renderSchemaTree();
+  setStatus("正在刷新元数据...");
+  try {
+    await api.refreshMetadata();
+  } catch (e) {
+    finishMetadataLoading();
+    renderSchemaTree();
+    showMessageDialog("刷新元数据失败", String(e));
+  }
+}
 
 let activeErrorDoctorState = null;
 let activeDangerTarget = null;
@@ -78,6 +131,10 @@ function showMessageDialog(title, text, isError = true) {
   const pre = $("msg-pre");
   pre.textContent = text;
   pre.classList.toggle("info", !isError);
+  const copyBtn = $("btn-msg-copy");
+  if (copyBtn) {
+    copyBtn.textContent = "复制内容";
+  }
   $("dlg-message").showModal();
 }
 
@@ -94,8 +151,9 @@ function escapeHtml(s) {
 
 const SVG_PLAY = `<svg class="toolbar-svg" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path d="M5.5 4.2C5.5 3.6 6.16 3.23 6.67 3.55L15.42 9.05C15.9 9.35 15.9 10.05 15.42 10.35L6.67 15.85C6.16 16.17 5.5 15.8 5.5 15.2V4.2Z"/></svg>`;
 const SVG_STOP = `<svg class="toolbar-svg" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><rect x="5" y="5" width="10" height="10" rx="2"/></svg>`;
-const SVG_DB = `<svg class="tree-svg" viewBox="0 0 16 16" fill="none" aria-hidden="true"><ellipse cx="8" cy="4" rx="5" ry="2" stroke="currentColor" stroke-width="1.3"/><path d="M3 4V12C3 13.1 5.24 14 8 14C10.76 14 13 13.1 13 12V4M3 8C3 9.1 5.24 10 8 10C10.76 10 13 9.1 13 8" stroke="currentColor" stroke-width="1.3"/></svg>`;
-const SVG_TABLE = `<svg class="tree-svg" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="2.2" y="2.8" width="11.6" height="10.4" rx="1.6" stroke="currentColor" stroke-width="1.3"/><path d="M2.2 6.5H13.8M6.5 6.5V13.2" stroke="currentColor" stroke-width="1.2"/></svg>`;
+const SVG_DB = `<svg class="tree-svg" viewBox="0 0 16 16" fill="none" aria-hidden="true"><ellipse cx="8" cy="4" rx="5" ry="2" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/><path d="M3 4V12C3 13.1 5.24 14 8 14C10.76 14 13 13.1 13 12V4M3 8C3 9.1 5.24 10 8 10C10.76 10 13 9.1 13 8" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+const SVG_TABLE = `<svg class="tree-svg" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="2.2" y="2.8" width="11.6" height="10.4" rx="1.6" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/><path d="M2.2 6.5H13.8M6.5 6.5V13.2" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+const SVG_EMPTY_CAT = `<svg class="empty-cat-svg" viewBox="0 0 32 32" fill="none" aria-hidden="true"><path d="M20.5 7.5C18.5 6.3 15.7 5.9 12.8 6.8C8.8 8 6.8 11.8 7 16C7.3 21.3 11.4 24.5 16.5 24.2C19.3 24 21.7 22.6 22.8 20" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/><path d="M13 14.5L12.6 11.2L15.6 13.1H19.4L22.4 11.2L22 14.5C23.1 15.7 23.6 17.3 23 19C22.2 21 19.8 22 17.5 22C15.2 22 12.8 21 12 19C11.4 17.3 11.9 15.7 13 14.5Z" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/><path d="M14.7 16.7C15.1 16.2 15.7 16.2 16.1 16.7M18.9 16.7C19.3 16.2 19.9 16.2 20.3 16.7" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 
 function updateRunButtonUI(executing) {
   appState.isExecuting = executing;
@@ -271,6 +329,7 @@ function updateConnectionUI() {
       isExecuting: false,
       envTag: "",
     });
+    if (!getActiveTab()?.result) renderResult(null);
     return;
   }
 
@@ -285,6 +344,7 @@ function updateConnectionUI() {
   if (conn.safetyState) {
     updateSafetyUI(conn.safetyState);
   }
+  if (!getActiveTab()?.result) renderResult(null);
 }
 
 function renderDatabaseSelector() {
@@ -301,9 +361,52 @@ function renderDatabaseSelector() {
   }
 }
 
-function renderSchemaTree() {
+function focusTreeItemByKey(container, treeKey) {
+  if (!treeKey) return;
+  const target = container.querySelector(`[data-tree-key="${CSS.escape(treeKey)}"]`);
+  if (target) {
+    target.focus();
+    target.scrollIntoView({ block: "nearest" });
+  }
+}
+
+function focusAdjacentTreeItem(container, currentKey, delta) {
+  const items = Array.from(container.querySelectorAll('[role="treeitem"]'));
+  if (!items.length) return;
+  const idx = items.findIndex((el) => el.dataset.treeKey === currentKey);
+  if (idx < 0) {
+    const fallback = delta >= 0 ? items[0] : items[items.length - 1];
+    fallback?.focus();
+    fallback?.scrollIntoView({ block: "nearest" });
+    return;
+  }
+  const next = items[Math.min(items.length - 1, Math.max(0, idx + delta))];
+  if (next) {
+    next.focus();
+    next.scrollIntoView({ block: "nearest" });
+  }
+}
+
+function focusEdgeTreeItem(container, edge) {
+  const items = Array.from(container.querySelectorAll('[role="treeitem"]'));
+  if (!items.length) return;
+  const target = edge === "first" ? items[0] : items[items.length - 1];
+  if (target) {
+    target.focus();
+    target.scrollIntoView({ block: "nearest" });
+  }
+}
+
+function renderSchemaTree(restoreFocusKey = null) {
   const container = $("schema-tree");
+  const focusKeyToRestore =
+    restoreFocusKey ||
+    (document.activeElement && container.contains(document.activeElement)
+      ? document.activeElement.dataset?.treeKey || null
+      : null);
+
   if (!appState.activeConnection) {
+    container.setAttribute("aria-busy", "false");
     container.innerHTML = `
       <div class="empty-hint">
         <p>尚未连接 MySQL。</p>
@@ -312,14 +415,50 @@ function renderSchemaTree() {
     return;
   }
 
+  if (isLoadingMetadata) {
+    container.setAttribute("aria-busy", "true");
+    container.innerHTML = `
+      <div class="empty-hint empty-loading" role="status">
+        <span class="loading-spinner" aria-hidden="true"></span>
+        <span>正在加载数据库结构元数据…</span>
+      </div>`;
+    return;
+  }
+
+  container.setAttribute("aria-busy", "false");
   const dbs = appState.metadata?.databases || [];
   if (dbs.length === 0) {
-    container.innerHTML = `<div class="empty-hint">正在异步加载元数据，或当前实例暂无可见数据库...</div>`;
+    container.innerHTML = `
+      <div class="empty-hint">
+        <p>当前实例暂无可见数据库，或账号暂无查看权限。</p>
+        <div class="empty-actions">
+          <button id="btn-empty-refresh-meta" type="button" class="btn btn-sm btn-ghost">刷新元数据</button>
+        </div>
+      </div>`;
+    $("btn-empty-refresh-meta")?.addEventListener("click", refreshSchemaMetadata);
     return;
   }
 
   container.innerHTML = "";
   const activeDb = appState.activeConnection?.database;
+
+  const toggleTableExpand = async (db, table, key, focusKey) => {
+    if (expandedTables.has(key)) {
+      expandedTables.delete(key);
+    } else {
+      expandedTables.add(key);
+      if (!appState.metadata.columns?.[key]) {
+        try {
+          const cols = await api.fetchTableColumns(db, table);
+          appState.metadata.columns[key] = cols;
+          updateEditorSchema(appState.metadata, appState.activeConnection?.database);
+        } catch (e) {
+          setStatus(`加载表字段失败: ${e}`);
+        }
+      }
+    }
+    renderSchemaTree(focusKey);
+  };
 
   for (const db of dbs) {
     const dbWrap = document.createElement("div");
@@ -328,43 +467,113 @@ function renderSchemaTree() {
     const dbRow = document.createElement("div");
     dbRow.className = "tree-db-row" + (db === activeDb ? " active-db" : "");
     const isExpanded = expandedDbs.has(db);
-    dbRow.innerHTML = `<span class="tree-chevron ${isExpanded ? "expanded" : ""}">▸</span>${SVG_DB}<span class="tree-node-name">${escapeHtml(db)}</span>`;
+    const dbKey = `db:${db}`;
+    dbRow.setAttribute("role", "treeitem");
+    dbRow.setAttribute("aria-expanded", isExpanded ? "true" : "false");
+    dbRow.tabIndex = 0;
+    dbRow.dataset.treeKey = dbKey;
+    dbRow.innerHTML = `<span class="tree-chevron ${isExpanded ? "expanded" : ""}" aria-hidden="true">▸</span>${SVG_DB}<span class="tree-node-name">${escapeHtml(db)}</span>`;
     dbRow.addEventListener("click", () => {
       if (expandedDbs.has(db)) expandedDbs.delete(db);
       else expandedDbs.add(db);
-      renderSchemaTree();
+      renderSchemaTree(dbKey);
     });
     dbRow.addEventListener("dblclick", async () => {
       await switchDatabase(db);
+    });
+    dbRow.addEventListener("keydown", async (ev) => {
+      if (isNativeTextOrSelectControl(ev.target)) return;
+      if (ev.key === "Enter" || ev.key === " ") {
+        ev.preventDefault();
+        if (expandedDbs.has(db)) expandedDbs.delete(db);
+        else expandedDbs.add(db);
+        renderSchemaTree(dbKey);
+      } else if (ev.key === "ArrowRight") {
+        ev.preventDefault();
+        if (!expandedDbs.has(db)) {
+          expandedDbs.add(db);
+          renderSchemaTree(dbKey);
+        } else {
+          const firstChild = dbWrap.querySelector(".tree-table-row[role='treeitem']");
+          if (firstChild) {
+            firstChild.focus();
+            firstChild.scrollIntoView({ block: "nearest" });
+          }
+        }
+      } else if (ev.key === "ArrowLeft") {
+        ev.preventDefault();
+        if (expandedDbs.has(db)) {
+          expandedDbs.delete(db);
+          renderSchemaTree(dbKey);
+        }
+      } else if (ev.key === "ArrowDown") {
+        ev.preventDefault();
+        focusAdjacentTreeItem(container, dbKey, 1);
+      } else if (ev.key === "ArrowUp") {
+        ev.preventDefault();
+        focusAdjacentTreeItem(container, dbKey, -1);
+      } else if (ev.key === "Home") {
+        ev.preventDefault();
+        focusEdgeTreeItem(container, "first");
+      } else if (ev.key === "End") {
+        ev.preventDefault();
+        focusEdgeTreeItem(container, "last");
+      }
     });
     dbWrap.appendChild(dbRow);
 
     if (isExpanded) {
       const tablesWrap = document.createElement("div");
       tablesWrap.className = "tree-tables";
+      tablesWrap.setAttribute("role", "group");
       const tables = appState.metadata?.tables?.[db] || [];
       for (const table of tables) {
         const key = `${db}.${table}`;
+        const tKey = `table:${key}`;
         const tExpanded = expandedTables.has(key);
         const tRow = document.createElement("div");
         tRow.className = "tree-table-row";
-        tRow.innerHTML = `<span class="tree-chevron ${tExpanded ? "expanded" : ""}">▸</span>${SVG_TABLE}<span class="tree-node-name">${escapeHtml(table)}</span>`;
-        tRow.addEventListener("click", async () => {
-          if (expandedTables.has(key)) {
-            expandedTables.delete(key);
-          } else {
-            expandedTables.add(key);
-            if (!appState.metadata.columns?.[key]) {
-              try {
-                const cols = await api.fetchTableColumns(db, table);
-                appState.metadata.columns[key] = cols;
-                updateEditorSchema(appState.metadata, appState.activeConnection?.database);
-              } catch (e) {
-                setStatus(`加载表字段失败: ${e}`);
+        tRow.setAttribute("role", "treeitem");
+        tRow.setAttribute("aria-expanded", tExpanded ? "true" : "false");
+        tRow.tabIndex = 0;
+        tRow.dataset.treeKey = tKey;
+        tRow.dataset.parentDb = dbKey;
+        tRow.innerHTML = `<span class="tree-chevron ${tExpanded ? "expanded" : ""}" aria-hidden="true">▸</span>${SVG_TABLE}<span class="tree-node-name">${escapeHtml(table)}</span>`;
+        tRow.addEventListener("click", () => toggleTableExpand(db, table, key, tKey));
+        tRow.addEventListener("keydown", async (ev) => {
+          if (isNativeTextOrSelectControl(ev.target)) return;
+          if (ev.key === "Enter" || ev.key === " ") {
+            ev.preventDefault();
+            await toggleTableExpand(db, table, key, tKey);
+          } else if (ev.key === "ArrowRight") {
+            ev.preventDefault();
+            if (!tExpanded) {
+              await toggleTableExpand(db, table, key, tKey);
+            } else {
+              const firstCol = tRow.nextElementSibling?.classList.contains("tree-cols")
+                ? tRow.nextElementSibling.querySelector('.tree-col-row[role="treeitem"]')
+                : null;
+              if (firstCol) {
+                firstCol.focus();
+                firstCol.scrollIntoView({ block: "nearest" });
               }
             }
+          } else if (ev.key === "ArrowLeft") {
+            ev.preventDefault();
+            focusTreeItemByKey(container, dbKey);
+          } else if (ev.key === "ArrowDown") {
+            ev.preventDefault();
+            focusAdjacentTreeItem(container, tKey, 1);
+          } else if (ev.key === "ArrowUp") {
+            ev.preventDefault();
+            focusAdjacentTreeItem(container, tKey, -1);
+          } else if (ev.key === "Home") {
+            ev.preventDefault();
+            focusEdgeTreeItem(container, "first");
+          } else if (ev.key === "End") {
+            ev.preventDefault();
+            focusEdgeTreeItem(container, "last");
           }
-          renderSchemaTree();
         });
 
         tRow.addEventListener("contextmenu", (ev) => {
@@ -377,11 +586,36 @@ function renderSchemaTree() {
         if (tExpanded) {
           const colsWrap = document.createElement("div");
           colsWrap.className = "tree-cols";
+          colsWrap.setAttribute("role", "group");
           const cols = appState.metadata?.columns?.[key] || [];
           for (const col of cols) {
+            const cKey = `col:${key}.${col.name}`;
             const cRow = document.createElement("div");
             cRow.className = "tree-col-row";
+            cRow.setAttribute("role", "treeitem");
+            cRow.tabIndex = 0;
+            cRow.dataset.treeKey = cKey;
+            cRow.dataset.parentDb = dbKey;
             cRow.innerHTML = `<span>${escapeHtml(col.name)}</span><span>${escapeHtml(col.dataType)}</span>`;
+            cRow.addEventListener("keydown", (ev) => {
+              if (isNativeTextOrSelectControl(ev.target)) return;
+              if (ev.key === "ArrowLeft") {
+                ev.preventDefault();
+                focusTreeItemByKey(container, dbKey);
+              } else if (ev.key === "ArrowDown") {
+                ev.preventDefault();
+                focusAdjacentTreeItem(container, cKey, 1);
+              } else if (ev.key === "ArrowUp") {
+                ev.preventDefault();
+                focusAdjacentTreeItem(container, cKey, -1);
+              } else if (ev.key === "Home") {
+                ev.preventDefault();
+                focusEdgeTreeItem(container, "first");
+              } else if (ev.key === "End") {
+                ev.preventDefault();
+                focusEdgeTreeItem(container, "last");
+              }
+            });
             colsWrap.appendChild(cRow);
           }
           tablesWrap.appendChild(colsWrap);
@@ -390,6 +624,10 @@ function renderSchemaTree() {
       dbWrap.appendChild(tablesWrap);
     }
     container.appendChild(dbWrap);
+  }
+
+  if (focusKeyToRestore) {
+    focusTreeItemByKey(container, focusKeyToRestore);
   }
 }
 
@@ -423,6 +661,8 @@ function hideAllContextMenus() {
   $("editor-context-menu").classList.add("hidden");
   $("more-menu").classList.add("hidden");
   $("history-popover")?.classList.add("hidden");
+  $("btn-more-menu")?.setAttribute("aria-expanded", "false");
+  $("btn-history")?.setAttribute("aria-expanded", "false");
 }
 
 function renderTabs() {
@@ -532,7 +772,21 @@ function renderResult(result) {
   if (!result) {
     toolbarEl.classList.add("hidden");
     emptyMsgEl.className = "empty-query-hint";
-    emptyMsgEl.innerHTML = '按 <kbd>Ctrl</kbd>+<kbd>Enter</kbd> 运行 SQL，输入表别名后按 <kbd>Tab</kbd> 补全字段';
+    if (!appState.activeConnection) {
+      emptyMsgEl.innerHTML = `
+        <div class="empty-hero-row">
+          ${SVG_EMPTY_CAT}
+          <div>尚未连接 MySQL 数据库，请先新建或选择一个连接后开始查询。</div>
+        </div>
+        <div class="empty-actions">
+          <button id="btn-empty-connect" type="button" class="btn btn-sm btn-primary">新建 / 选择连接</button>
+          <button id="btn-empty-env-check" type="button" class="btn btn-sm btn-ghost">环境与端口自检 (F5)</button>
+        </div>`;
+      $("btn-empty-connect")?.addEventListener("click", openConnectionsDialog);
+      $("btn-empty-env-check")?.addEventListener("click", handleEnvCheck);
+    } else {
+      emptyMsgEl.innerHTML = '按 <kbd>Ctrl</kbd>+<kbd>Enter</kbd> 运行 SQL，输入表别名后按 <kbd>Tab</kbd> 补全字段';
+    }
     emptyEl.classList.remove("hidden");
     wrapEl.classList.add("hidden");
     rowsChip.classList.add("hidden");
@@ -1170,6 +1424,18 @@ function openDirtyDecisionDialog(title, message, onDecision) {
   $("dirty-title").textContent = title || "沙盒中有未提交修改";
   $("dirty-pre").textContent = message;
   $("dlg-dirty-decision").showModal();
+  requestAnimationFrame(() => {
+    $("btn-dirty-cancel")?.focus();
+  });
+}
+
+function getDangerConfirmVerb(sqlText) {
+  const upper = String(sqlText || "").trim().toUpperCase();
+  if (/^\s*DROP\b/i.test(upper)) return "确认执行 DROP 删除";
+  if (/^\s*TRUNCATE\b/i.test(upper)) return "确认清空整表 (TRUNCATE)";
+  if (/^\s*DELETE\b/i.test(upper)) return "确认执行 DELETE 删除";
+  if (/^\s*UPDATE\b/i.test(upper)) return "确认执行批量 UPDATE";
+  return "确认执行高危 SQL";
 }
 
 async function runOrStopSql(confirmDangerous = false, overrideTarget = null) {
@@ -1219,7 +1485,14 @@ async function runOrStopSql(confirmDangerous = false, overrideTarget = null) {
       const lines = (outcome.dangerousWarnings || []).map((w) => `• ${w.message}`);
       lines.push("", `待执行语句：\n${target.sql}`);
       $("danger-pre").textContent = lines.join("\n");
+      const dangerConfirmBtn = $("btn-danger-confirm");
+      if (dangerConfirmBtn) {
+        dangerConfirmBtn.textContent = getDangerConfirmVerb(target.sql);
+      }
       $("dlg-danger-confirm").showModal();
+      requestAnimationFrame(() => {
+        $("btn-danger-cancel")?.focus();
+      });
       setStatus("等待高危操作二次确认...");
       return;
     }
@@ -1270,7 +1543,19 @@ async function handleModeSwitch(targetMode, confirmRed = false, dirtyAction = nu
     if (out.status === "needs_red_confirm") {
       activeRedTargetMode = targetMode;
       $("red-pre").textContent = out.message || "确定要解除红色重要库的只读保护吗？";
+      const redConfirmBtn = $("btn-red-confirm");
+      if (redConfirmBtn) {
+        redConfirmBtn.textContent =
+          targetMode === "Normal"
+            ? "确认解除只读模式"
+            : targetMode === "Sandbox"
+            ? "确认切换至沙盒模式"
+            : "确认解除当前只读保护";
+      }
       $("dlg-red-confirm").showModal();
+      requestAnimationFrame(() => {
+        $("btn-red-cancel")?.focus();
+      });
       return;
     }
 
@@ -1311,6 +1596,7 @@ async function handleDisconnectFlow(dirtyAction = null) {
       );
       return;
     }
+    finishMetadataLoading();
     appState.activeConnection = null;
     appState.metadata = { databases: [], tables: {}, columns: {} };
     updateConnectionUI();
@@ -1412,7 +1698,9 @@ async function refreshConnectionList() {
   for (const c of appState.connections) {
     const li = document.createElement("li");
     li.innerHTML = `<span class="conn-dot dot-${escapeHtml(c.envTag || "neutral")}"></span><span>${escapeHtml(c.name)}</span>`;
-    li.addEventListener("click", () => fillConnectionForm(c));
+    const selectConn = () => fillConnectionForm(c);
+    li.addEventListener("click", selectConn);
+    bindKeyboardActivatable(li, selectConn);
     listEl.appendChild(li);
   }
 
@@ -1516,8 +1804,14 @@ async function connectById(id, { targetDatabase = null, isAutoReconnect = false 
     `${isAutoReconnect ? "已自动恢复连接" : "已连接到"} ${info.name}（MySQL ${info.serverVersion}，线程 ${info.connectionId}，${modeHint}）`
   );
 
+  beginMetadataLoading();
+  renderSchemaTree();
+
   const meta = await api.getMetadata();
   appState.metadata = meta;
+  if (Array.isArray(meta?.databases) && meta.databases.length > 0) {
+    finishMetadataLoading();
+  }
   renderDatabaseSelector();
   renderSchemaTree();
   updateEditorSchema(meta, info.database);
@@ -1541,11 +1835,13 @@ async function openHistoryDialog() {
         <div class="history-meta">${escapeHtml(item.filename)} · ${escapeHtml(item.createdAt)}</div>
         <div class="history-preview">${escapeHtml(item.preview)}</div>
       `;
-      li.addEventListener("click", async () => {
+      const openItem = async () => {
         const content = await api.readHistoryFile(item.filename);
         addNewTab(item.filename.replace(/\.sql$/i, ""), content);
         $("dlg-history").close();
-      });
+      };
+      li.addEventListener("click", openItem);
+      bindKeyboardActivatable(li, openItem);
       listEl.appendChild(li);
     }
   } catch (e) {
@@ -1566,6 +1862,7 @@ async function toggleHistoryPopover() {
 
   const anchor = btn.getBoundingClientRect();
   pop.classList.remove("hidden");
+  btn.setAttribute("aria-expanded", "true");
   const popRect = pop.getBoundingClientRect();
   const popW = popRect.width || 360;
   const left = Math.max(8, Math.min(anchor.right - popW, window.innerWidth - popW - 8));
@@ -1587,7 +1884,7 @@ async function toggleHistoryPopover() {
         <span class="history-pop-time">${escapeHtml(item.createdAt)}</span>
         <span class="history-pop-sql">${escapeHtml(item.preview || item.filename)}</span>
       `;
-      li.addEventListener("click", async () => {
+      const openPopItem = async () => {
         try {
           const content = await api.readHistoryFile(item.filename);
           addNewTab(item.filename.replace(/\.sql$/i, ""), content);
@@ -1596,7 +1893,9 @@ async function toggleHistoryPopover() {
         } catch (e) {
           showFluentToast(`加载历史失败：${extractErrMsg(e)}`, "warn");
         }
-      });
+      };
+      li.addEventListener("click", openPopItem);
+      bindKeyboardActivatable(li, openPopItem);
       listEl.appendChild(li);
     }
   } catch (e) {
@@ -1784,6 +2083,7 @@ async function bootstrap() {
   }
 
   await api.onMetadataReady((meta) => {
+    finishMetadataLoading();
     appState.metadata = meta;
     renderDatabaseSelector();
     renderSchemaTree();
@@ -1901,13 +2201,45 @@ async function bootstrap() {
     renderHelpCards();
   });
 
+  // 浮层菜单按 Esc 关闭并归还触发钮焦点；其余全局空间 ↑ ↓ ← → 导航交由 spatial-nav.js 统一接管
+  $("more-menu")?.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape") {
+      ev.preventDefault();
+      hideAllContextMenus();
+      $("btn-more-menu")?.focus();
+    }
+  });
+  $("history-popover")?.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape") {
+      ev.preventDefault();
+      hideAllContextMenus();
+      $("btn-history")?.focus();
+    }
+  });
+
   // 更多下拉菜单
   $("btn-more-menu").addEventListener("click", (ev) => {
     ev.stopPropagation();
     const menu = $("more-menu");
     const wasHidden = menu.classList.contains("hidden");
     hideAllContextMenus();
-    if (wasHidden) menu.classList.remove("hidden");
+    if (wasHidden) {
+      menu.classList.remove("hidden");
+      $("btn-more-menu").setAttribute("aria-expanded", "true");
+      if (ev.detail === 0) {
+        menu.querySelector("button.ctx-item:not(:disabled)")?.focus();
+      }
+    }
+  });
+  $("btn-more-menu").addEventListener("keydown", (ev) => {
+    if (ev.key === "ArrowDown") {
+      ev.preventDefault();
+      const menu = $("more-menu");
+      hideAllContextMenus();
+      menu.classList.remove("hidden");
+      $("btn-more-menu").setAttribute("aria-expanded", "true");
+      menu.querySelector("button.ctx-item:not(:disabled)")?.focus();
+    }
   });
   $("more-menu").addEventListener("click", async (ev) => {
     const btn = ev.target.closest("button[data-more]");
@@ -1938,6 +2270,23 @@ async function bootstrap() {
   document.querySelectorAll("[data-copy-fmt]").forEach((btn) => {
     btn.addEventListener("click", () => copyResultAs(btn.dataset.copyFmt));
   });
+  $("btn-msg-copy")?.addEventListener("click", async () => {
+    const btn = $("btn-msg-copy");
+    const text = $("msg-pre")?.textContent || "";
+    try {
+      await navigator.clipboard.writeText(text);
+      if (btn) {
+        btn.textContent = "已复制 ✓";
+        setTimeout(() => {
+          btn.textContent = "复制内容";
+        }, 1200);
+      }
+      setStatus("已复制弹窗内容到剪贴板");
+    } catch {
+      setStatus("剪贴板写入失败，请手动选中复制");
+    }
+  });
+
   $("btn-cell-copy").addEventListener("click", async () => {
     await navigator.clipboard.writeText($("cell-detail-pre").textContent);
     setStatus("已复制单元格完整内容");
@@ -2132,11 +2481,7 @@ async function bootstrap() {
     if (m) await handleModeSwitch(m, true, null);
   });
 
-  $("btn-refresh-meta").addEventListener("click", async () => {
-    if (!appState.activeConnection) return;
-    setStatus("正在刷新元数据...");
-    await api.refreshMetadata();
-  });
+  $("btn-refresh-meta").addEventListener("click", refreshSchemaMetadata);
 
   document.addEventListener("mousedown", (ev) => {
     if (
@@ -2243,6 +2588,19 @@ async function bootstrap() {
     btn.addEventListener("click", () => $(btn.dataset.close).close());
   });
 
+  // 编辑器辅助弹窗关闭后自动将焦点归还编辑器（仅当无其他模态弹窗打开时）
+  ["dlg-command-palette", "dlg-help", "dlg-explain", "dlg-error-doctor", "dlg-history"].forEach(
+    (dlgId) => {
+      $(dlgId)?.addEventListener("close", () => {
+        requestAnimationFrame(() => {
+          if (!document.querySelector("dialog[open]")) {
+            focusEditor();
+          }
+        });
+      });
+    }
+  );
+
   $("btn-conn-new").addEventListener("click", resetConnectionForm);
   $("btn-conn-test").addEventListener("click", async () => {
     const btn = $("btn-conn-test");
@@ -2295,11 +2653,16 @@ async function bootstrap() {
     }
   });
 
-  // 全局快捷键
+  // 全局快捷键（存在打开的模态框时拦截弹窗类快捷键，防止多层叠窗）
   window.addEventListener("keydown", async (ev) => {
     if (ev.key === "Escape") {
       hideAllContextMenus();
-    } else if (ev.key === "F1") {
+      return;
+    }
+    if (document.querySelector("dialog[open]")) {
+      return;
+    }
+    if (ev.key === "F1") {
       ev.preventDefault();
       openHelpDialog();
     } else if (ev.key === "F5") {
@@ -2349,6 +2712,7 @@ async function bootstrap() {
   });
 
   initSplitResizers();
+  initSpatialNavigation();
   updateConnectionUI();
   scheduleStartupUpdateCheck();
 }

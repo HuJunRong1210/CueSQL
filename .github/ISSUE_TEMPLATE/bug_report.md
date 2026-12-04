@@ -10,7 +10,7 @@ labels: bug
 
 ### 运行环境信息
 <!-- 建议在 CueSQL 内按 Ctrl+K 输入「反馈」，点击「复制环境信息」后直接粘贴到这里（已严格脱敏） -->
-- **CueSQL 版本**：例如 `v2.0.0`
+- **CueSQL 版本**：例如 `v2.1.0`
 - **操作系统**：例如 `Windows 11 23H2` / `Ubuntu 24.04`
 - **MySQL / MariaDB 版本**：例如 `MySQL 8.0.36` / `MySQL 9.x` / `MariaDB 10.11`
 - **安装方式**：安装版 (`setup.exe`) / 便携版 (`AppImage`)

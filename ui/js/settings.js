@@ -8,6 +8,8 @@ const $ = (id) => document.getElementById(id);
 let draftSettings = null;
 let backupSettings = null;
 let activeSection = "appearance";
+let resetConfirmPending = false;
+let resetConfirmTimer = null;
 let onStatusCallback = null;
 let onToastCallback = null;
 let onOpenOnboardingCallback = null;
@@ -53,8 +55,8 @@ export function syncWindowAppearance(theme) {
   api.setWindowAppearance(effective, pair.caption, pair.text).catch(() => {});
 }
 
-const ICON_SUN = `<circle cx="10" cy="10" r="3.5" stroke="currentColor" stroke-width="1.5"/><path d="M10 2.6V4.3M10 15.7V17.4M2.6 10H4.3M15.7 10H17.4M4.8 4.8L6 6M14 14L15.2 15.2M15.2 4.8L14 6M6 14L4.8 15.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>`;
-const ICON_MOON = `<path d="M15.7 12.1A6.2 6.2 0 0 1 7.9 4.3A6.2 6.2 0 1 0 15.7 12.1Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>`;
+const ICON_SUN = `<circle cx="10" cy="10" r="3.5" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/><path d="M10 2.6V4.3M10 15.7V17.4M2.6 10H4.3M15.7 10H17.4M4.8 4.8L6 6M14 14L15.2 15.2M15.2 4.8L14 6M6 14L4.8 15.2" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>`;
+const ICON_MOON = `<path d="M15.7 12.1A6.2 6.2 0 0 1 7.9 4.3A6.2 6.2 0 1 0 15.7 12.1Z" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>`;
 
 export function resolveIsDark(theme) {
   return theme === "dark" || theme === "pure-black";
@@ -159,7 +161,9 @@ function bindControlValues(s) {
 function switchSection(section) {
   activeSection = section;
   document.querySelectorAll("#settings-nav button").forEach((btn) => {
-    btn.classList.toggle("active", btn.dataset.section === section);
+    const isSelected = btn.dataset.section === section;
+    btn.classList.toggle("active", isSelected);
+    btn.setAttribute("aria-selected", isSelected ? "true" : "false");
   });
 
   const modalBody = document.querySelector("#dlg-settings .modal-body");
@@ -195,11 +199,27 @@ export async function openSettingsDialog(targetSection = null) {
   draftSettings = cloneObj(fresh);
 
   bindControlValues(draftSettings);
+  resetResetConfirmState();
   $("set-storage-feedback")?.classList.add("hidden");
   $("about-update-status")?.classList.add("hidden");
   $("about-update-fallback")?.classList.add("hidden");
   switchSection(activeSection);
   $("dlg-settings").showModal();
+}
+
+function resetResetConfirmState() {
+  resetConfirmPending = false;
+  if (resetConfirmTimer) {
+    clearTimeout(resetConfirmTimer);
+    resetConfirmTimer = null;
+  }
+  const btn = $("btn-settings-reset");
+  if (btn) {
+    btn.textContent = "恢复默认";
+    btn.classList.remove("btn-danger");
+    btn.classList.add("btn-ghost");
+    btn.setAttribute("aria-label", "恢复全部默认设置");
+  }
 }
 
 function previewDraft() {
@@ -213,9 +233,31 @@ export function initSettingsCenter({ onStatus, onToast, onOpenOnboarding, onOpen
   onOpenOnboardingCallback = onOpenOnboarding;
   onOpenFeedbackCallback = onOpenFeedback;
 
-  // 左侧 5 组导航
-  document.querySelectorAll("#settings-nav button").forEach((btn) => {
+  // 左侧 6 组导航（支持点击与 ArrowUp / ArrowDown / Home / End 键盘切换）
+  const navEl = $("settings-nav");
+  const navTabs = Array.from(document.querySelectorAll("#settings-nav button"));
+  navTabs.forEach((btn) => {
     btn.addEventListener("click", () => switchSection(btn.dataset.section));
+  });
+  navEl?.addEventListener("keydown", (ev) => {
+    if (ev.target.closest(".cm-editor, input, textarea, select")) return;
+    if (!navTabs.length) return;
+    const currentIdx = navTabs.indexOf(ev.target.closest("button[data-section]"));
+    if (currentIdx < 0) return;
+
+    let nextIdx = -1;
+    if (ev.key === "ArrowDown") nextIdx = (currentIdx + 1) % navTabs.length;
+    else if (ev.key === "ArrowUp") nextIdx = (currentIdx - 1 + navTabs.length) % navTabs.length;
+    else if (ev.key === "Home") nextIdx = 0;
+    else if (ev.key === "End") nextIdx = navTabs.length - 1;
+    else return;
+
+    ev.preventDefault();
+    const targetBtn = navTabs[nextIdx];
+    if (targetBtn) {
+      targetBtn.focus();
+      switchSection(targetBtn.dataset.section);
+    }
   });
 
   // 实时预览控件绑定（7 套 Fluent 主题卡片）
@@ -325,8 +367,28 @@ export function initSettingsCenter({ onStatus, onToast, onOpenOnboarding, onOpen
     },
   });
 
-  // 恢复默认设置
+  // 恢复默认设置（轻量二次确认防误触）
   const handleReset = async () => {
+    const btn = $("btn-settings-reset");
+    if (!resetConfirmPending) {
+      resetConfirmPending = true;
+      if (btn) {
+        btn.textContent = "确认恢复默认？";
+        btn.classList.remove("btn-ghost");
+        btn.classList.add("btn-danger");
+        btn.setAttribute("aria-label", "再次点击确认将全部设置恢复为默认并写入 settings.json");
+      }
+      if (onStatusCallback) {
+        onStatusCallback("请再次点击「确认恢复默认？」以重置全部设置（4 秒后自动取消）");
+      }
+      if (resetConfirmTimer) clearTimeout(resetConfirmTimer);
+      resetConfirmTimer = setTimeout(() => {
+        resetResetConfirmState();
+      }, 4500);
+      return;
+    }
+
+    resetResetConfirmState();
     const reset = await api.resetDefaultSettings();
     appState.settings = cloneObj(reset);
     backupSettings = cloneObj(reset);
@@ -335,14 +397,17 @@ export function initSettingsCenter({ onStatus, onToast, onOpenOnboarding, onOpen
     applyVisualSettings(reset);
     refreshStorageOverview();
     const fb = $("set-storage-feedback");
-    fb.textContent = "已恢复全部默认设置并保存至 data/settings.json。";
-    fb.classList.remove("hidden");
+    if (fb) {
+      fb.textContent = "已恢复全部默认设置并保存至 data/settings.json。";
+      fb.classList.remove("hidden");
+    }
     if (onStatusCallback) onStatusCallback("已恢复默认设置");
   };
   $("btn-settings-reset").addEventListener("click", handleReset);
 
   // 确定保存
   $("btn-settings-save").addEventListener("click", async () => {
+    resetResetConfirmState();
     const saved = await api.updateSettings(draftSettings);
     appState.settings = cloneObj(saved);
     applyVisualSettings(saved);
@@ -352,6 +417,7 @@ export function initSettingsCenter({ onStatus, onToast, onOpenOnboarding, onOpen
 
   // 取消 / Esc 回滚实时预览
   const rollbackAndClose = () => {
+    resetResetConfirmState();
     if (backupSettings) {
       applyVisualSettings(backupSettings);
     }

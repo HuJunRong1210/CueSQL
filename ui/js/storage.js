@@ -3,13 +3,9 @@ import { appState } from "./state.js";
 
 const $ = (id) => document.getElementById(id);
 
-const STORAGE_PAGE_SIZE = 2;
-
 let initialized = false;
 let pendingCategory = null;
 let cachedOverview = null;
-let currentPage = 1;
-let currentCategories = [];
 let callbacks = {
   onNotify: null,
   onSettingsSynced: null,
@@ -112,25 +108,35 @@ function openCleanConfirmDialog(cat) {
   }
 
   $("storage-confirm-msg").textContent = bodyText;
-  $("btn-storage-confirm-ok").textContent =
-    cat.action_kind === "reset" ? "确认重置" : "确认清理";
+  const okBtn = $("btn-storage-confirm-ok");
+  const isIrreversible = cat.id === "history" || cat.action_kind === "reset";
+  if (okBtn) {
+    okBtn.classList.toggle("btn-danger", isIrreversible);
+    okBtn.classList.toggle("btn-primary", !isIrreversible);
+    if (cat.action_kind === "reset") {
+      okBtn.textContent = "确认恢复默认配置";
+    } else if (cat.id === "history") {
+      okBtn.textContent = "确认永久删除历史";
+    } else if (cat.id === "webview_cache") {
+      okBtn.textContent = "确认清理运行缓存";
+    } else {
+      okBtn.textContent = "确认清理临时文件";
+    }
+  }
   dlg.showModal();
+  requestAnimationFrame(() => {
+    $("btn-storage-confirm-cancel")?.focus();
+  });
 }
 
-function renderCurrentStoragePage({ animate = false } = {}) {
+function renderCategoryList(overview) {
   const list = $("storage-category-list");
   if (!list) return;
 
-  const totalPages = Math.max(1, Math.ceil(currentCategories.length / STORAGE_PAGE_SIZE));
-  currentPage = Math.min(Math.max(1, currentPage), totalPages);
-
-  const start = (currentPage - 1) * STORAGE_PAGE_SIZE;
-  const pageItems = currentCategories.slice(start, start + STORAGE_PAGE_SIZE);
-
-  list.classList.remove("is-fading");
+  const categories = Array.isArray(overview?.categories) ? overview.categories : [];
   list.replaceChildren();
 
-  for (const cat of pageItems) {
+  for (const cat of categories) {
     const row = document.createElement("div");
     row.className = "storage-cat-row";
     if (cat.protected) row.classList.add("is-protected");
@@ -196,23 +202,6 @@ function renderCurrentStoragePage({ animate = false } = {}) {
     row.appendChild(action);
     list.appendChild(row);
   }
-
-  if (animate) {
-    void list.offsetWidth;
-    list.classList.add("is-fading");
-  }
-
-  const pageInfo = $("storage-page-info");
-  const prevBtn = $("btn-storage-prev");
-  const nextBtn = $("btn-storage-next");
-  if (pageInfo) pageInfo.textContent = `第 ${currentPage} / ${totalPages} 页`;
-  if (prevBtn) prevBtn.disabled = currentPage <= 1;
-  if (nextBtn) nextBtn.disabled = currentPage >= totalPages;
-}
-
-function renderCategoryList(overview) {
-  currentCategories = Array.isArray(overview?.categories) ? overview.categories : [];
-  renderCurrentStoragePage({ animate: false });
 }
 
 export async function refreshStorageOverview() {
@@ -299,20 +288,6 @@ export function initStoragePanel({ onNotify, onSettingsSynced } = {}) {
   $("btn-storage-confirm-cancel")?.addEventListener("click", () => {
     pendingCategory = null;
     $("dlg-storage-confirm")?.close();
-  });
-
-  $("btn-storage-prev")?.addEventListener("click", () => {
-    if (currentPage > 1) {
-      currentPage -= 1;
-      renderCurrentStoragePage({ animate: true });
-    }
-  });
-  $("btn-storage-next")?.addEventListener("click", () => {
-    const totalPages = Math.max(1, Math.ceil(currentCategories.length / STORAGE_PAGE_SIZE));
-    if (currentPage < totalPages) {
-      currentPage += 1;
-      renderCurrentStoragePage({ animate: true });
-    }
   });
 
   $("set-max-history-records")?.addEventListener("change", async (ev) => {

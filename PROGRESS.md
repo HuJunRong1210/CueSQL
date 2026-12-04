@@ -1,6 +1,6 @@
 # CueSQL 开发进度交接单
 
-- 当前阶段：**`v2.0.0` 正式开源里程碑版本**（MIT License 开源发布、新「C 字环绕笑眼小猫」Logo、MySQL 26.7+ EXPLAIN 体检兼容、多端点更新与 NSIS 跨盘迁移）已就绪并触发双平台自动签名发布（30/30 单元测试通过）
+- 当前阶段：**`v2.1.0` 前端无障碍与交互体验精修版**（全局 `:focus-visible` 焦点环、暗色对比度修复、双轨 2D 空间键盘导航 `spatial-nav.js`、设置中心全 `rem` 等比缩放与「数据与存储」统一垂直滚动）已就绪并触发双平台自动签名发布（30/30 单元测试通过）
 - 已完成：
   - 阶段一（V1.0 核心骨架）：`paths.rs`、`settings.rs`、`crypto.rs`、`env_check.rs`、`db_manager.rs` 基础连接/流式截断/强停、纯原生前端与离线 CodeMirror 6（`ui/vendor/codemirror-sql.bundle.mjs`）
   - 阶段二（V1.1 安全引擎与报错医生）：
@@ -34,7 +34,12 @@
     - **国内网络更新容错与手动下载兜底**：`tauri.conf.json` 与 `updater.rs` 配置 `ghfast.top` 镜像优先 + GitHub 官方端点的顺序回退（`8s` 检查/`60s` 下载超时与单次 `350ms` 瞬态重试），严格区分网络错误与“已是最新版本”，并在更新弹窗与「设置 → 关于与更新」提供「前往发布页手动下载」与「复制下载地址」按钮
     - **NSIS 智能覆盖升级与跨盘安全迁移（`src-tauri/nsis/hooks.nsh`）**：保留根目录与系统目录拦截，读取注册表历史安装路径区分同路径覆盖升级 / 同版本修复安装（兼容托盘进程占用检测）；变更安装目录时以 `CopyFiles /SILENT` + `IfErrors` 回滚护航跨盘安全迁移 `data/`，迁移校验成功后仅清理旧目录 `data/` 与程序文件并执行非递归 `RMDir`；`NSIS_HOOK_POSTINSTALL` 同步写回新 `InstallLocation`，`NSIS_HOOK_POSTUNINSTALL` 仅在 `$UpdateMode <> 1` 时零残留清理 `data/`
     - **本地存储管理与系统托盘体系成熟**：`storage.rs` 分类占比统计、`.pending_cache_clean` 占锁预约清理、历史裁剪上限与 `TrayIconBuilder` 关闭行为分流全量就绪
+  - 阶段六（**V2.1.0 前端无障碍与 UI/UX 精修版**）：
+    - **对比度与单层 Fluent 焦点修复（`style.css`、`index.html`）**：区分按钮与表单控件焦点样式（`select`/`input`/`textarea` 保持干净单层底线/框线消除点击双蓝框，按钮/页签/复选框仅在 `:focus-visible` 显示 2px 外环并排除 `.cm-content`）；修复 `dark`/`pure-black` 下 `.btn-danger`（`--danger-btn-bg` 提升至 `5.66:1`）与 `.storage-protected-badge`（`var(--sandbox-text)`）对比度，移除 `.cell-null`/`.cell-empty-str` 降透明度写法改为高对比弱标签，提升 `:disabled` 可读性
+    - **高危弹窗安全焦点与全套 ARIA 语义（`ui.js`、`settings.js`、`storage.js`、`index.html`）**：高危与不可逆确认弹窗打开后默认聚焦「取消」安全按钮并细化动词；设置中心「恢复默认」加入轻量两步确认；全量补齐图标关闭按钮 `aria-label`、设置页 `tablist`/`tab`/`tabpanel` 与菜单 `aria-expanded`；`Ctrl+K`/`F1`/`Ctrl+E`/`Ctrl+L`/`Ctrl+O` 等辅助弹窗关闭后自动归还编辑器焦点，全局 `keydown` 增加 `dialog[open]` 防叠窗守卫
+    - **双轨全键盘空间导航（新增 `ui/js/spatial-nav.js`）**：严格隔离 `.cm-editor`、`input`、`textarea`、`select` 原生方向键（滑块放行 `←`/`→`，允许 `↑`/`↓` 跳出）；保留 `#schema-tree` 库表树 `ArrowRight`/`ArrowLeft`/`ArrowUp`/`ArrowDown`/`Home`/`End` 展开/跳回父库语义并自动保持焦点；其余弹窗、浮层菜单、分段器、主题网格与连接/历史列表由几何最近邻 2D 算法统一接管导航
+    - **容器防裁切、设置全 `rem` 缩放与统一垂直滚动**：设置中心外框改为 `min(51.25rem, 92vw) × min(33.75rem, 84vh)` 并统一内部 `px` 字号至 `rem`，补全 `min-width: 0` 与焦点环安全内边距；「数据与存储」移除分页切片改用统一垂直滚动，全界面补充 `tabular-nums`、统一 `1.75` SVG 线宽、简化冗余硬边框、新增 `isLoadingMetadata` spinner 状态、未连接小猫空态快捷引导按钮与 `#dlg-message` 一键复制按钮
 - 待确认 / 尚未落地项：
-  - 等待 `v2.0.0` GitHub Actions 构建完成后，验收 Windows NSIS 与 Linux AppImage 双平台产物及 `latest.json` 更新清单。
+  - 等待 `v2.1.0` GitHub Actions 构建完成后，验收双平台安装包、`latest.json` 更新清单，并在独立终端实测 `v2.1.0` 键盘空间导航与主题缩放体验。
 - 当前卡点：无（30/30 单元测试全绿）
-- 下一步：在 https://github.com/HuJunRong1210/CueSQL/actions 确认 `v2.0.0` 双平台构建与开源 Release 发布成功
+- 下一步：在 https://github.com/HuJunRong1210/CueSQL/actions 确认 `v2.1.0` 双平台构建与自动 Release 发布成功

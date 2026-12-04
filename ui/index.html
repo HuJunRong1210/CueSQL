@@ -34,7 +34,7 @@
       </select>
       <button id="btn-disconnect" class="btn btn-ghost toolbar-secondary" data-tip="断开当前 MySQL 连接 (Ctrl+Shift+D)" disabled>
         <svg class="toolbar-svg" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-          <path d="M8.5 5.5H5.5C4.4 5.5 3.5 6.4 3.5 7.5V12.5C3.5 13.6 4.4 14.5 5.5 14.5H8.5M12.5 7L16.5 10L12.5 13M7.5 10H16" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M8.5 5.5H5.5C4.4 5.5 3.5 6.4 3.5 7.5V12.5C3.5 13.6 4.4 14.5 5.5 14.5H8.5M12.5 7L16.5 10L12.5 13M7.5 10H16" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
         </svg>
         <span class="btn-label">断开</span>
       </button>
@@ -42,7 +42,7 @@
 
     <!-- 3. 执行模式三态分段开关（沙盒下动态展开 提交/回滚 与计数徽章） -->
     <div class="toolbar-group toolbar-shrink-0">
-      <div id="mode-segmented" class="segmented" data-tip="切换 SQL 执行安全模式">
+      <div id="mode-segmented" class="segmented" role="group" aria-label="SQL 执行安全模式" data-tip="切换 SQL 执行安全模式">
         <button class="seg-item active" data-mode="Normal" data-tip="正常模式：autocommit=1，高危操作二次确认">正常</button>
         <button class="seg-item" data-mode="ReadOnly" data-tip="只读模式：仅放行查询类 SQL，本地拦截一切写入与 DDL">只读</button>
         <button class="seg-item" data-mode="Sandbox" data-tip="沙盒模式：自动关闭 autocommit，拦截不可逆 DDL，支持随时回滚">沙盒</button>
@@ -61,28 +61,28 @@
     <div class="toolbar-group toolbar-right toolbar-shrink-0">
       <button id="btn-new-tab" class="btn btn-ghost toolbar-secondary" data-tip="新建 SQL 标签页 (Ctrl+N)">
         <svg class="toolbar-svg" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-          <path d="M10 4.5V15.5M4.5 10H15.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+          <path d="M10 4.5V15.5M4.5 10H15.5" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
         </svg>
         <span class="btn-label">新标签</span>
       </button>
-      <button id="btn-history" class="btn btn-ghost toolbar-secondary" data-tip="打开 SQL 历史记录 (Ctrl+O)">
+      <button id="btn-history" class="btn btn-ghost toolbar-secondary" data-tip="打开 SQL 历史记录 (Ctrl+O)" aria-haspopup="dialog" aria-expanded="false">
         <svg class="toolbar-svg" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-          <circle cx="10" cy="10" r="6.5" stroke="currentColor" stroke-width="1.5"/>
-          <path d="M10 6.5V10.2L12.5 11.7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+          <circle cx="10" cy="10" r="6.5" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M10 6.5V10.2L12.5 11.7" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
         </svg>
         <span class="btn-label">历史</span>
       </button>
       <button id="btn-cmd-palette" class="btn btn-ghost toolbar-secondary" data-tip="打开全局命令面板 (Ctrl+K)">
         <svg class="toolbar-svg" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-          <rect x="3" y="4.5" width="14" height="11" rx="2.5" stroke="currentColor" stroke-width="1.5"/>
-          <path d="M6.5 8.5L9 10.5L6.5 12.5M10.5 12.5H13.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+          <rect x="3" y="4.5" width="14" height="11" rx="2.5" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M6.5 8.5L9 10.5L6.5 12.5M10.5 12.5H13.5" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
         </svg>
         <span class="btn-label">Ctrl+K</span>
       </button>
-      <button id="btn-help-handbook" class="btn btn-ghost toolbar-icon-btn toolbar-secondary" data-tip="命令与离线语法手册 (F1)">
+      <button id="btn-help-handbook" class="btn btn-ghost toolbar-icon-btn toolbar-secondary" data-tip="命令与离线语法手册 (F1)" aria-label="命令与离线语法手册">
         <svg class="toolbar-svg" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-          <path d="M4 3.75H8.5C9.6 3.75 10 4.4 10 5.3V16.25C10 15.5 9.35 14.95 8.5 14.95H4C3.45 14.95 3 14.5 3 13.95V4.75C3 4.2 3.45 3.75 4 3.75Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
-          <path d="M16 3.75H11.5C10.4 3.75 10 4.4 10 5.3V16.25C10 15.5 10.65 14.95 11.5 14.95H16C16.55 14.95 17 14.5 17 13.95V4.75C17 4.2 16.55 3.75 16 3.75Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
+          <path d="M4 3.75H8.5C9.6 3.75 10 4.4 10 5.3V16.25C10 15.5 9.35 14.95 8.5 14.95H4C3.45 14.95 3 14.5 3 13.95V4.75C3 4.2 3.45 3.75 4 3.75Z" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M16 3.75H11.5C10.4 3.75 10 4.4 10 5.3V16.25C10 15.5 10.65 14.95 11.5 14.95H16C16.55 14.95 17 14.5 17 13.95V4.75C17 4.2 16.55 3.75 16 3.75Z" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
         </svg>
         <span class="btn-label">手册</span>
       </button>
@@ -90,45 +90,45 @@
         <svg id="theme-toggle-svg" class="toolbar-svg theme-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true"></svg>
       </button>
       <div class="more-wrap">
-        <button id="btn-more-menu" class="btn btn-ghost toolbar-secondary" data-tip="更多功能与设置 (Ctrl+,)">
+        <button id="btn-more-menu" class="btn btn-ghost toolbar-secondary" data-tip="更多功能与设置 (Ctrl+,)" aria-label="更多功能与设置" aria-haspopup="menu" aria-expanded="false">
           <svg class="toolbar-svg" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
             <circle cx="4.5" cy="10" r="1.4"/><circle cx="10" cy="10" r="1.4"/><circle cx="15.5" cy="10" r="1.4"/>
           </svg>
           <span class="btn-label">更多</span>
           <span id="btn-more-update-dot" class="update-dot update-dot-corner hidden" aria-hidden="true"></span>
         </button>
-        <div id="more-menu" class="context-menu more-dropdown hidden">
-          <button class="ctx-item" data-more="settings">
+        <div id="more-menu" class="context-menu more-dropdown hidden" role="menu" aria-label="更多功能菜单">
+          <button class="ctx-item" role="menuitem" data-more="settings">
             <span>设置中心</span><span class="ctx-shortcut">Ctrl+,</span>
           </button>
-          <button class="ctx-item" data-more="cmd-palette">
+          <button class="ctx-item" role="menuitem" data-more="cmd-palette">
             <span>全局命令面板</span><span class="ctx-shortcut">Ctrl+K</span>
           </button>
           <div class="ctx-divider"></div>
-          <button class="ctx-item" data-more="explain">
+          <button class="ctx-item" role="menuitem" data-more="explain">
             <span>EXPLAIN 性能体检</span><span class="ctx-shortcut">Ctrl+E</span>
           </button>
-          <button class="ctx-item" data-more="format">
+          <button class="ctx-item" role="menuitem" data-more="format">
             <span>SQL 一键格式化</span><span class="ctx-shortcut">Ctrl+Shift+F</span>
           </button>
-          <button class="ctx-item" data-more="summary">
+          <button class="ctx-item" role="menuitem" data-more="summary">
             <span>高频命令总结</span><span class="ctx-shortcut">Ctrl+L</span>
           </button>
-          <button class="ctx-item" data-more="help">
+          <button class="ctx-item" role="menuitem" data-more="help">
             <span>SQL 离线速查</span><span class="ctx-shortcut">F1</span>
           </button>
           <div class="ctx-divider"></div>
-          <button class="ctx-item" data-more="env-check">
+          <button class="ctx-item" role="menuitem" data-more="env-check">
             <span>环境与端口自检</span><span class="ctx-shortcut">F5</span>
           </button>
-          <button class="ctx-item" data-more="check-update">
+          <button class="ctx-item" role="menuitem" data-more="check-update">
             <span class="ctx-label-with-dot">检查更新 <span id="more-menu-update-dot" class="update-dot hidden" aria-hidden="true"></span></span>
             <span class="ctx-shortcut">Update</span>
           </button>
-          <button class="ctx-item" data-more="feedback">
+          <button class="ctx-item" role="menuitem" data-more="feedback">
             <span>意见反馈</span><span class="ctx-shortcut">Feedback</span>
           </button>
-          <button class="ctx-item" data-more="toggle-sidebar">
+          <button class="ctx-item" role="menuitem" data-more="toggle-sidebar">
             <span>折叠/展开侧边栏</span><span class="ctx-shortcut">Ctrl+B</span>
           </button>
         </div>
@@ -142,13 +142,13 @@
     <aside id="sidebar" class="sidebar">
       <div class="sidebar-header">
         <span class="sidebar-title">数据库对象</span>
-        <button id="btn-refresh-meta" class="btn-icon" title="刷新库表元数据">
+        <button id="btn-refresh-meta" type="button" class="btn-icon" title="刷新库表元数据" aria-label="刷新库表元数据">
           <svg class="toolbar-svg" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-            <path d="M15.8 9.5A5.8 5.8 0 1 1 14 5.4M15.8 3.5V6.8H12.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M15.8 9.5A5.8 5.8 0 1 1 14 5.4M15.8 3.5V6.8H12.5" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
           </svg>
         </button>
       </div>
-      <div id="schema-tree" class="schema-tree">
+      <div id="schema-tree" class="schema-tree" role="tree" aria-label="数据库对象">
         <div class="empty-hint">
           <p>尚未连接 MySQL。</p>
           <p>点击顶部连接胶囊或按 <strong>F5</strong> 检测本地 3306 端口。</p>
@@ -271,20 +271,20 @@
   <dialog id="dlg-settings" class="modal modal-lg">
     <div class="modal-header">
       <h3>CueSQL 设置中心</h3>
-      <button id="btn-settings-close-x" type="button" class="btn-icon">✕</button>
+      <button id="btn-settings-close-x" type="button" class="btn-icon" title="关闭 (Esc)" aria-label="关闭设置中心"><span aria-hidden="true">✕</span></button>
     </div>
     <div class="modal-body settings-layout">
-      <nav id="settings-nav" class="settings-nav">
-        <button type="button" class="active" data-section="appearance">外观与界面</button>
-        <button type="button" data-section="editor">编辑器与查询</button>
-        <button type="button" data-section="safety">安全与执行</button>
-        <button type="button" data-section="learning">学习与辅助</button>
-        <button type="button" data-section="storage">数据与存储</button>
-        <button type="button" data-section="about">关于与更新</button>
+      <nav id="settings-nav" class="settings-nav" role="tablist" aria-label="设置分组">
+        <button id="settings-tab-appearance" type="button" class="active" data-section="appearance" role="tab" aria-controls="settings-panel-appearance" aria-selected="true">外观与界面</button>
+        <button id="settings-tab-editor" type="button" data-section="editor" role="tab" aria-controls="settings-panel-editor" aria-selected="false">编辑器与查询</button>
+        <button id="settings-tab-safety" type="button" data-section="safety" role="tab" aria-controls="settings-panel-safety" aria-selected="false">安全与执行</button>
+        <button id="settings-tab-learning" type="button" data-section="learning" role="tab" aria-controls="settings-panel-learning" aria-selected="false">学习与辅助</button>
+        <button id="settings-tab-storage" type="button" data-section="storage" role="tab" aria-controls="settings-panel-storage" aria-selected="false">数据与存储</button>
+        <button id="settings-tab-about" type="button" data-section="about" role="tab" aria-controls="settings-panel-about" aria-selected="false">关于与更新</button>
       </nav>
       <div class="settings-content">
         <!-- 1. 外观与界面 -->
-        <div class="settings-panel" data-panel="appearance">
+        <div id="settings-panel-appearance" class="settings-panel" data-panel="appearance" role="tabpanel" aria-labelledby="settings-tab-appearance">
           <div class="setting-item">
             <label>Win11 Fluent 主题配色（同步原生标题栏）</label>
             <div id="set-theme-grid" class="theme-grid">
@@ -343,7 +343,7 @@
         </div>
 
         <!-- 2. 编辑器与查询 -->
-        <div class="settings-panel hidden" data-panel="editor">
+        <div id="settings-panel-editor" class="settings-panel hidden" data-panel="editor" role="tabpanel" aria-labelledby="settings-tab-editor">
           <div class="setting-item">
             <label for="set-max-rows">SELECT 查询行数硬截断上限（100 ~ 2000）</label>
             <input id="set-max-rows" type="number" min="100" max="2000" step="50" value="500" />
@@ -366,7 +366,7 @@
         </div>
 
         <!-- 3. 安全与执行 -->
-        <div class="settings-panel hidden" data-panel="safety">
+        <div id="settings-panel-safety" class="settings-panel hidden" data-panel="safety" role="tabpanel" aria-labelledby="settings-tab-safety">
           <div class="setting-item">
             <label for="set-red-mode">红色重要库连接默认模式</label>
             <select id="set-red-mode">
@@ -398,7 +398,7 @@
         </div>
 
         <!-- 4. 学习与辅助 -->
-        <div class="settings-panel hidden" data-panel="learning">
+        <div id="settings-panel-learning" class="settings-panel hidden" data-panel="learning" role="tabpanel" aria-labelledby="settings-tab-learning">
           <label class="setting-check">
             <input id="set-summary-exit" type="checkbox" />
             <span>退出软件达到阈值时自动弹出高频命令总结</span>
@@ -421,7 +421,7 @@
         </div>
 
         <!-- 5. 数据与存储 -->
-        <div class="settings-panel hidden" data-panel="storage">
+        <div id="settings-panel-storage" class="settings-panel hidden" data-panel="storage" role="tabpanel" aria-labelledby="settings-tab-storage">
           <div class="storage-overview-card">
             <div class="storage-summary-row">
               <div>
@@ -448,12 +448,6 @@
 
           <div id="storage-category-list" class="storage-category-list"></div>
 
-          <div id="storage-pagination" class="storage-pagination">
-            <button id="btn-storage-prev" type="button" class="btn btn-sm btn-ghost">上一页</button>
-            <span id="storage-page-info" class="storage-page-info">第 1 / 3 页</span>
-            <button id="btn-storage-next" type="button" class="btn btn-sm btn-ghost">下一页</button>
-          </div>
-
           <div class="setting-row-inline storage-limit-row">
             <div class="setting-row-text">
               <span class="setting-row-title">SQL 历史最大保留条数</span>
@@ -471,12 +465,12 @@
         </div>
 
         <!-- 6. 关于与更新 -->
-        <div class="settings-panel hidden" data-panel="about">
+        <div id="settings-panel-about" class="settings-panel hidden" data-panel="about" role="tabpanel" aria-labelledby="settings-tab-about">
           <div class="about-card">
             <div class="about-title-row">
               <img src="./assets/icon.png" alt="CueSQL Logo" class="about-logo" />
               <strong>CueSQL</strong>
-              <span id="about-version-label" class="help-count-badge">v2.0.0</span>
+              <span id="about-version-label" class="help-count-badge">v2.1.0</span>
             </div>
             <p class="about-desc">极致轻量、高颜值、全中文学习型 MySQL 桌面客户端（Tauri 2.0 + 纯原生前端，全数据集中隔离且零残留卸载）。</p>
             <div class="about-actions">
@@ -523,7 +517,7 @@
     <div class="modal-body palette-body">
       <div class="palette-search-row">
         <input id="palette-input" class="palette-input" type="text" placeholder="搜索命令、切换执行模式、打开设置或学习工具..." />
-        <button id="btn-palette-close" type="button" class="btn-icon palette-close-btn" title="关闭 (Esc)" aria-label="关闭命令面板">✕</button>
+        <button id="btn-palette-close" type="button" class="btn-icon palette-close-btn" title="关闭 (Esc)" aria-label="关闭命令面板"><span aria-hidden="true">✕</span></button>
       </div>
       <ul id="palette-list" class="palette-list"></ul>
     </div>
@@ -533,7 +527,7 @@
   <dialog id="dlg-learning-summary" class="modal modal-md">
     <div class="modal-header">
       <h3 id="summary-title">高频 SQL 命令学习总结</h3>
-      <button type="button" class="btn-icon" data-close="dlg-learning-summary">✕</button>
+      <button type="button" class="btn-icon" data-close="dlg-learning-summary" aria-label="关闭学习总结"><span aria-hidden="true">✕</span></button>
     </div>
     <div class="modal-body">
       <div id="summary-stats-line" class="text-sm mb-2"></div>
@@ -555,7 +549,7 @@
   <dialog id="dlg-explain" class="modal modal-lg">
     <div class="modal-header">
       <h3>EXPLAIN 性能体检报告</h3>
-      <button type="button" class="btn-icon" data-close="dlg-explain">✕</button>
+      <button type="button" class="btn-icon" data-close="dlg-explain" aria-label="关闭性能体检报告"><span aria-hidden="true">✕</span></button>
     </div>
     <div class="modal-body">
       <div id="explain-summary" class="form-feedback mb-2"></div>
@@ -573,7 +567,7 @@
         <h3>MySQL 8.0 &amp; CueSQL 离线语法速查</h3>
         <span id="help-count" class="help-count-badge">共 0 条</span>
       </div>
-      <button type="button" class="btn-icon" data-close="dlg-help">✕</button>
+      <button type="button" class="btn-icon" data-close="dlg-help" aria-label="关闭离线语法速查"><span aria-hidden="true">✕</span></button>
     </div>
     <div class="modal-body help-modal-body">
       <div class="help-toolbar">
@@ -583,7 +577,7 @@
             type="text"
             placeholder="搜索中英文关键词，例如：左连接 / join / 窗口函数 / 排名 / 索引 / 报错 / rollback ..."
           />
-          <button id="btn-help-clear" type="button" class="btn-icon help-clear-btn hidden" title="清空搜索">✕</button>
+          <button id="btn-help-clear" type="button" class="btn-icon help-clear-btn hidden" title="清空搜索" aria-label="清空搜索"><span aria-hidden="true">✕</span></button>
         </div>
         <div id="help-cats" class="help-cats" role="tablist"></div>
       </div>
@@ -599,7 +593,7 @@
   <dialog id="dlg-csv-import" class="modal modal-lg">
     <div class="modal-header">
       <h3>CSV 拖拽建表与流式导入</h3>
-      <button type="button" class="btn-icon" data-close="dlg-csv-import">✕</button>
+      <button type="button" class="btn-icon" data-close="dlg-csv-import" aria-label="关闭导入预览"><span aria-hidden="true">✕</span></button>
     </div>
     <div class="modal-body">
       <div id="csv-meta-info" class="form-feedback mb-2"></div>
@@ -629,7 +623,7 @@
   <dialog id="dlg-cell-detail" class="modal modal-md">
     <div class="modal-header">
       <h3 id="cell-detail-title">单元格内容</h3>
-      <button type="button" class="btn-icon" data-close="dlg-cell-detail">✕</button>
+      <button type="button" class="btn-icon" data-close="dlg-cell-detail" aria-label="关闭单元格详情"><span aria-hidden="true">✕</span></button>
     </div>
     <div class="modal-body">
       <pre id="cell-detail-pre" class="msg-pre info"></pre>
@@ -645,7 +639,7 @@
   <dialog id="dlg-connections" class="modal modal-lg">
     <div class="modal-header">
       <h3>数据库连接管理（密码本地 AES-GCM 加密存储）</h3>
-      <button type="button" class="btn-icon" data-close="dlg-connections">✕</button>
+      <button type="button" class="btn-icon" data-close="dlg-connections" aria-label="关闭连接管理"><span aria-hidden="true">✕</span></button>
     </div>
     <div class="modal-body conn-grid">
       <div class="conn-list-pane">
@@ -710,7 +704,7 @@
   <dialog id="dlg-history" class="modal modal-md">
     <div class="modal-header">
       <h3>SQL 执行历史（data/history/）</h3>
-      <button type="button" class="btn-icon" data-close="dlg-history">✕</button>
+      <button type="button" class="btn-icon" data-close="dlg-history" aria-label="关闭执行历史"><span aria-hidden="true">✕</span></button>
     </div>
     <div class="modal-body">
       <ul id="history-list" class="history-list"></ul>
@@ -724,7 +718,7 @@
   <dialog id="dlg-error-doctor" class="modal modal-md">
     <div class="modal-header">
       <h3 id="ed-title">报错诊断</h3>
-      <button type="button" class="btn-icon" data-close="dlg-error-doctor">✕</button>
+      <button type="button" class="btn-icon" data-close="dlg-error-doctor" aria-label="关闭报错诊断"><span aria-hidden="true">✕</span></button>
     </div>
     <div class="modal-body">
       <pre id="ed-pre" class="msg-pre"></pre>
@@ -745,7 +739,7 @@
   <dialog id="dlg-danger-confirm" class="modal modal-md">
     <div class="modal-header">
       <h3>高危操作二次确认</h3>
-      <button type="button" class="btn-icon" data-close="dlg-danger-confirm">✕</button>
+      <button type="button" class="btn-icon" data-close="dlg-danger-confirm" aria-label="取消并关闭确认弹窗"><span aria-hidden="true">✕</span></button>
     </div>
     <div class="modal-body">
       <pre id="danger-pre" class="msg-pre"></pre>
@@ -753,7 +747,7 @@
     <div class="modal-footer">
       <button id="btn-danger-cancel" type="button" class="btn btn-ghost">取消 (Esc)</button>
       <span class="spacer"></span>
-      <button id="btn-danger-confirm" type="button" class="btn btn-danger">确认执行</button>
+      <button id="btn-danger-confirm" type="button" class="btn btn-danger">确认执行高危 SQL</button>
     </div>
   </dialog>
 
@@ -761,7 +755,7 @@
   <dialog id="dlg-dirty-decision" class="modal modal-md">
     <div class="modal-header">
       <h3 id="dirty-title">沙盒中有未提交修改</h3>
-      <button type="button" class="btn-icon" data-close="dlg-dirty-decision">✕</button>
+      <button type="button" class="btn-icon" data-close="dlg-dirty-decision" aria-label="取消并关闭未提交决策弹窗"><span aria-hidden="true">✕</span></button>
     </div>
     <div class="modal-body">
       <pre id="dirty-pre" class="msg-pre info"></pre>
@@ -769,8 +763,8 @@
     <div class="modal-footer">
       <button id="btn-dirty-cancel" type="button" class="btn btn-ghost">取消 (Esc)</button>
       <span class="spacer"></span>
-      <button id="btn-dirty-rollback" type="button" class="btn btn-danger">回滚并继续</button>
-      <button id="btn-dirty-commit" type="button" class="btn btn-primary">提交并继续</button>
+      <button id="btn-dirty-rollback" type="button" class="btn btn-danger">确认丢弃并回滚</button>
+      <button id="btn-dirty-commit" type="button" class="btn btn-primary">提交修改并继续</button>
     </div>
   </dialog>
 
@@ -778,7 +772,7 @@
   <dialog id="dlg-red-confirm" class="modal modal-md">
     <div class="modal-header">
       <h3>重要数据库安全确认</h3>
-      <button type="button" class="btn-icon" data-close="dlg-red-confirm">✕</button>
+      <button type="button" class="btn-icon" data-close="dlg-red-confirm" aria-label="保持只读并关闭弹窗"><span aria-hidden="true">✕</span></button>
     </div>
     <div class="modal-body">
       <pre id="red-pre" class="msg-pre"></pre>
@@ -786,7 +780,7 @@
     <div class="modal-footer">
       <button id="btn-red-cancel" type="button" class="btn btn-ghost">保持只读 (Esc)</button>
       <span class="spacer"></span>
-      <button id="btn-red-confirm" type="button" class="btn btn-danger">确认切换</button>
+      <button id="btn-red-confirm" type="button" class="btn btn-danger">确认解除只读模式</button>
     </div>
   </dialog>
 
@@ -794,12 +788,14 @@
   <dialog id="dlg-message" class="modal modal-md">
     <div class="modal-header">
       <h3 id="msg-title">提示</h3>
-      <button type="button" class="btn-icon" data-close="dlg-message">✕</button>
+      <button type="button" class="btn-icon" data-close="dlg-message" aria-label="关闭提示框"><span aria-hidden="true">✕</span></button>
     </div>
     <div class="modal-body">
       <pre id="msg-pre" class="msg-pre"></pre>
     </div>
     <div class="modal-footer">
+      <button id="btn-msg-copy" type="button" class="btn btn-ghost">复制内容</button>
+      <span class="spacer"></span>
       <button type="button" class="btn btn-primary" data-close="dlg-message">确定 (Esc)</button>
     </div>
   </dialog>
@@ -807,7 +803,7 @@
   <!-- 原生 <dialog>：首次启动 5 页翻页式新手教程 -->
   <dialog id="onboarding-dialog" class="modal onboarding-modal">
     <div class="onboard-top">
-      <button id="btn-onboard-close-x" type="button" class="btn-icon" title="跳过并关闭 (Esc)">✕</button>
+      <button id="btn-onboard-close-x" type="button" class="btn-icon" title="跳过并关闭 (Esc)" aria-label="跳过并关闭新手教程"><span aria-hidden="true">✕</span></button>
     </div>
     <div id="onboard-stage" class="onboard-stage"></div>
     <div class="onboard-footer">
@@ -824,7 +820,7 @@
   <dialog id="feedback-dialog" class="modal feedback-modal">
     <div class="modal-header">
       <h3>意见反馈</h3>
-      <button id="btn-fb-close-x" type="button" class="btn-icon" title="关闭 (Esc)">✕</button>
+      <button id="btn-fb-close-x" type="button" class="btn-icon" title="关闭 (Esc)" aria-label="关闭意见反馈"><span aria-hidden="true">✕</span></button>
     </div>
     <div class="modal-body fb-form">
       <div class="fb-guide-banner">
@@ -833,7 +829,7 @@
 
       <div class="fb-row">
         <label>反馈类型</label>
-        <div id="fb-type-pills" class="segmented">
+        <div id="fb-type-pills" class="segmented" role="group" aria-label="反馈类型">
           <button type="button" class="seg-item active" data-fb-type="bug">Bug 报错</button>
           <button type="button" class="seg-item" data-fb-type="feature">功能建议</button>
           <button type="button" class="seg-item" data-fb-type="question">使用咨询</button>
@@ -902,7 +898,7 @@
       <span class="history-pop-title">最近执行历史</span>
       <button id="btn-history-open-full" type="button" class="btn btn-sm btn-ghost history-full-btn" title="打开完整历史记录窗口 (Ctrl+O)">
         <svg class="toolbar-svg" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-          <path d="M12 3.5H16.5V8M16.2 3.8L10.5 9.5M8.5 5H5.5C4.4 5 3.5 5.9 3.5 7V14.5C3.5 15.6 4.4 16.5 5.5 16.5H13C14.1 16.5 15 15.6 15 14.5V11.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M12 3.5H16.5V8M16.2 3.8L10.5 9.5M8.5 5H5.5C4.4 5 3.5 5.9 3.5 7V14.5C3.5 15.6 4.4 16.5 5.5 16.5H13C14.1 16.5 15 15.6 15 14.5V11.5" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
         </svg>
         <span>完整打开</span>
       </button>
@@ -914,7 +910,7 @@
   <dialog id="dlg-storage-confirm" class="modal modal-md">
     <div class="modal-header">
       <h3 id="storage-confirm-title">确认清理</h3>
-      <button type="button" class="btn-icon" data-close="dlg-storage-confirm" aria-label="关闭">✕</button>
+      <button type="button" class="btn-icon" data-close="dlg-storage-confirm" aria-label="关闭清理确认框"><span aria-hidden="true">✕</span></button>
     </div>
     <div class="modal-body">
       <pre id="storage-confirm-msg" class="msg-pre info"></pre>
@@ -930,14 +926,14 @@
   <dialog id="dlg-update" class="modal update-dialog">
     <div class="modal-header">
       <h3>发现 CueSQL 新版本</h3>
-      <button type="button" class="btn-icon" data-close="dlg-update" aria-label="关闭">✕</button>
+      <button type="button" class="btn-icon" data-close="dlg-update" aria-label="关闭更新弹窗"><span aria-hidden="true">✕</span></button>
     </div>
     <div class="modal-body update-dialog-body">
       <div class="update-version-banner">
         <div class="update-version-pair">
-          <span id="update-ver-current" class="update-ver-pill">v2.0.0</span>
+          <span id="update-ver-current" class="update-ver-pill">v2.1.0</span>
           <span class="update-ver-arrow" aria-hidden="true">→</span>
-          <span id="update-ver-latest" class="update-ver-pill update-ver-new">v2.0.0</span>
+          <span id="update-ver-latest" class="update-ver-pill update-ver-new">v2.1.0</span>
         </div>
         <span id="update-pub-date" class="update-pub-date"></span>
       </div>
@@ -990,7 +986,7 @@
   <dialog id="close-action-dialog" class="modal close-action-dialog">
     <div class="modal-header">
       <h3>关闭 CueSQL</h3>
-      <button type="button" class="btn-icon" data-close="close-action-dialog" aria-label="关闭">✕</button>
+      <button type="button" class="btn-icon" data-close="close-action-dialog" aria-label="关闭选择弹窗"><span aria-hidden="true">✕</span></button>
     </div>
     <div class="modal-body close-action-body">
       <label class="close-choice-card">

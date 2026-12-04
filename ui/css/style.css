@@ -16,6 +16,9 @@
   --accent-tint: rgba(0, 103, 192, 0.1);
   --danger: #c42b1c;
   --danger-hover: #a72216;
+  --danger-btn-bg: #c42b1c;
+  --danger-btn-hover: #a72216;
+  --danger-text: #ffffff;
   --warn-bg: #fff4ce;
   --warn-text: #7a4f01;
   --sandbox-bg: #dff6dd;
@@ -55,6 +58,9 @@
   --accent-tint: rgba(96, 205, 255, 0.14);
   --danger: #ff6b6b;
   --danger-hover: #ff5252;
+  --danger-btn-bg: #c42b1c;
+  --danger-btn-hover: #a72216;
+  --danger-text: #ffffff;
   --warn-bg: rgba(252, 225, 0, 0.14);
   --warn-text: #fce100;
   --sandbox-bg: rgba(108, 203, 95, 0.15);
@@ -89,6 +95,9 @@
   --accent-tint: rgba(96, 205, 255, 0.14);
   --danger: #ff6b6b;
   --danger-hover: #ff5252;
+  --danger-btn-bg: #c42b1c;
+  --danger-btn-hover: #a72216;
+  --danger-text: #ffffff;
   --warn-bg: rgba(252, 225, 0, 0.14);
   --warn-text: #fce100;
   --sandbox-bg: rgba(108, 203, 95, 0.15);
@@ -189,6 +198,17 @@
   box-sizing: border-box;
 }
 
+/* Win11 Fluent 键盘焦点环：仅作用于非表单文本输入类的交互控件，且排除 CodeMirror 编辑区内部 */
+:is(button, a, summary, [tabindex], input[type="checkbox"], input[type="radio"], input[type="range"]):not(.cm-content):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+:is(button, a, summary, [tabindex], input[type="checkbox"], input[type="radio"], input[type="range"]):focus:not(:focus-visible),
+.cm-editor [tabindex]:focus-visible {
+  outline: none;
+}
+
 html {
   margin: 0;
   padding: 0;
@@ -264,6 +284,7 @@ body {
   gap: 0.625rem;
   flex-shrink: 0;
   min-width: 0;
+  box-sizing: border-box;
 }
 
 .toolbar-group {
@@ -332,7 +353,10 @@ body {
 }
 
 .btn:disabled {
-  opacity: 0.45;
+  opacity: 0.65;
+  background: var(--surface-subtle);
+  color: var(--text-muted);
+  border-color: var(--border);
   cursor: not-allowed;
 }
 
@@ -356,15 +380,15 @@ body {
 }
 
 .btn-danger {
-  background: var(--danger);
-  border-color: var(--danger);
-  color: #ffffff;
+  background: var(--danger-btn-bg, var(--danger));
+  border-color: var(--danger-btn-bg, var(--danger));
+  color: var(--danger-text, #ffffff);
   font-weight: 600;
 }
 
 .btn-danger:hover:not(:disabled) {
-  background: var(--danger-hover);
-  border-color: var(--danger-hover);
+  background: var(--danger-btn-hover, var(--danger-hover));
+  border-color: var(--danger-btn-hover, var(--danger-hover));
 }
 
 .btn-ghost {
@@ -400,22 +424,38 @@ body {
   transform: scale(0.95);
 }
 
-/* Fluent 输入焦距底线（Windows 11 标志） */
+/* Fluent 单层焦点样式：输入框与下拉框统一禁止外加 outline，避免点击出现双层边框 */
 input[type="text"],
 input[type="number"],
 input[type="password"],
+input[type="search"],
+textarea,
 select {
   font-family: var(--sans);
   outline: none;
-  transition: border-color 120ms ease, box-shadow 120ms ease, background-color 120ms ease;
+  transition: border-color 140ms ease, box-shadow 140ms ease, background-color 140ms ease;
 }
 
 input[type="text"]:focus,
+input[type="text"]:focus-visible,
 input[type="number"]:focus,
+input[type="number"]:focus-visible,
 input[type="password"]:focus,
-select:focus {
-  border-color: var(--border-strong);
+input[type="password"]:focus-visible,
+input[type="search"]:focus,
+input[type="search"]:focus-visible,
+textarea:focus,
+textarea:focus-visible {
+  outline: none;
+  border-color: var(--accent);
   box-shadow: inset 0 -2px 0 var(--accent);
+}
+
+select:focus,
+select:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
 }
 
 .conn-pill {
@@ -541,7 +581,10 @@ select:focus {
 }
 
 .seg-item:disabled {
-  opacity: 0.45;
+  opacity: 0.65;
+  background: var(--surface-subtle);
+  color: var(--text-muted);
+  border-color: var(--border);
   cursor: not-allowed;
 }
 
@@ -615,6 +658,7 @@ select:focus {
   background: var(--danger);
   color: #ffffff;
   font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
   font-size: 11px;
   font-weight: 700;
   line-height: 19px;
@@ -697,8 +741,10 @@ select:focus {
 
 .schema-tree {
   flex: 1;
+  min-width: 0;
+  box-sizing: border-box;
   overflow: auto;
-  padding: 0.5rem 0.375rem;
+  padding: 0.5rem 0.5rem;
 }
 
 .empty-hint {
@@ -788,9 +834,17 @@ select:focus {
 
 .tree-col-row {
   padding: 2px 6px;
+  border-radius: 6px;
   display: flex;
   justify-content: space-between;
   gap: 8px;
+  cursor: default;
+  font-variant-numeric: tabular-nums;
+  transition: background-color 120ms ease;
+}
+
+.tree-col-row:hover {
+  background: var(--surface-muted);
 }
 
 .resizer-v {
@@ -900,6 +954,10 @@ select:focus {
   font-size: var(--editor-font-size);
 }
 
+.cm-gutters .cm-gutterElement {
+  font-variant-numeric: tabular-nums;
+}
+
 .cm-content[data-empty="true"]::before {
   content: "输入 SQL 语句，按 Ctrl+Enter 运行，输入表别名后按 Tab 补全字段...";
   position: absolute;
@@ -975,11 +1033,12 @@ select:focus {
   height: 38px;
   padding: 0 12px;
   border-bottom: 1px solid var(--border);
-  background: var(--surface-alt);
+  background: var(--surface);
   display: flex;
   align-items: center;
   gap: 8px;
   flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
 }
 
 .result-filter {
@@ -1005,8 +1064,54 @@ select:focus {
 }
 
 .empty-query-hint {
-  font-size: 12.5px;
+  font-size: 0.78125rem;
   color: var(--text-muted);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.7rem;
+  line-height: 1.55;
+}
+
+.empty-hero-row {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+}
+
+.empty-cat-svg {
+  width: 2rem;
+  height: 2rem;
+  color: var(--text-muted);
+  opacity: 0.78;
+  flex-shrink: 0;
+}
+
+.empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.empty-loading {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.loading-spinner {
+  width: 0.875rem;
+  height: 0.875rem;
+  border-radius: 50%;
+  border: 2px solid var(--border-strong);
+  border-top-color: var(--accent);
+  animation: cuesql-spin 0.8s linear infinite;
+  flex-shrink: 0;
+}
+
+@keyframes cuesql-spin {
+  to { transform: rotate(360deg); }
 }
 
 .empty-query-msg {
@@ -1023,9 +1128,9 @@ select:focus {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 10px 12px;
-  border: 1px solid var(--border);
+  gap: 0.75rem;
+  padding: 0.6875rem 0.875rem;
+  border: 1px solid transparent;
   border-radius: 8px;
   background: var(--surface-card);
 }
@@ -1033,17 +1138,17 @@ select:focus {
 .setting-row-text {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 0.125rem;
 }
 
 .setting-row-title {
-  font-size: 13px;
+  font-size: 0.8125rem;
   font-weight: 500;
   color: var(--text);
 }
 
 .setting-row-sub {
-  font-size: 11.5px;
+  font-size: 0.71875rem;
   color: var(--text-muted);
 }
 
@@ -1069,6 +1174,7 @@ kbd {
   min-width: 100%;
   border-collapse: collapse;
   font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
   font-size: calc(var(--editor-font-size) - 1px);
 }
 
@@ -1116,8 +1222,12 @@ kbd {
 }
 
 .cell-null {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--surface-muted);
   color: var(--text-muted);
-  opacity: 0.7;
+  opacity: 1;
   font-style: italic;
 }
 
@@ -1131,9 +1241,13 @@ kbd {
 }
 
 .cell-empty-str {
+  display: inline-block;
+  padding: 0 4px;
+  border-radius: 4px;
+  border: 1px dashed var(--border-strong);
   color: var(--text-muted);
   font-size: 11px;
-  opacity: 0.65;
+  opacity: 1;
 }
 
 /* 底部状态栏 */
@@ -1181,6 +1295,7 @@ kbd {
   border: 1px solid var(--border);
   color: var(--text);
   font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
   font-size: 0.6875rem;
   white-space: nowrap;
 }
@@ -1319,40 +1434,60 @@ dialog.modal::backdrop {
   flex-shrink: 0;
 }
 
-/* 设置中心固定外框尺寸与左右分栏 */
+/* 设置中心固定外框尺寸（以 rem 对齐 100% 缩放下 820×540）与左右分栏 */
 dialog.modal#dlg-settings {
-  width: min(820px, 92vw);
-  height: min(540px, 84vh);
+  width: min(51.25rem, 92vw);
+  height: min(33.75rem, 84vh);
+  box-sizing: border-box;
 }
 
 .settings-layout {
   display: grid;
-  grid-template-columns: 176px 1fr;
-  gap: 16px;
+  grid-template-columns: minmax(10.5rem, 12rem) minmax(0, 1fr);
+  gap: 0.875rem;
   flex: 1 1 auto;
+  min-width: 0;
   min-height: 0;
+  box-sizing: border-box;
   overflow: hidden;
 }
 
+.settings-layout > * {
+  min-width: 0;
+  box-sizing: border-box;
+}
+
 .settings-content {
+  min-width: 0;
   min-height: 0;
+  box-sizing: border-box;
   overflow-y: auto;
-  padding-right: 4px;
+  padding: 0.375rem 0.625rem 0.5rem 0.375rem;
+  scrollbar-gutter: stable;
 }
 
 .setting-grid-2 {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 12px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.75rem;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.setting-grid-2 > * {
+  min-width: 0;
+  box-sizing: border-box;
 }
 
 .settings-nav {
   border-right: 1px solid var(--border);
-  padding-right: 10px;
+  padding: 0.375rem 0.625rem 0.375rem 0.375rem;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 0.25rem;
+  min-width: 0;
   min-height: 0;
+  box-sizing: border-box;
   overflow-y: auto;
 }
 
@@ -1362,14 +1497,14 @@ dialog.modal#dlg-settings {
   background: transparent;
   color: var(--text-muted);
   text-align: left;
-  padding: 8px 12px 8px 14px;
+  padding: 0.5rem 0.75rem 0.5rem 0.875rem;
   border-radius: 6px;
   cursor: pointer;
   font-family: var(--sans);
-  font-size: 13px;
+  font-size: 0.8125rem;
   transition:
-    background-color 220ms cubic-bezier(0.22, 1, 0.36, 1),
-    color 220ms cubic-bezier(0.22, 1, 0.36, 1);
+    background-color 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    color 150ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .settings-nav button::before {
@@ -1385,8 +1520,8 @@ dialog.modal#dlg-settings {
   transform: scaleY(0.4);
   transform-origin: center;
   transition:
-    opacity 220ms cubic-bezier(0.22, 1, 0.36, 1),
-    transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+    opacity 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .settings-nav button:hover {
@@ -1419,49 +1554,57 @@ dialog.modal#dlg-settings {
 .settings-panel {
   display: flex;
   flex-direction: column;
-  gap: 11px;
+  gap: 0.6875rem;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 0.25rem;
 }
 
 .settings-panel.active {
-  animation: settings-panel-in 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: settings-panel-in 160ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .setting-item {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 0.375rem;
+  min-width: 0;
+  box-sizing: border-box;
 }
 
 .setting-item label {
-  font-size: 12.5px;
+  font-size: 0.78125rem;
   color: var(--text-muted);
 }
 
 .setting-item input[type="number"],
 .setting-item input[type="text"],
 .setting-item select {
-  height: 32px;
-  padding: 0 10px;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  height: 2rem;
+  padding: 0 0.625rem;
   border: 1px solid var(--border);
   border-bottom-color: var(--border-strong);
   border-radius: 6px;
   background: var(--surface-card);
   color: var(--text);
-  font-size: 13px;
+  font-size: 0.8125rem;
 }
 
 .setting-check {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 0.5625rem;
   cursor: pointer;
-  font-size: 13px;
+  font-size: 0.8125rem;
 }
 
 .setting-check input[type="checkbox"] {
   accent-color: var(--accent);
-  width: 15px;
-  height: 15px;
+  width: 0.9375rem;
+  height: 0.9375rem;
 }
 
 /* 命令面板 */
@@ -1791,7 +1934,7 @@ mark.hl {
 .conn-list {
   list-style: none;
   margin: 8px 0 0;
-  padding: 0;
+  padding: 4px;
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -1866,7 +2009,7 @@ mark.hl {
 .history-list {
   list-style: none;
   margin: 0;
-  padding: 0;
+  padding: 4px;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -2166,14 +2309,19 @@ dialog.onboarding-modal {
 .theme-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
+  gap: 0.5rem;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 0.25rem;
 }
 
 .theme-card {
   display: flex;
   align-items: center;
-  gap: 9px;
-  padding: 9px 10px;
+  gap: 0.5625rem;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 0.5625rem 0.625rem;
   border: 1px solid var(--border);
   border-bottom-color: var(--border-strong);
   border-radius: 8px;
@@ -2398,8 +2546,8 @@ dialog.onboarding-modal {
   }
 
   .settings-layout {
-    grid-template-columns: 140px 1fr;
-    gap: 12px;
+    grid-template-columns: 8.75rem minmax(0, 1fr);
+    gap: 0.75rem;
   }
 
   .conn-grid {
@@ -2543,8 +2691,8 @@ dialog.onboarding-modal {
 
 /* ==================== 设置中心关于卡片 & 零运维意见反馈弹窗 ==================== */
 .about-card {
-  padding: 0.875rem 1rem;
-  border: 1px solid var(--border);
+  padding: 0.95rem 1.05rem;
+  border: 1px solid transparent;
   border-radius: 8px;
   background: var(--surface-card);
   display: flex;
@@ -2619,12 +2767,7 @@ dialog.feedback-modal {
   font-size: 0.8125rem;
   line-height: 1.55;
   outline: none;
-  transition: border-color 120ms ease, box-shadow 120ms ease;
-}
-
-.fb-textarea:focus {
-  border-color: var(--border-strong);
-  box-shadow: inset 0 -2px 0 var(--accent);
+  transition: border-color 140ms ease, box-shadow 140ms ease;
 }
 
 .fb-diag-details {
@@ -2868,6 +3011,7 @@ dialog.feedback-modal {
   padding: 0.15rem 0.55rem;
   border-radius: 6px;
   font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
   font-size: 0.8125rem;
   font-weight: 600;
   border: 1px solid var(--border);
@@ -2974,6 +3118,7 @@ dialog.feedback-modal {
 .update-progress-percent,
 .update-progress-bytes {
   font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
   color: var(--text);
 }
 
@@ -2995,13 +3140,13 @@ dialog.feedback-modal {
 
 /* ==================== 本地存储空间管理面板 ==================== */
 .storage-overview-card {
-  padding: 0.55rem 0.75rem;
+  padding: 0.625rem 0.875rem;
   border-radius: 9px;
-  border: 1px solid var(--border);
+  border: 1px solid transparent;
   background: var(--surface-card);
   display: flex;
   flex-direction: column;
-  gap: 0.42rem;
+  gap: 0.48rem;
 }
 
 .storage-summary-row {
@@ -3030,6 +3175,7 @@ dialog.feedback-modal {
   font-size: 1.05rem;
   font-weight: 700;
   font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
   color: var(--text);
 }
 
@@ -3057,6 +3203,7 @@ dialog.feedback-modal {
   flex-wrap: wrap;
   gap: 0.25rem 0.75rem;
   font-size: 0.6875rem;
+  font-variant-numeric: tabular-nums;
   color: var(--text-muted);
 }
 
@@ -3083,30 +3230,17 @@ dialog.feedback-modal {
 .storage-path-row input {
   flex: 1;
   min-width: 0;
-  padding: 5px 8px;
-  font-size: 12px;
-}
-
-@keyframes storage-page-fade {
-  from {
-    opacity: 0;
-    transform: translateY(4px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
+  padding: 0.3125rem 0.5rem;
+  font-size: 0.75rem;
 }
 
 .storage-category-list {
   display: flex;
   flex-direction: column;
-  gap: 0.4rem;
+  gap: 0.45rem;
   margin: 0.15rem 0 0;
-}
-
-.storage-category-list.is-fading {
-  animation: storage-page-fade 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  min-width: 0;
+  box-sizing: border-box;
 }
 
 .storage-cat-row {
@@ -3114,9 +3248,11 @@ dialog.feedback-modal {
   align-items: center;
   justify-content: space-between;
   gap: 0.65rem;
-  padding: 0.48rem 0.72rem;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 0.54rem 0.8rem;
   border-radius: 8px;
-  border: 1px solid var(--border);
+  border: 1px solid transparent;
   background: var(--surface-card);
 }
 
@@ -3161,27 +3297,12 @@ dialog.feedback-modal {
 .storage-cat-stats {
   font-size: 0.7rem;
   font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
   color: var(--text-muted);
 }
 
 .storage-cat-action {
   flex-shrink: 0;
-}
-
-.storage-pagination {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0.65rem;
-  padding: 0.1rem 0;
-}
-
-.storage-page-info {
-  font-size: 0.75rem;
-  font-family: var(--mono);
-  color: var(--text-muted);
-  min-width: 5.5rem;
-  text-align: center;
 }
 
 .storage-limit-row {
@@ -3195,7 +3316,7 @@ dialog.feedback-modal {
   border-radius: 999px;
   font-size: 0.72rem;
   font-weight: 600;
-  color: #107c10;
+  color: var(--sandbox-text);
   background: color-mix(in srgb, #10b981 14%, transparent);
   border: 1px solid color-mix(in srgb, #10b981 35%, transparent);
 }
@@ -3281,23 +3402,13 @@ dialog.feedback-modal {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .settings-panel.active,
-  .storage-category-list.is-fading,
-  dialog.modal[open],
-  .fluent-toast,
-  .update-push-card {
-    animation: none !important;
-  }
-
-  .settings-nav button,
-  .settings-nav button::before,
-  .sandbox-actions,
-  .sandbox-actions.is-open,
-  .sandbox-actions-inner,
-  .sandbox-actions.is-open .sandbox-actions-inner,
-  .storage-seg,
-  .update-progress-fill {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
     transition-delay: 0ms !important;
+    scroll-behavior: auto !important;
   }
 }

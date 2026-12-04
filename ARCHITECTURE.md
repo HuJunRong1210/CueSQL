@@ -112,13 +112,14 @@ CueSQL/
 │   │   ├── state.js              # 多标签（默认空白编辑器）、连接状态、三态模式、主题与缩放记忆
 │   │   ├── api.js                # Tauri invoke 通信与事件监听封装
 │   │   ├── editor.js             # CodeMirror 6 与 Tab 补全封装
-│   │   ├── settings.js           # 设置中心 <dialog> 切页动效、实时生效与 close_action 同步逻辑
+│   │   ├── settings.js           # 设置中心 <dialog> 切页动效、ARIA 同步、两步重置确认与 close_action 联动
 │   │   ├── cheatsheet.js         # F1 离线语法速查库（82 条目与模糊检索）
 │   │   ├── onboarding.js         # 首次启动 5 页翻页式新手教程卡片
 │   │   ├── feedback.js           # 多通道用户反馈弹窗、脱敏诊断折叠预览与剪贴板静默复制
-│   │   ├── updater.js            # 启动静默更新检查、Win11 推送卡片、更新详情安全渲染与重启前沙盒拦截
-│   │   ├── storage.js            # 数据与存储总览堆叠占比条、翻页分类安全清理与历史上限联动
-│   │   └── ui.js                 # 表格渲染、沙盒精确网格动画、关闭选择与托盘分流、自动重连与快捷键
+│   │   ├── updater.js            # 启动静默更新检查、Win11 推送卡片、多源回退、手动下载兜底与重启前沙盒拦截
+│   │   ├── storage.js            # 数据与存储总览堆叠占比条、统一垂直滚动分类安全清理与历史上限联动
+│   │   ├── spatial-nav.js        # 双轨空间键盘导航引擎（输入区严格放行 + 2D 几何最近邻 UI 寻路）
+│   │   └── ui.js                 # 表格渲染、树形导航、沙盒动画、加载/空态引导、弹窗安全焦点与快捷键守卫
 │   └── vendor/                   # 离线化 Tailwind CSS 与 CodeMirror 6
 └── src-tauri/
     ├── Cargo.toml                # Release 体积优化与 tray-icon / updater / process 依赖
@@ -169,6 +170,11 @@ CueSQL/
 * **MIT 开源合规与仓库门面**：新增根目录 `LICENSE`（MIT，Copyright 2026 `HuJunRong1210`）与 `.github/ISSUE_TEMPLATE/`，完善 `README.md`、`.gitignore` 敏感资产过滤，清理前后端死代码与 Clippy 告警并补齐核心“为什么”注释。
 * **MySQL 26.7+ EXPLAIN 兼容**：`rewrite_explain_query` 统一注入 `EXPLAIN FORMAT=TRADITIONAL`（保留显式 `FORMAT=` / `ANALYZE` 与 MariaDB `1064` 回退），并在 `TREE` 纯文本场景启用 `is_raw_tree` 等宽展示防误判。
 * **多源更新兜底与 NSIS 智能迁移**：`updater.rs` 实现 `ghfast.top` 镜像优先 + 官方回退、超时/重试区分与手动下载兜底；`hooks.nsh` 升级为注册表识别已有安装、托盘进程占用检测、跨盘 `CopyFiles` 安全迁移 `data/` 与非递归安全清理，配合系统托盘与存储管理模块达成 `v2.0.0` 正式发版。
+
+### 阶段六（V2.1.0 前端无障碍与 UI/UX 精修）
+* **焦点对比度与单层 Fluent 交互**：按钮/页签仅 `:focus-visible` 展示 2px 焦点环（排除 `.cm-content` 与滚动容器裁切），表单输入与 `<select>` 保持干净单层底线/框线；`dark`/`pure-black` 下 `.btn-danger`、`storage-protected-badge` 与全主题 `.cell-null`/`.cell-empty-str` 均满足 WCAG AA 对比度。
+* **双轨全局空间键盘导航（`spatial-nav.js`）**：严格隔离编辑区与表单输入原生按键，保留库表树 `treeitem` 语义，并在 `<dialog open>` / 浮层菜单 / 设置网格 / 工具栏内执行 2D 几何最近邻导航；高危弹窗默认聚焦安全取消按钮并明确操作动词，辅助弹窗关闭后自动归还编辑器焦点并防止叠窗。
+* **高缩放一致与视觉轻量精修**：设置中心外框与内部控件统一转为 `rem`，「数据与存储」取消翻页改用统一垂直滚动；全界面对齐 `tabular-nums` 与 `1.75` SVG 线宽，区分元数据加载 spinner 与未连接引导空态，并在 `#dlg-message` 增加「复制内容」按钮。
 
 ## 10. Antigravity IDE 协作与省额度规则
 
