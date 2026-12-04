@@ -98,10 +98,19 @@ export function normalizeExplainReport(rawReport) {
     rawSteps = payload;
   }
 
+  const isRawTree = Boolean(payload?.isRawTree ?? payload?.is_raw_tree);
+  const rawPlanText = pickExplainField(
+    payload,
+    ["rawPlanText", "raw_plan_text"],
+    ""
+  );
+
   return {
     summary,
     elapsedMs: Number.isFinite(elapsedMs) ? elapsedMs : 0,
     steps: rawSteps.map(normalizeExplainStep),
+    isRawTree,
+    rawPlanText,
   };
 }
 
@@ -113,6 +122,25 @@ export function renderExplainReport(summaryEl, stepsBoxEl, rawReport) {
   if (!stepsBoxEl) return report;
 
   stepsBoxEl.replaceChildren();
+  if (report.isRawTree || (report.steps.length === 0 && report.rawPlanText)) {
+    const notice = document.createElement("div");
+    notice.className = "explain-card sev-warn";
+
+    const tip = document.createElement("div");
+    tip.className = "text-sm mb-2";
+    tip.textContent =
+      "提示：当前数据库返回了树形/原始文本执行计划，未拆分出结构化表格字段，以下直接展示原始执行计划：";
+
+    const pre = document.createElement("pre");
+    pre.className = "msg-pre info explain-raw-pre";
+    pre.textContent = report.rawPlanText || "（无原始内容）";
+
+    notice.appendChild(tip);
+    notice.appendChild(pre);
+    stepsBoxEl.appendChild(notice);
+    return report;
+  }
+
   if (report.steps.length === 0) {
     const emptyCard = document.createElement("div");
     emptyCard.className = "explain-card sev-warn";

@@ -408,6 +408,7 @@ pub struct WindowBounds {
 }
 
 /// 将记忆的窗口逻辑尺寸与位置钳位到显示器可用工作区范围内（超出屏幕则缩至 <= 90% 并居中）
+#[allow(clippy::too_many_arguments)]
 pub fn clamp_window_to_work_area(
     saved_w: u32,
     saved_h: u32,

@@ -3263,6 +3263,23 @@ dialog.feedback-modal {
   line-height: 1.4;
 }
 
+.explain-raw-pre {
+  margin: 0;
+  max-height: 18rem;
+  overflow: auto;
+  font-family: var(--mono);
+  font-size: 0.75rem;
+  line-height: 1.55;
+  white-space: pre;
+}
+
+.update-manual-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .settings-panel.active,
   .storage-category-list.is-fading,

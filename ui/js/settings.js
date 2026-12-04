@@ -197,6 +197,7 @@ export async function openSettingsDialog(targetSection = null) {
   bindControlValues(draftSettings);
   $("set-storage-feedback")?.classList.add("hidden");
   $("about-update-status")?.classList.add("hidden");
+  $("about-update-fallback")?.classList.add("hidden");
   switchSection(activeSection);
   $("dlg-settings").showModal();
 }

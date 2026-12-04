@@ -195,9 +195,9 @@ fn collect_temp_targets(paths: &AppPaths) -> Vec<PathBuf> {
             continue;
         }
 
-        if path.is_dir() && matches!(name.as_str(), "tmp" | "temp" | "logs" | "import_tmp") {
-            targets.push(path);
-        } else if path.is_file() && is_temp_or_log_file(&path) {
+        if (path.is_dir() && matches!(name.as_str(), "tmp" | "temp" | "logs" | "import_tmp"))
+            || (path.is_file() && is_temp_or_log_file(&path))
+        {
             targets.push(path);
         }
     }
@@ -346,9 +346,7 @@ fn remove_dir_contents_best_effort(
             let (b, c, locked) = remove_dir_contents_best_effort(paths, &path)?;
             cleaned_bytes = cleaned_bytes.saturating_add(b);
             removed_files = removed_files.saturating_add(c);
-            if locked {
-                had_locked = true;
-            } else if fs::remove_dir(&path).is_err() {
+            if locked || fs::remove_dir(&path).is_err() {
                 had_locked = true;
             }
         } else if meta.is_file() {

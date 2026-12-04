@@ -124,8 +124,8 @@ CueSQL/
     ├── Cargo.toml                # Release 体积优化与 tray-icon / updater / process 依赖
     ├── tauri.conf.json           # Tauri 2.0、应用图标/打包配置与 updater 端点/公钥配置（HuJunRong1210/CueSQL）
     ├── capabilities/default.json # Tauri 2.0 窗口/事件/updater/process 权限配置
-    ├── icons/                    # 多帧 icon.ico、.icns 与全尺寸 PNG 图标资源包
-    ├── nsis/hooks.nsh            # NSIS 安装目录防呆与零残留精准卸载钩子（UTF-8 BOM）
+    ├── icons/                    # 多帧 icon.ico、.icns 与全尺寸 PNG 图标资源包（C 字笑眼小猫 Logo）
+    ├── nsis/hooks.nsh            # NSIS 安装防呆、同/异路径覆盖迁移 data/ 与零残留卸载钩子（UTF-8 BOM）
     └── src/
         ├── main.rs               # 启动前缓存清理钩子、系统托盘（TrayIconBuilder）、CloseRequested 分流、窗口构建与 DWM 外观同步
         ├── paths.rs              # 跨平台根目录、APPIMAGE、dunce、权限探活
@@ -164,6 +164,11 @@ CueSQL/
 
 ### 阶段四（打包、端内更新、存储管理与双平台发布）
 * 配置 `Cargo.toml` Release 体积优化、`tauri.conf.json` 与 `nsis/hooks.nsh`（UTF-8 with BOM 安装防呆与 `$UpdateMode` 精准卸载），接入 `tauri-plugin-updater` + `updater.rs` + `updater.js` 端内在线更新、`storage.rs` + `storage.js` 本地自动存储空间管理与 GitHub Actions 自动签名发版，完成 Windows NSIS 单文件与 Linux 便携包零残留验收发布。
+
+### 阶段五（V2.0.0 正式开源里程碑）
+* **MIT 开源合规与仓库门面**：新增根目录 `LICENSE`（MIT，Copyright 2026 `HuJunRong1210`）与 `.github/ISSUE_TEMPLATE/`，完善 `README.md`、`.gitignore` 敏感资产过滤，清理前后端死代码与 Clippy 告警并补齐核心“为什么”注释。
+* **MySQL 26.7+ EXPLAIN 兼容**：`rewrite_explain_query` 统一注入 `EXPLAIN FORMAT=TRADITIONAL`（保留显式 `FORMAT=` / `ANALYZE` 与 MariaDB `1064` 回退），并在 `TREE` 纯文本场景启用 `is_raw_tree` 等宽展示防误判。
+* **多源更新兜底与 NSIS 智能迁移**：`updater.rs` 实现 `ghfast.top` 镜像优先 + 官方回退、超时/重试区分与手动下载兜底；`hooks.nsh` 升级为注册表识别已有安装、托盘进程占用检测、跨盘 `CopyFiles` 安全迁移 `data/` 与非递归安全清理，配合系统托盘与存储管理模块达成 `v2.0.0` 正式发版。
 
 ## 10. Antigravity IDE 协作与省额度规则
 

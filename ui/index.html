@@ -476,15 +476,19 @@
             <div class="about-title-row">
               <img src="./assets/icon.png" alt="CueSQL Logo" class="about-logo" />
               <strong>CueSQL</strong>
-              <span id="about-version-label" class="help-count-badge">v1.2.2</span>
+              <span id="about-version-label" class="help-count-badge">v2.0.0</span>
             </div>
             <p class="about-desc">极致轻量、高颜值、全中文学习型 MySQL 桌面客户端（Tauri 2.0 + 纯原生前端，全数据集中隔离且零残留卸载）。</p>
             <div class="about-actions">
               <button id="btn-about-check-update" type="button" class="btn btn-sm btn-primary">检查更新</button>
               <button id="btn-about-repo" type="button" class="btn btn-sm btn-ghost">GitHub 主页</button>
-              <span class="text-xs text-muted">更新通道：GitHub Releases</span>
+              <span class="text-xs text-muted">更新通道：GitHub Releases（多源加速兜底）</span>
             </div>
             <div id="about-update-status" class="form-feedback hidden"></div>
+            <div id="about-update-fallback" class="update-manual-actions hidden">
+              <button id="btn-about-manual-download" type="button" class="btn btn-sm btn-ghost">前往发布页手动下载</button>
+              <button id="btn-about-copy-download" type="button" class="btn btn-sm btn-ghost">复制下载地址</button>
+            </div>
           </div>
           <div class="setting-row-inline">
             <div class="setting-row-text">
@@ -931,9 +935,9 @@
     <div class="modal-body update-dialog-body">
       <div class="update-version-banner">
         <div class="update-version-pair">
-          <span id="update-ver-current" class="update-ver-pill">v1.2.0</span>
+          <span id="update-ver-current" class="update-ver-pill">v2.0.0</span>
           <span class="update-ver-arrow" aria-hidden="true">→</span>
-          <span id="update-ver-latest" class="update-ver-pill update-ver-new">v1.2.0</span>
+          <span id="update-ver-latest" class="update-ver-pill update-ver-new">v2.0.0</span>
         </div>
         <span id="update-pub-date" class="update-pub-date"></span>
       </div>
@@ -956,6 +960,11 @@
       </div>
 
       <div id="update-error-box" class="form-feedback error hidden"></div>
+
+      <div id="update-manual-actions" class="update-manual-actions">
+        <button id="btn-update-manual-download" type="button" class="btn btn-sm btn-ghost">前往发布页手动下载</button>
+        <button id="btn-update-copy-url" type="button" class="btn btn-sm btn-ghost">复制下载地址</button>
+      </div>
     </div>
     <div class="modal-footer">
       <button id="btn-update-later" type="button" class="btn btn-ghost">稍后再说 (Esc)</button>

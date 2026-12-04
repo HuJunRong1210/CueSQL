@@ -1,8 +1,12 @@
 [package]
 name = "cuesql"
-version = "1.2.2"
+version = "2.0.0"
 description = "极致轻量、高颜值、跨平台、全中文学习型 MySQL 桌面客户端"
-authors = ["CueSQL"]
+authors = ["HuJunRong1210"]
+license = "MIT"
+repository = "https://github.com/HuJunRong1210/CueSQL"
+keywords = ["mysql", "sql", "database", "client", "tauri"]
+categories = ["database", "gui"]
 edition = "2021"
 
 [build-dependencies]

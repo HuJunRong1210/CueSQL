@@ -435,7 +435,3 @@ export function getSelectedOrCurrentSqlTarget() {
 
   return { from: 0, to: full.length, sql: full.trim(), startLine: 1 };
 }
-
-export function getSelectedOrCurrentSql() {
-  return getSelectedOrCurrentSqlTarget().sql;
-}

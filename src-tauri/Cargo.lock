@@ -956,7 +956,7 @@ dependencies = [
 
 [[package]]
 name = "cuesql"
-version = "1.2.2"
+version = "2.0.0"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",

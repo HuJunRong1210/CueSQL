@@ -1093,7 +1093,9 @@ pub async fn use_database(
     Ok(())
 }
 
-/// 强停当前慢查询：严禁获取 query_conn 锁，直接从轻量 runtime_meta 读取 connection_id 并新建短连接发送 KILL QUERY
+/// 强停当前慢查询：
+/// 慢查询运行期间 `query_conn` 的异步互斥锁会持续被执行任务占用；若此处尝试加锁会导致「停止」按钮死锁。
+/// 因此故意与 `query_conn` 解耦，改为从轻量 `runtime_meta` 读取服务端 `connection_id`，并独立新建短连接发送 `KILL QUERY`。
 #[tauri::command]
 pub async fn stop_active_query(state: State<'_, DbManagerState>) -> Result<String, String> {
     let meta = state
@@ -1615,6 +1617,8 @@ pub struct ExplainReport {
     pub elapsed_ms: u128,
     pub steps: Vec<ExplainStep>,
     pub summary: String,
+    pub raw_plan_text: Option<String>,
+    pub is_raw_tree: bool,
 }
 
 fn find_explain_col(cols: &[QueryColumn], aliases: &[&str]) -> Option<usize> {
@@ -1642,12 +1646,72 @@ fn normalize_explain_cell(cell: Option<&CellValue>, fallback: &str) -> String {
     }
 }
 
+fn format_raw_explain_fallback_text(cols: &[QueryColumn], rows: &[Vec<CellValue>]) -> String {
+    if cols.len() == 1 && cols[0].name.trim().eq_ignore_ascii_case("EXPLAIN") {
+        let lines: Vec<String> = rows
+            .iter()
+            .filter_map(|r| r.first())
+            .map(|c| {
+                if c.kind == "null" {
+                    "NULL".to_string()
+                } else {
+                    c.value.clone()
+                }
+            })
+            .filter(|s| !s.trim().is_empty())
+            .collect();
+        if lines.is_empty() {
+            return "（数据库返回了空的 EXPLAIN 文本结果）".to_string();
+        }
+        return lines.join("\n");
+    }
+
+    let mut out = Vec::with_capacity(rows.len() + 1);
+    let header: Vec<&str> = cols.iter().map(|c| c.name.as_str()).collect();
+    if !header.is_empty() {
+        out.push(header.join(" | "));
+    }
+    for row in rows {
+        let cells: Vec<String> = row
+            .iter()
+            .map(|c| {
+                if c.kind == "null" {
+                    "NULL".to_string()
+                } else if c.value.trim().is_empty() {
+                    "-".to_string()
+                } else {
+                    c.value.clone()
+                }
+            })
+            .collect();
+        out.push(cells.join(" | "));
+    }
+    if out.is_empty() {
+        "（数据库未返回执行计划文本）".to_string()
+    } else {
+        out.join("\n")
+    }
+}
+
 pub fn translate_explain_rows(
     sql: &str,
     cols: &[QueryColumn],
     rows: &[Vec<CellValue>],
     elapsed_ms: u128,
 ) -> ExplainReport {
+    // 1. MySQL 9.7+/26.7+ TREE 或单列 EXPLAIN 原始文本结果：直接以等宽代码块展示，避免掉入空白兜底卡片
+    if cols.len() == 1 && cols[0].name.trim().eq_ignore_ascii_case("EXPLAIN") {
+        let raw_text = format_raw_explain_fallback_text(cols, rows);
+        return ExplainReport {
+            sql: sql.to_string(),
+            elapsed_ms,
+            steps: Vec::new(),
+            summary: "当前数据库返回了树形/文本执行计划（单列 EXPLAIN），以下为原始执行计划输出：".to_string(),
+            raw_plan_text: Some(raw_text),
+            is_raw_tree: true,
+        };
+    }
+
     let get_cell = |row: &[CellValue], aliases: &[&str], fallback: &str| -> String {
         let cell = find_explain_col(cols, aliases).and_then(|i| row.get(i));
         normalize_explain_cell(cell, fallback)
@@ -1664,7 +1728,7 @@ pub fn translate_explain_rows(
         let access_type = get_cell(row, &["type", "access_type", "accessType"], "未知");
         let key = get_cell(row, &["key", "index", "index_name", "indexName"], "无");
         let est_rows = get_cell(row, &["rows", "est_rows", "estRows", "scanned_rows"], "0");
-        let extra = get_cell(row, &["Extra", "extra"], "无");
+        let extra = get_cell(row, &["extra", "Extra"], "无");
 
         if table == "未知" && extra.contains("No tables used") {
             table = "无".to_string();
@@ -1735,6 +1799,21 @@ pub fn translate_explain_rows(
         });
     }
 
+    // 2. 若返回行非空但所有行均未解析出有效 type（如非结构化文本或异常表头），严禁误报「索引利用情况良好」
+    let any_valid_type = steps.iter().any(|s| s.access_type != "未知");
+    let any_no_tables = steps.iter().any(|s| s.extra.contains("No tables used"));
+    if !steps.is_empty() && !any_valid_type && !any_no_tables {
+        let raw_text = format_raw_explain_fallback_text(cols, rows);
+        return ExplainReport {
+            sql: sql.to_string(),
+            elapsed_ms,
+            steps: Vec::new(),
+            summary: "未从返回结果中识别出标准 EXPLAIN 表格列（table / type / key / rows），已直接展示原始输出：".to_string(),
+            raw_plan_text: Some(raw_text),
+            is_raw_tree: true,
+        };
+    }
+
     let summary = if steps.is_empty() {
         "MySQL 未返回执行计划详情。".to_string()
     } else if has_full_scan {
@@ -1750,10 +1829,96 @@ pub fn translate_explain_rows(
         elapsed_ms,
         steps,
         summary,
+        raw_plan_text: None,
+        is_raw_tree: false,
     }
 }
 
-pub fn prepare_explain_plan(sql: &str) -> Result<(String, Vec<(String, PolicyEffect, Option<u32>)>), String> {
+#[derive(Debug, Clone)]
+pub struct PreparedExplainPlan {
+    pub target_sql: String,
+    pub plan: Vec<(String, PolicyEffect, Option<u32>)>,
+    pub fallback_plan: Option<Vec<(String, PolicyEffect, Option<u32>)>>,
+}
+
+fn starts_with_keyword_ci(text: &str, kw: &str) -> bool {
+    let trimmed = text.trim_start();
+    if trimmed.len() < kw.len() {
+        return false;
+    }
+    let prefix = &trimmed[..kw.len()];
+    if !prefix.eq_ignore_ascii_case(kw) {
+        return false;
+    }
+    trimmed[kw.len()..]
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_whitespace())
+}
+
+fn contains_explain_format_option(explain_body: &str) -> bool {
+    let trimmed = explain_body.trim_start();
+    let upper = trimmed.to_ascii_uppercase();
+    // 仅检查 EXPLAIN 头部修饰词（紧随 EXPLAIN 之后的 FORMAT= / ANALYZE）
+    let head: String = upper.chars().take(64).collect();
+    head.starts_with("ANALYZE")
+        || head.starts_with("FORMAT=")
+        || head.starts_with("FORMAT =")
+}
+
+fn extract_explain_inner_sql(stmt: &str) -> Option<&str> {
+    if !starts_with_keyword_ci(stmt, "EXPLAIN") {
+        return None;
+    }
+    let after_explain = stmt.trim_start()[7..].trim_start();
+    if starts_with_keyword_ci(after_explain, "ANALYZE") {
+        return Some(after_explain[7..].trim_start());
+    }
+    if after_explain.len() >= 6 && after_explain[..6].eq_ignore_ascii_case("FORMAT") {
+        let mut rest = after_explain[6..].trim_start();
+        if let Some(after_eq) = rest.strip_prefix('=') {
+            rest = after_eq.trim_start();
+            let fmt_end = rest
+                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .unwrap_or(rest.len());
+            if fmt_end > 0 {
+                let inner = rest[fmt_end..].trim_start();
+                if !inner.is_empty() {
+                    return Some(inner);
+                }
+            }
+        }
+    }
+    Some(after_explain)
+}
+
+/// 将目标语句构造为 `(主语句 EXPLAIN FORMAT=TRADITIONAL ..., 可选 MariaDB 1064 回退裸 EXPLAIN ...)`。
+/// 原理说明：MySQL 9.7 / 26.7+ 起默认 `explain_format` 改为 `TREE`，裸 `EXPLAIN` 仅返回单列树形文本导致结构化指标提取失败，
+/// 故统一显式指定 `FORMAT=TRADITIONAL`；同时考虑到部分 MariaDB 版本不支持该语法会报 `1064`，保留裸 `EXPLAIN` 作为按需回退计划。
+pub fn rewrite_explain_query(target: &str) -> (String, Option<String>) {
+    let trimmed = target.trim();
+    if starts_with_keyword_ci(trimmed, "EXPLAIN") {
+        let after_explain = trimmed[7..].trim_start();
+        if contains_explain_format_option(after_explain) {
+            return (trimmed.to_string(), None);
+        }
+        return (
+            format!("EXPLAIN FORMAT=TRADITIONAL {}", after_explain),
+            Some(format!("EXPLAIN {}", after_explain)),
+        );
+    }
+
+    (
+        format!("EXPLAIN FORMAT=TRADITIONAL {}", trimmed),
+        Some(format!("EXPLAIN {}", trimmed)),
+    )
+}
+
+pub fn should_fallback_bare_explain(error_code: Option<u16>, has_fallback: bool) -> bool {
+    has_fallback && error_code == Some(1064)
+}
+
+pub fn prepare_explain_plan(sql: &str) -> Result<PreparedExplainPlan, String> {
     let stmts = split_statements(sql)?;
     if stmts.is_empty() {
         return Err("请先输入或选中需要体检的 SQL 语句。".to_string());
@@ -1764,13 +1929,19 @@ pub fn prepare_explain_plan(sql: &str) -> Result<(String, Vec<(String, PolicyEff
 
     for stmt in stmts {
         if extract_use_database_name(&stmt).is_some() {
-            // 若尚未选定体检语句，收集前置 USE <db> 以便在目标库上下文下执行 EXPLAIN
             if target_stmt.is_none() {
                 use_stmts.push(stmt);
             }
             continue;
         }
-        let analyzed = analyze_statement(&stmt)?;
+        let stmt_for_analysis = if starts_with_keyword_ci(&stmt, "EXPLAIN")
+            && contains_explain_format_option(stmt.trim_start()[7..].trim_start())
+        {
+            extract_explain_inner_sql(&stmt).unwrap_or(stmt.as_str())
+        } else {
+            stmt.as_str()
+        };
+        let analyzed = analyze_statement(stmt_for_analysis)?;
         if matches!(analyzed.kind, StatementKind::ReadQuery | StatementKind::DmlWrite) {
             target_stmt = Some(stmt);
         } else if target_stmt.is_none() {
@@ -1782,33 +1953,27 @@ pub fn prepare_explain_plan(sql: &str) -> Result<(String, Vec<(String, PolicyEff
         "EXPLAIN 仅支持 SELECT / UPDATE / DELETE / INSERT 语句的性能体检。".to_string()
     })?;
 
-    let upper = target.trim_start().to_ascii_uppercase();
-    if upper.starts_with("EXPLAIN ANALYZE")
-        || upper.contains("FORMAT=JSON")
-        || upper.contains("FORMAT = JSON")
-        || upper.contains("FORMAT=TREE")
-        || upper.contains("FORMAT = TREE")
-    {
-        return Err("EXPLAIN 性能体检仅支持标准表格格式，请去掉 ANALYZE / FORMAT=JSON/TREE 或直接选中原查询语句。".to_string());
-    }
+    let (explain_query, fallback_query) = rewrite_explain_query(&target);
 
-    let already_explain = upper == "EXPLAIN"
-        || upper.starts_with("EXPLAIN ")
-        || upper.starts_with("EXPLAIN\t")
-        || upper.starts_with("EXPLAIN\n")
-        || upper.starts_with("EXPLAIN\r");
-    let explain_query = if already_explain {
-        target.clone()
-    } else {
-        format!("EXPLAIN {}", target)
-    };
-
-    let mut plan: Vec<(String, PolicyEffect, Option<u32>)> = use_stmts
+    let prefix_plan: Vec<(String, PolicyEffect, Option<u32>)> = use_stmts
         .into_iter()
         .map(|s| (s, PolicyEffect::None, None))
         .collect();
+
+    let mut plan = prefix_plan.clone();
     plan.push((explain_query, PolicyEffect::None, None));
-    Ok((target, plan))
+
+    let fallback_plan = fallback_query.map(|fb| {
+        let mut p = prefix_plan;
+        p.push((fb, PolicyEffect::None, None));
+        p
+    });
+
+    Ok(PreparedExplainPlan {
+        target_sql: target,
+        plan,
+        fallback_plan,
+    })
 }
 
 #[tauri::command]
@@ -1816,16 +1981,33 @@ pub async fn explain_sql(
     state: State<'_, DbManagerState>,
     sql: String,
 ) -> Result<ExplainReport, String> {
-    let (target, plan) = prepare_explain_plan(&sql)?;
-    let (res, _, err_opt) = run_plan_internal(&state, &plan, 200).await?;
+    let prepared = prepare_explain_plan(&sql)?;
+    let (mut res, _, mut err_opt) = run_plan_internal(&state, &prepared.plan, 200).await?;
+
+    // MariaDB 轻量回退：仅当 FORMAT=TRADITIONAL 触发 1064 语法错误时自动回退裸 EXPLAIN <sql>
+    if let Some((_, ref exec_err)) = err_opt {
+        if should_fallback_bare_explain(exec_err.code, prepared.fallback_plan.is_some()) {
+            if let Some(ref fb_plan) = prepared.fallback_plan {
+                let (fb_res, _, fb_err) = run_plan_internal(&state, fb_plan, 200).await?;
+                res = fb_res;
+                err_opt = fb_err;
+            }
+        }
+    }
+
     if let Some((_, exec_err)) = err_opt {
         return Err(exec_err.raw_error);
     }
     let r = res.ok_or_else(|| "EXPLAIN 未返回结果".to_string())?;
     if r.kind != "rows" || r.columns.is_empty() {
-        return Err("MySQL 未返回可解析的 EXPLAIN 表格结果集。".to_string());
+        return Err("MySQL 未返回可解析的 EXPLAIN 结果集。".to_string());
     }
-    Ok(translate_explain_rows(&target, &r.columns, &r.rows, r.elapsed_ms))
+    Ok(translate_explain_rows(
+        &prepared.target_sql,
+        &r.columns,
+        &r.rows,
+        r.elapsed_ms,
+    ))
 }
 
 /// 校验建库/建表/导入等 DDL 操作是否被当前安全模式允许
@@ -2034,14 +2216,12 @@ fn build_csv_preview_from_text(
     }
 
     let mut sampled: Vec<Vec<String>> = Vec::new();
-    for rec_res in rdr.records().take(max_sample_rows) {
-        if let Ok(rec) = rec_res {
-            let mut row_vals = Vec::with_capacity(clean_headers.len());
-            for col_i in 0..clean_headers.len() {
-                row_vals.push(rec.get(col_i).unwrap_or("").to_string());
-            }
-            sampled.push(row_vals);
+    for rec in rdr.records().take(max_sample_rows).flatten() {
+        let mut row_vals = Vec::with_capacity(clean_headers.len());
+        for col_i in 0..clean_headers.len() {
+            row_vals.push(rec.get(col_i).unwrap_or("").to_string());
         }
+        sampled.push(row_vals);
     }
 
     let mut columns = Vec::with_capacity(clean_headers.len());
@@ -3181,30 +3361,75 @@ mod tests {
             CellValue { kind: "text".to_string(), value: "   ".to_string() },
             CellValue { kind: "text".to_string(), value: "-".to_string() },
             CellValue { kind: "null".to_string(), value: "NULL".to_string() },
-            CellValue { kind: "text".to_string(), value: "".to_string() },
+            CellValue { kind: "text".to_string(), value: "No tables used".to_string() },
         ]];
         let fallback_report = translate_explain_rows("SELECT 1", &mixed_cols, &empty_rows, 1);
-        assert_eq!(fallback_report.steps[0].table, "未知");
+        assert_eq!(fallback_report.steps[0].table, "无");
         assert_eq!(fallback_report.steps[0].access_type, "未知");
         assert_eq!(fallback_report.steps[0].key, "无");
         assert_eq!(fallback_report.steps[0].rows, "0");
-        assert_eq!(fallback_report.steps[0].extra, "无");
         assert!(!fallback_report.steps[0].explanation.contains("``"));
 
-        // 测试多语句 EXPLAIN 计划准备（USE db + 目标查询、去重 EXPLAIN 前缀、拦截非表格 FORMAT）
-        let (target1, plan1) = prepare_explain_plan("USE shop_db; SELECT * FROM orders WHERE id = 1;").unwrap();
-        assert_eq!(target1, "SELECT * FROM orders WHERE id = 1");
-        assert_eq!(plan1.len(), 2);
-        assert_eq!(plan1[0].0, "USE shop_db");
-        assert_eq!(plan1[1].0, "EXPLAIN SELECT * FROM orders WHERE id = 1");
+        // 测试 MySQL 9.7+/26.7+ 单列 EXPLAIN TREE 文本与全部未知 type 严禁误报「索引利用情况良好」
+        let tree_cols = vec![QueryColumn {
+            name: "EXPLAIN".to_string(),
+            type_name: "TEXT".to_string(),
+        }];
+        let tree_rows = vec![vec![CellValue {
+            kind: "text".to_string(),
+            value: "-> Table scan on students  (cost=1.25 rows=10)".to_string(),
+        }]];
+        let tree_report = translate_explain_rows("SELECT * FROM students", &tree_cols, &tree_rows, 3);
+        assert!(tree_report.is_raw_tree);
+        assert!(tree_report.steps.is_empty());
+        assert!(!tree_report.summary.contains("索引利用情况良好"));
+        assert!(tree_report
+            .raw_plan_text
+            .as_deref()
+            .unwrap()
+            .contains("Table scan on students"));
 
-        let (target2, plan2) = prepare_explain_plan("EXPLAIN SELECT * FROM users;").unwrap();
-        assert_eq!(target2, "EXPLAIN SELECT * FROM users");
-        assert_eq!(plan2.len(), 1);
-        assert_eq!(plan2[0].0, "EXPLAIN SELECT * FROM users");
+        let unparsed_rows = vec![vec![
+            CellValue { kind: "text".to_string(), value: "1".to_string() },
+            CellValue { kind: "text".to_string(), value: "SIMPLE".to_string() },
+            CellValue { kind: "null".to_string(), value: "NULL".to_string() },
+            CellValue { kind: "null".to_string(), value: "NULL".to_string() },
+            CellValue { kind: "null".to_string(), value: "NULL".to_string() },
+            CellValue { kind: "null".to_string(), value: "NULL".to_string() },
+            CellValue { kind: "text".to_string(), value: "".to_string() },
+        ]];
+        let unparsed_report = translate_explain_rows("SELECT * FROM students", &mixed_cols, &unparsed_rows, 2);
+        assert!(unparsed_report.is_raw_tree);
+        assert!(unparsed_report.steps.is_empty());
+        assert!(!unparsed_report.summary.contains("索引利用情况良好"));
 
+        // 测试 EXPLAIN FORMAT=TRADITIONAL 构造、EXPLAIN 前缀规范化、FORMAT=/ANALYZE 保留与 1064 回退判断
+        let p1 = prepare_explain_plan("USE shop_db; SELECT * FROM orders WHERE id = 1;").unwrap();
+        assert_eq!(p1.target_sql, "SELECT * FROM orders WHERE id = 1");
+        assert_eq!(p1.plan.len(), 2);
+        assert_eq!(p1.plan[0].0, "USE shop_db");
+        assert_eq!(p1.plan[1].0, "EXPLAIN FORMAT=TRADITIONAL SELECT * FROM orders WHERE id = 1");
+        assert_eq!(
+            p1.fallback_plan.as_ref().unwrap()[1].0,
+            "EXPLAIN SELECT * FROM orders WHERE id = 1"
+        );
+
+        let p2 = prepare_explain_plan("EXPLAIN SELECT * FROM users;").unwrap();
+        assert_eq!(p2.plan[0].0, "EXPLAIN FORMAT=TRADITIONAL SELECT * FROM users");
+        assert_eq!(p2.fallback_plan.as_ref().unwrap()[0].0, "EXPLAIN SELECT * FROM users");
+
+        let p3 = prepare_explain_plan("EXPLAIN FORMAT=JSON SELECT * FROM users;").unwrap();
+        assert_eq!(p3.plan[0].0, "EXPLAIN FORMAT=JSON SELECT * FROM users");
+        assert!(p3.fallback_plan.is_none());
+
+        let p4 = prepare_explain_plan("EXPLAIN ANALYZE SELECT * FROM users;").unwrap();
+        assert_eq!(p4.plan[0].0, "EXPLAIN ANALYZE SELECT * FROM users");
+        assert!(p4.fallback_plan.is_none());
+
+        assert!(should_fallback_bare_explain(Some(1064), true));
+        assert!(!should_fallback_bare_explain(Some(1146), true));
+        assert!(!should_fallback_bare_explain(Some(1064), false));
         assert!(prepare_explain_plan("USE shop_db;").is_err());
-        assert!(prepare_explain_plan("EXPLAIN FORMAT=JSON SELECT * FROM users;").is_err());
 
         // 测试 GBK 流式解码器能正确处理跨行与特殊引号/反斜杠
         let (gbk_bytes, _, _) = GBK.encode("col1,col2\n\"a\\b'c\n换行\",123\n");

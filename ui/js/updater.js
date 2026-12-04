@@ -3,8 +3,10 @@ import { appState } from "./state.js";
 
 const $ = (id) => document.getElementById(id);
 
+export const RELEASES_PAGE_URL = "https://github.com/HuJunRong1210/CueSQL/releases";
+
 let initialized = false;
-let currentVersion = "1.2.0";
+let currentVersion = "2.0.0";
 let latestUpdateInfo = null;
 let downloadPhase = "idle"; // idle | downloading | ready | error
 let progressUnlisten = null;
@@ -167,18 +169,20 @@ function showUpdatePushCard(info) {
   card.classList.remove("hidden");
 }
 
-function setSettingsUpdateStatus(text, state = "info") {
+function setSettingsUpdateStatus(text, state = "info", showFallback = false) {
   const el = $("about-update-status");
   if (!el) return;
   if (!text) {
     el.classList.add("hidden");
     el.textContent = "";
+    $("about-update-fallback")?.classList.add("hidden");
     return;
   }
   el.textContent = text;
   el.classList.remove("hidden", "error", "success");
   if (state === "error") el.classList.add("error");
   if (state === "success") el.classList.add("success");
+  $("about-update-fallback")?.classList.toggle("hidden", !showFallback);
 }
 
 function setSettingsCheckBusy(busy) {
@@ -237,8 +241,48 @@ export function openUpdateDialog(info = latestUpdateInfo) {
     ? `发布日期：${info.pub_date}`
     : "发布渠道：GitHub Releases";
 
+  const errBox = $("update-error-box");
+  if (errBox && downloadPhase !== "error") {
+    errBox.textContent = "";
+    errBox.classList.add("hidden");
+  }
   renderReleaseNotes($("update-notes-body"), info.release_notes);
   syncDialogActionState();
+
+  const dlg = $("dlg-update");
+  if (dlg && !dlg.open) {
+    dlg.showModal();
+  }
+}
+
+function openUpdateFallbackDialog(errText) {
+  hideUpdatePushCard();
+  downloadPhase = "idle";
+  $("update-ver-current").textContent = `v${currentVersion}`;
+  $("update-ver-latest").textContent = "待手动获取";
+  $("update-pub-date").textContent = "手动覆盖更新通道";
+
+  const notesBox = $("update-notes-body");
+  if (notesBox) {
+    notesBox.replaceChildren();
+    const p = document.createElement("p");
+    p.className = "update-note-p";
+    p.textContent =
+      "当前网络环境直连在线更新受限。您可以直接点击下方「前往发布页手动下载」打开 GitHub Releases 下载最新安装包，覆盖安装时原有连接配置与 data/ 数据将完整保留。";
+    notesBox.appendChild(p);
+  }
+
+  $("update-progress-wrap")?.classList.add("hidden");
+  const errBox = $("update-error-box");
+  if (errBox) {
+    errBox.textContent = errText;
+    errBox.classList.remove("hidden");
+  }
+  const actionBtn = $("btn-update-action");
+  if (actionBtn) {
+    actionBtn.disabled = false;
+    actionBtn.textContent = "重新检查更新";
+  }
 
   const dlg = $("dlg-update");
   if (dlg && !dlg.open) {
@@ -352,7 +396,7 @@ export async function checkForUpdatesInteractive({ fromSettings = false } = {}) 
       latestUpdateInfo = res;
       setUpdateIndicatorsVisible(true, res.latest_version);
       if (fromSettings) {
-        setSettingsUpdateStatus(`发现新版本 v${res.latest_version}，已打开更新详情。`, "success");
+        setSettingsUpdateStatus(`发现新版本 v${res.latest_version}，已打开更新详情。`, "success", false);
       }
       notifyStatus(`发现新版本 v${res.latest_version}`);
       openUpdateDialog(res);
@@ -361,18 +405,19 @@ export async function checkForUpdatesInteractive({ fromSettings = false } = {}) 
       hideUpdatePushCard();
       const msg = `当前已是最新版本 v${res?.current_version || currentVersion}`;
       if (fromSettings) {
-        setSettingsUpdateStatus(msg, "success");
+        setSettingsUpdateStatus(msg, "success", false);
       } else {
         notifyToast(msg, "info");
       }
       notifyStatus(msg);
     }
   } catch (err) {
-    const errText = String(err || "检查更新失败，请检查网络连接。");
+    const errText = String(err || "当前网络连接更新服务器较慢或超时，可稍后重试或手动下载。");
     if (fromSettings) {
-      setSettingsUpdateStatus(errText, "error");
+      setSettingsUpdateStatus(errText, "error", true);
     } else {
       notifyToast(errText, "warn");
+      openUpdateFallbackDialog(errText);
     }
     notifyStatus(errText);
   } finally {
@@ -425,8 +470,33 @@ export function initUpdater({ onStatus, onToast, onBeforeRestart } = {}) {
   });
 
   $("btn-update-action")?.addEventListener("click", () => {
+    if (!latestUpdateInfo?.has_update) {
+      $("dlg-update")?.close();
+      checkForUpdatesInteractive({ fromSettings: false });
+      return;
+    }
     handleDownloadOrRestart();
   });
+
+  const openManualDownloadPage = () => {
+    api.openExternalUrl(RELEASES_PAGE_URL).catch((e) => {
+      notifyToast(`打开发布页失败：${e}`, "warn");
+    });
+  };
+  const copyManualDownloadUrl = async () => {
+    try {
+      await navigator.clipboard.writeText(RELEASES_PAGE_URL);
+      notifyToast("已复制发布页下载地址到剪贴板", "info");
+      notifyStatus(`已复制下载地址：${RELEASES_PAGE_URL}`);
+    } catch (e) {
+      notifyToast(`复制失败：${e}`, "warn");
+    }
+  };
+
+  $("btn-update-manual-download")?.addEventListener("click", openManualDownloadPage);
+  $("btn-about-manual-download")?.addEventListener("click", openManualDownloadPage);
+  $("btn-update-copy-url")?.addEventListener("click", copyManualDownloadUrl);
+  $("btn-about-copy-download")?.addEventListener("click", copyManualDownloadUrl);
 
   $("btn-update-later")?.addEventListener("click", () => {
     $("dlg-update")?.close();

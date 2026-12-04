@@ -304,18 +304,16 @@ fn check_unclosed_delimiters(sql: &str) -> Option<ErrorDiagnosis> {
         match ch {
             '\'' | '"' | '`' => quote_open = Some((ch, line, col)),
             '(' => paren_stack.push((line, col)),
-            ')' => {
-                if paren_stack.pop().is_none() {
-                    return Some(ErrorDiagnosis {
-                        source: "precheck".to_string(),
-                        code: None,
-                        title: "静态预检拦截：存在多余的右括号 `)`".to_string(),
-                        explanation: format!("第 {} 行第 {} 列出现了没有匹配左括号 `(` 的右括号 `)`。", line, col),
-                        suggestion: "请检查函数调用、条件分组或子查询括号是否配对。".to_string(),
-                        fixed_sql: None,
-                        raw_error: format!("Precheck failed: unmatched ')' at {}:{}", line, col),
-                    });
-                }
+            ')' if paren_stack.pop().is_none() => {
+                return Some(ErrorDiagnosis {
+                    source: "precheck".to_string(),
+                    code: None,
+                    title: "静态预检拦截：存在多余的右括号 `)`".to_string(),
+                    explanation: format!("第 {} 行第 {} 列出现了没有匹配左括号 `(` 的右括号 `)`。", line, col),
+                    suggestion: "请检查函数调用、条件分组或子查询括号是否配对。".to_string(),
+                    fixed_sql: None,
+                    raw_error: format!("Precheck failed: unmatched ')' at {}:{}", line, col),
+                });
             }
             _ => {}
         }
@@ -516,8 +514,8 @@ fn check_keyword_typos(sql: &str) -> Option<ErrorDiagnosis> {
     })
 }
 
-/// 2. 执行后 MySQL 错误码解析 + 15+ 高频错误码中文教学字典 + 1054/1146/1049 元数据模糊猜词
-#[allow(dead_code)]
+/// 2. 执行后 MySQL 错误码解析（仅测试复用入口，生产主流程统一调用 diagnose_mysql_error_with_code）
+#[cfg(test)]
 pub fn diagnose_mysql_error(
     raw_error: &str,
     sql: &str,
@@ -1167,18 +1165,19 @@ fn replace_identifier_in_sql(sql: &str, target: &str, replacement: &str) -> Opti
             continue;
         }
 
-        if sql.is_char_boundary(i) && sql.is_char_boundary(i + target_len) {
-            if sql[i..i + target_len].eq_ignore_ascii_case(target) {
-                let left_ok = i == 0 || !is_ident_char(bytes[i - 1]);
-                let right_ok =
-                    i + target_len == bytes.len() || !is_ident_char(bytes[i + target_len]);
-                if left_ok && right_ok {
-                    let mut out = String::with_capacity(sql.len() + replacement.len());
-                    out.push_str(&sql[..i]);
-                    out.push_str(replacement);
-                    out.push_str(&sql[i + target_len..]);
-                    return Some(out);
-                }
+        if sql.is_char_boundary(i)
+            && sql.is_char_boundary(i + target_len)
+            && sql[i..i + target_len].eq_ignore_ascii_case(target)
+        {
+            let left_ok = i == 0 || !is_ident_char(bytes[i - 1]);
+            let right_ok =
+                i + target_len == bytes.len() || !is_ident_char(bytes[i + target_len]);
+            if left_ok && right_ok {
+                let mut out = String::with_capacity(sql.len() + replacement.len());
+                out.push_str(&sql[..i]);
+                out.push_str(replacement);
+                out.push_str(&sql[i + target_len..]);
+                return Some(out);
             }
         }
         i += 1;
