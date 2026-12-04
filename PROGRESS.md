@@ -1,6 +1,6 @@
 # CueSQL 开发进度交接单
 
-- 当前阶段：阶段三核心功能、图标重绘、高分屏适配、交互打磨与用户反馈系统已完成（待补齐：在线更新 `updater.rs` / `tauri-plugin-updater` 尚未接入代码库）
+- 当前阶段：阶段四打包体积优化、中文 NSIS 零残留脚本与 GitHub Actions 双平台签名发版流水线已配置完成（待发版验收与按需接入端内 `updater.rs`）
 - 已完成：
   - 阶段一（V1.0 核心骨架）：`paths.rs`、`settings.rs`、`crypto.rs`、`env_check.rs`、`db_manager.rs` 基础连接/流式截断/强停、纯原生前端与离线 CodeMirror 6（`ui/vendor/codemirror-sql.bundle.mjs`）
   - 阶段二（V1.1 安全引擎与报错医生）：
@@ -17,7 +17,13 @@
     - **补齐在线更新仓库地址**：`src-tauri/tauri.conf.json` 中 `plugins.updater.endpoints` 已更新为 `https://github.com/HuJunRong1210/CueSQL/releases/latest/download/latest.json`
     - **零运维多通道用户反馈系统（`src-tauri/src/feedback.rs` + `ui/js/feedback.js`）**：支持 `get_diagnostic_info` 脱敏环境诊断信息采集（严格隔离连接配置、密钥与表数据）与 `<details>` 折叠预览；支持零门槛免强制填写直达腾讯问卷（自动静默复制信息至剪贴板）、GitHub Issue 预填链接、联系邮箱纯展示与一键复制；打通报错医生「反馈此问题」联动入口、顶部 `··· 更多` / 设置「关于与更新」入口及 `Ctrl+K` 命令面板中文/拼音模糊检索入口
     - **彻底离线化与单元测试验证**：Tailwind 与 CodeMirror 6 已全部离线化至 `ui/vendor/`；`open_external_url` 协议白名单校验（仅放行 `https://` / `mailto:`）及脱敏诊断字段单测落地，`cargo check` 与 `cargo test`（24/24 单元测试）全部通过
+  - 阶段四（V1.2 发布配置、零残留 NSIS 与双平台自动签名发布）：
+    - **Release 体积优化与版本统一**：`src-tauri/Cargo.toml` 与 `src-tauri/tauri.conf.json` 版本统一为 `1.2.0`；`Cargo.toml` 新增 `[profile.release]`（`opt-level = "s"`、`lto = true`、`codegen-units = 1`、`strip = true`、`panic = "abort"`）
+    - **中文 NSIS 打包与零残留卸载钩子（`src-tauri/nsis/hooks.nsh` + `tauri.conf.json`）**：启用 `bundle.createUpdaterArtifacts = true`、配置 `targets: ["nsis", "appimage"]`、简体中文 `SimpChinese` / `currentUser` / `lzma` 压缩并接入 `plugins.updater.pubkey`；`hooks.nsh`（UTF-8 BOM）实现 `NSIS_HOOK_PREINSTALL` 根目录与 `Program Files`/`Windows` 受保护目录拦截，以及 `NSIS_HOOK_POSTUNINSTALL` 依据 `$UpdateMode` 在升级时保留 `data/`、仅主动卸载时精准删除 `data/` 与非递归 `RMDir "$INSTDIR"`
+    - **GitHub Actions 双平台构建与自动签名发版（`.github/workflows/release.yml`）**：支持 `v*` 标签与 `workflow_dispatch` 触发，覆盖 `windows-latest`（`--bundles nsis`）与 `ubuntu-22.04`（`--bundles appimage`）双平台，集成 `tauri-apps/tauri-action@v0`（`includeUpdaterJson: true`、`tagName: v__VERSION__`、`releaseName: CueSQL v__VERSION__`）自动签名并生成 `latest.json`
+    - **阶段四配置后编译单测验收**：`cargo check` 与 `cargo test`（24/24 单元测试）全部通过
 - 待确认 / 尚未落地项：
-  - 代码库中暂未创建 `src-tauri/src/updater.rs`，`Cargo.toml` 与 `capabilities/default.json` 亦尚未接入 `tauri-plugin-updater`（若需启用在线自动更新，需先补齐对应后端模块、插件依赖与权限配置）。
-- 当前卡点：无（现有 24 项后端单元测试全绿；在线更新模块待补齐）
-- 下一步：阶段四（`.cargo/config.toml`、`hooks.nsh` 中文零残留卸载打包脚本、GitHub Actions 自动签名发版与双平台验收；按需补齐 `tauri-plugin-updater` + `updater.rs` 在线更新）
+  - 代码库中暂未创建 `src-tauri/src/updater.rs`，`Cargo.toml` 与 `capabilities/default.json` 亦尚未接入 `tauri-plugin-updater`（客户端端内静默检查更新功能按需补齐；CI/CD 侧 `latest.json` 与 `.sig` 签名产物流水线已就绪）。
+  - 在 GitHub 仓库 `Settings -> Secrets and variables -> Actions` 配置 `TAURI_SIGNING_PRIVATE_KEY` 后，推送 `v1.2.0` 标签即可触发首次双平台正式签名发布。
+- 当前卡点：无（24/24 单元测试全绿）
+- 下一步：配置 GitHub Secret `TAURI_SIGNING_PRIVATE_KEY` 并推送 `v1.2.0` 标签验证 GitHub Actions 双平台构建产物，完成 Windows NSIS 与 Linux AppImage 零残留真机验收
