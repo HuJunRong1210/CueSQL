@@ -10,13 +10,20 @@ import {
   completionStatus,
   sql,
   MySQL,
+  oneDark,
 } from "../vendor/codemirror-sql.bundle.mjs";
 
 const sqlCompartment = new Compartment();
+const themeCompartment = new Compartment();
+const tabKeyCompartment = new Compartment();
+const tabSizeCompartment = new Compartment();
+
 let editorView = null;
 let onRunHandler = null;
 let onRunAllHandler = null;
+let onFormatHandler = null;
 let onDocChangeHandler = null;
+let tabCompletionEnabled = true;
 
 function buildSqlExtension(metadata, activeDb) {
   const schema = {};
@@ -41,22 +48,30 @@ function buildSqlExtension(metadata, activeDb) {
   });
 }
 
-export function initEditor(hostEl, initialDoc, { onRun, onRunAll, onChange }) {
-  onRunHandler = onRun;
-  onRunAllHandler = onRunAll;
-  onDocChangeHandler = onChange;
-
-  const customKeys = Prec.highest(
+function buildTabCompletionKeymap(enabled) {
+  return Prec.highest(
     keymap.of([
       {
         key: "Tab",
         run: (view) => {
-          if (completionStatus(view.state) === "active") {
+          if (enabled && completionStatus(view.state) === "active") {
             return acceptCompletion(view);
           }
           return false;
         },
       },
+    ])
+  );
+}
+
+export function initEditor(hostEl, initialDoc, { onRun, onRunAll, onFormat, onChange }) {
+  onRunHandler = onRun;
+  onRunAllHandler = onRunAll;
+  onFormatHandler = onFormat;
+  onDocChangeHandler = onChange;
+
+  const customKeys = Prec.highest(
+    keymap.of([
       {
         key: "Mod-Enter",
         run: () => {
@@ -72,6 +87,13 @@ export function initEditor(hostEl, initialDoc, { onRun, onRunAll, onChange }) {
         },
       },
       {
+        key: "Mod-Shift-f",
+        run: () => {
+          if (onFormatHandler) onFormatHandler();
+          return true;
+        },
+      },
+      {
         key: "Mod-/",
         run: () => toggleSqlLineComment(),
       },
@@ -83,6 +105,9 @@ export function initEditor(hostEl, initialDoc, { onRun, onRunAll, onChange }) {
     extensions: [
       basicSetup,
       customKeys,
+      tabKeyCompartment.of(buildTabCompletionKeymap(tabCompletionEnabled)),
+      tabSizeCompartment.of(EditorState.tabSize.of(4)),
+      themeCompartment.of([]),
       keymap.of([indentWithTab]),
       sqlCompartment.of(buildSqlExtension(null, null)),
       EditorView.updateListener.of((update) => {
@@ -99,6 +124,24 @@ export function initEditor(hostEl, initialDoc, { onRun, onRunAll, onChange }) {
   });
 
   return editorView;
+}
+
+export function updateEditorAppearance({ isDark, tabSize, tabCompletion }) {
+  if (!editorView) return;
+  const effects = [];
+  if (typeof isDark === "boolean") {
+    effects.push(themeCompartment.reconfigure(isDark ? oneDark : []));
+  }
+  if (typeof tabSize === "number") {
+    effects.push(tabSizeCompartment.reconfigure(EditorState.tabSize.of(tabSize)));
+  }
+  if (typeof tabCompletion === "boolean") {
+    tabCompletionEnabled = tabCompletion;
+    effects.push(tabKeyCompartment.reconfigure(buildTabCompletionKeymap(tabCompletion)));
+  }
+  if (effects.length > 0) {
+    editorView.dispatch({ effects });
+  }
 }
 
 export function focusEditor() {
@@ -205,7 +248,7 @@ export function toggleSqlLineComment() {
 
 /// 精准局部替换编辑器区间 [from, to]，严禁覆盖整个标签页内容
 export function replaceEditorRange(from, to, insertText) {
-  if (!editorView) return { from: 0, to: 0, sql: insertText };
+  if (!editorView) return { from: 0, to: 0, sql: insertText, startLine: 1 };
   const docLen = editorView.state.doc.length;
   const safeFrom = Math.max(0, Math.min(from, docLen));
   const safeTo = Math.max(safeFrom, Math.min(to, docLen));
@@ -274,7 +317,6 @@ export function getSelectedOrCurrentSqlTarget() {
     if (ch === "\n") {
       inLineComment = false;
       if (!inBlockComment && !inSingle && !inDouble && !inBacktick) {
-        // 检查后续是否紧跟空行（连续两个及以上换行，中间允许空格/制表符/\r）
         let j = i + 1;
         while (j < full.length && (full[j] === " " || full[j] === "\t" || full[j] === "\r")) {
           j++;
@@ -366,14 +408,12 @@ export function getSelectedOrCurrentSqlTarget() {
   });
 
   const cursor = sel.head;
-  // 1. 光标直接落在某条非空语句原始区间内
   for (const r of ranges) {
     if (cursor >= r.rawStart && cursor <= r.rawEnd && r.sql.length > 0) {
       return { from: r.from, to: r.to, sql: r.sql, startLine: r.startLine };
     }
   }
 
-  // 2. 光标落在分号后或空行间隔处时，优先取光标前方最近一条非空语句
   for (let i = ranges.length - 1; i >= 0; i--) {
     const r = ranges[i];
     if (r.rawEnd <= cursor && r.sql.length > 0) {
@@ -381,7 +421,6 @@ export function getSelectedOrCurrentSqlTarget() {
     }
   }
 
-  // 3. 光标位于文档开头空行时，取第一条非空语句
   for (const r of ranges) {
     if (r.sql.length > 0) {
       return { from: r.from, to: r.to, sql: r.sql, startLine: r.startLine };

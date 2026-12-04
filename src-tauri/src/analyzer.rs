@@ -1,10 +1,18 @@
+use crate::paths::AppPaths;
+use chrono::Local;
 use serde::Serialize;
 use sqlparser::ast::{
-    Delete, Expr, ObjectName, Query, SetExpr, Statement, TableFactor, TableWithJoins, Value,
+    Delete, Expr, GroupByExpr, ObjectName, Query, SetExpr, Statement, TableFactor, TableWithJoins,
+    Value,
 };
 use sqlparser::dialect::MySqlDialect;
 use sqlparser::parser::Parser;
 use sqlparser::tokenizer::{Token, TokenWithLocation, Tokenizer};
+use std::collections::HashMap;
+use std::fs;
+use std::sync::Arc;
+use tauri::State;
+use tokio::sync::RwLock;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -409,6 +417,447 @@ pub fn extract_table_hints_from_tokens(sql: &str) -> Vec<String> {
     hints
 }
 
+/* ==================== 阶段三：学习闭环统计、教学字典与 SQL 格式化 ==================== */
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommandStatItem {
+    pub command: String,
+    pub count: u32,
+    pub title: String,
+    pub tip: String,
+    pub example: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LearningSummary {
+    pub total_valid_sql: u32,
+    pub top_commands: Vec<CommandStatItem>,
+    pub markdown: String,
+}
+
+#[derive(Debug, Default)]
+pub struct LearningTracker {
+    pub total_valid_sql: u32,
+    pub command_counts: HashMap<String, u32>,
+}
+
+pub struct LearningState {
+    pub inner: Arc<RwLock<LearningTracker>>,
+}
+
+impl LearningState {
+    pub fn new() -> Self {
+        Self {
+            inner: Arc::new(RwLock::new(LearningTracker::default())),
+        }
+    }
+
+    pub async fn record_sql(&self, sql: &str) {
+        let mut tracker = self.inner.write().await;
+        tracker.record_sql_text(sql);
+    }
+
+    pub async fn summary(&self) -> LearningSummary {
+        self.inner.read().await.build_summary()
+    }
+}
+
+impl LearningTracker {
+    pub fn record_sql_text(&mut self, sql: &str) {
+        let dialect = MySqlDialect {};
+        if let Ok(stmts) = Parser::parse_sql(&dialect, sql) {
+            if stmts.is_empty() {
+                return;
+            }
+            for stmt in &stmts {
+                self.total_valid_sql += 1;
+                self.collect_ast_commands(stmt);
+            }
+        } else if !sql.trim().is_empty() {
+            self.total_valid_sql += 1;
+            let first = sql
+                .split_whitespace()
+                .next()
+                .unwrap_or("SQL")
+                .to_ascii_uppercase();
+            *self.command_counts.entry(first).or_insert(0) += 1;
+        }
+    }
+
+    fn bump(&mut self, cmd: &str) {
+        *self.command_counts.entry(cmd.to_string()).or_insert(0) += 1;
+    }
+
+    fn collect_ast_commands(&mut self, stmt: &Statement) {
+        match stmt {
+            Statement::Query(q) => {
+                self.bump("SELECT");
+                self.collect_query_clauses(q);
+            }
+            Statement::Insert(ins) => {
+                self.bump(if ins.replace_into { "REPLACE" } else { "INSERT" });
+            }
+            Statement::Update { selection, .. } => {
+                self.bump("UPDATE");
+                if selection.is_some() {
+                    self.bump("WHERE");
+                }
+            }
+            Statement::Delete(del) => {
+                self.bump("DELETE");
+                if del.selection.is_some() {
+                    self.bump("WHERE");
+                }
+            }
+            Statement::CreateTable(_) | Statement::CreateDatabase { .. } | Statement::CreateIndex(_) => {
+                self.bump("CREATE");
+            }
+            Statement::AlterTable { .. } => self.bump("ALTER"),
+            Statement::Drop { .. } => self.bump("DROP"),
+            Statement::Truncate { .. } => self.bump("TRUNCATE"),
+            Statement::Explain { statement, .. } => {
+                self.bump("EXPLAIN");
+                self.collect_ast_commands(statement);
+            }
+            Statement::ExplainTable { .. } => self.bump("DESC"),
+            Statement::ShowTables { .. }
+            | Statement::ShowColumns { .. }
+            | Statement::ShowCreate { .. }
+            | Statement::ShowDatabases { .. } => self.bump("SHOW"),
+            Statement::Use(_) => self.bump("USE"),
+            Statement::Commit { .. } => self.bump("COMMIT"),
+            Statement::Rollback { .. } => self.bump("ROLLBACK"),
+            _ => {}
+        }
+    }
+
+    fn collect_query_clauses(&mut self, q: &Query) {
+        if let SetExpr::Select(sel) = q.body.as_ref() {
+            if sel.from.iter().any(|twj| !twj.joins.is_empty()) {
+                self.bump("JOIN");
+            }
+            if sel.selection.is_some() {
+                self.bump("WHERE");
+            }
+            let has_group_by = match &sel.group_by {
+                GroupByExpr::Expressions(exprs, _) => !exprs.is_empty(),
+                GroupByExpr::All(_) => true,
+            };
+            if has_group_by {
+                self.bump("GROUP BY");
+            }
+            if sel.having.is_some() {
+                self.bump("HAVING");
+            }
+        }
+        if q.order_by.as_ref().map(|o| !o.exprs.is_empty()).unwrap_or(false) {
+            self.bump("ORDER BY");
+        }
+        if q.limit.is_some() {
+            self.bump("LIMIT");
+        }
+    }
+
+    pub fn build_summary(&self) -> LearningSummary {
+        let mut entries: Vec<(String, u32)> = self
+            .command_counts
+            .iter()
+            .map(|(k, v)| (k.clone(), *v))
+            .collect();
+        entries.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        entries.truncate(5);
+
+        let top_commands: Vec<CommandStatItem> = entries
+            .into_iter()
+            .map(|(cmd, count)| {
+                let (title, tip, example) = command_teaching_dict(&cmd);
+                CommandStatItem {
+                    command: cmd,
+                    count,
+                    title: title.to_string(),
+                    tip: tip.to_string(),
+                    example: example.to_string(),
+                }
+            })
+            .collect();
+
+        let mut md = String::new();
+        md.push_str(&format!(
+            "# CueSQL SQL 学习总结（{}）\n\n",
+            Local::now().format("%Y-%m-%d %H:%M")
+        ));
+        md.push_str(&format!("- 本次会话有效执行 SQL 总数：**{}** 条\n\n", self.total_valid_sql));
+        md.push_str("## Top 5 高频命令与核心要点\n\n");
+        if top_commands.is_empty() {
+            md.push_str("暂无有效 SQL 记录，快去执行几条查询吧！\n");
+        } else {
+            for (idx, item) in top_commands.iter().enumerate() {
+                md.push_str(&format!(
+                    "### {}. `{}`（使用 {} 次）— {}\n",
+                    idx + 1,
+                    item.command,
+                    item.count,
+                    item.title
+                ));
+                md.push_str(&format!("- **要点提示：** {}\n", item.tip));
+                md.push_str(&format!("- **推荐示例：** `{}`\n\n", item.example));
+            }
+        }
+
+        LearningSummary {
+            total_valid_sql: self.total_valid_sql,
+            top_commands,
+            markdown: md,
+        }
+    }
+}
+
+fn command_teaching_dict(cmd: &str) -> (&'static str, &'static str, &'static str) {
+    match cmd {
+        "SELECT" => (
+            "数据查询",
+            "生产查询尽量只写需要的字段名并配合 LIMIT，避免 SELECT * 造成不必要的网络与内存开销。",
+            "SELECT id, name FROM students LIMIT 100;",
+        ),
+        "WHERE" => (
+            "条件过滤",
+            "把高区分度、有索引的字段写在 WHERE 条件中，能大幅减少扫描行数。",
+            "SELECT * FROM scores WHERE student_id = 1001;",
+        ),
+        "JOIN" => (
+            "多表关联",
+            "明确写出 INNER JOIN / LEFT JOIN 与 ON 关联条件，多表同名字段记得加表别名限定。",
+            "SELECT s.name, sc.score FROM students s JOIN scores sc ON s.id = sc.student_id;",
+        ),
+        "GROUP BY" => (
+            "分组聚合",
+            "配合 COUNT/SUM/AVG 等聚合函数使用；SELECT 中的非聚合列应出现在 GROUP BY 中。",
+            "SELECT class_name, COUNT(*) AS cnt FROM students GROUP BY class_name;",
+        ),
+        "ORDER BY" => (
+            "结果排序",
+            "默认升序 ASC，降序加 DESC；大数据量排序建议给排序字段建立索引避免 Using filesort。",
+            "SELECT name, score FROM scores ORDER BY score DESC LIMIT 10;",
+        ),
+        "LIMIT" => (
+            "分页与截断",
+            "探索表数据时加上 LIMIT 可秒出结果并保护数据库性能。",
+            "SELECT * FROM students LIMIT 20;",
+        ),
+        "INSERT" => (
+            "插入数据",
+            "显式列出目标字段名，避免表结构变更后列顺序错位。",
+            "INSERT INTO students (name, age) VALUES ('张三', 18);",
+        ),
+        "UPDATE" => (
+            "更新数据",
+            "务必检查 WHERE 条件后再执行，重要修改建议先切到「沙盒模式」验证影响行数。",
+            "UPDATE students SET age = 19 WHERE id = 1;",
+        ),
+        "DELETE" => (
+            "删除数据",
+            "切勿遗漏 WHERE 条件；不确定范围时可先用同条件的 SELECT 预览待删记录。",
+            "DELETE FROM students WHERE id = 1;",
+        ),
+        "EXPLAIN" => (
+            "执行计划体检",
+            "重点观察 type 是否为 ALL（全表扫描）及 Extra 是否出现 Using filesort / Using temporary。",
+            "EXPLAIN SELECT * FROM students WHERE name = '张三';",
+        ),
+        "CREATE" => (
+            "创建对象",
+            "建表建议显式指定主键、NOT NULL 约束与 utf8mb4 字符集。",
+            "CREATE TABLE demo (id BIGINT PRIMARY KEY AUTO_INCREMENT, name VARCHAR(64) NOT NULL);",
+        ),
+        "COMMIT" => (
+            "提交事务",
+            "将当前沙盒事务中所有未提交修改持久化到数据库。",
+            "COMMIT;",
+        ),
+        "ROLLBACK" => (
+            "回滚事务",
+            "撤销当前沙盒事务中尚未提交的所有增删改操作。",
+            "ROLLBACK;",
+        ),
+        _ => (
+            "常用 SQL 指令",
+            "保持良好缩进与关键字大写习惯，提升 SQL 可读性。",
+            "SHOW TABLES;",
+        ),
+    }
+}
+
+#[tauri::command]
+pub async fn get_learning_summary(
+    learning: State<'_, LearningState>,
+) -> Result<LearningSummary, String> {
+    Ok(learning.summary().await)
+}
+
+#[tauri::command]
+pub async fn export_learning_markdown(
+    paths: State<'_, AppPaths>,
+    learning: State<'_, LearningState>,
+) -> Result<Option<String>, String> {
+    let summary = learning.summary().await;
+    let default_name = format!("CueSQL学习总结_{}.md", Local::now().format("%Y%m%d"));
+    let data_dir = paths.data_dir.clone();
+
+    let picked = rfd::FileDialog::new()
+        .set_directory(&data_dir)
+        .set_file_name(&default_name)
+        .add_filter("Markdown 文件", &["md"])
+        .save_file();
+
+    if let Some(target_path) = picked {
+        fs::write(&target_path, summary.markdown)
+            .map_err(|e| format!("写入学习总结 Markdown 失败：{}", e))?;
+        return Ok(Some(target_path.to_string_lossy().into_owned()));
+    }
+    Ok(None)
+}
+
+/// 基于 sqlparser 词法流实现 SQL 一键美化（关键字大写、子句换行对齐、保留引号与注释）
+pub fn format_sql_text(sql: &str) -> Result<String, String> {
+    let stmts = split_statements(sql)?;
+    if stmts.is_empty() {
+        return Err("没有可格式化的 SQL 语句".to_string());
+    }
+
+    let dialect = MySqlDialect {};
+    let mut formatted_list = Vec::with_capacity(stmts.len());
+
+    for stmt in &stmts {
+        let tokens = Tokenizer::new(&dialect, stmt)
+            .tokenize()
+            .map_err(|e| format!("SQL 格式化词法错误：{}", e.message))?;
+        formatted_list.push(format_single_tokens(&tokens));
+    }
+
+    Ok(formatted_list.join(";\n\n") + if sql.trim_end().ends_with(';') { ";" } else { "" })
+}
+
+fn format_single_tokens(tokens: &[Token]) -> String {
+    let major_keywords: &[&str] = &[
+        "SELECT", "FROM", "WHERE", "GROUP", "BY", "HAVING", "ORDER", "ASC", "DESC", "LIMIT",
+        "OFFSET", "INSERT", "INTO", "VALUES", "UPDATE", "SET", "DELETE", "LEFT", "RIGHT",
+        "INNER", "OUTER", "CROSS", "JOIN", "ON", "UNION", "ALL", "DISTINCT", "AS", "AND", "OR",
+        "NOT", "IN", "IS", "NULL", "LIKE", "BETWEEN", "EXISTS", "CASE", "WHEN", "THEN", "ELSE",
+        "END", "CREATE", "TABLE", "DATABASE", "IF", "ALTER", "DROP", "TRUNCATE", "EXPLAIN",
+        "SHOW", "USE", "COMMIT", "ROLLBACK",
+    ];
+    let newline_before: &[&str] = &[
+        "FROM", "WHERE", "GROUP", "HAVING", "ORDER", "LIMIT", "VALUES", "SET", "LEFT", "RIGHT",
+        "INNER", "CROSS", "JOIN", "UNION",
+    ];
+
+    let meaningful: Vec<&Token> = tokens
+        .iter()
+        .filter(|t| !matches!(t, Token::Whitespace(_) | Token::EOF))
+        .collect();
+
+    let mut out = String::new();
+    let mut paren_depth: usize = 0;
+
+    for (idx, tok) in meaningful.iter().enumerate() {
+        let prev = idx.checked_sub(1).and_then(|i| meaningful.get(i).copied());
+        let next = meaningful.get(idx + 1).copied();
+
+        match tok {
+            Token::Word(w) => {
+                let upper = w.value.to_ascii_uppercase();
+                let is_major = w.quote_style.is_none() && major_keywords.contains(&upper.as_str());
+                let word_text = if is_major {
+                    upper.clone()
+                } else {
+                    tok.to_string()
+                };
+
+                let prev_is_join_mod = prev
+                    .and_then(|p| match p {
+                        Token::Word(pw) => Some(matches!(
+                            pw.value.to_ascii_uppercase().as_str(),
+                            "LEFT" | "RIGHT" | "INNER" | "OUTER" | "CROSS"
+                        )),
+                        _ => None,
+                    })
+                    .unwrap_or(false);
+
+                let should_newline = paren_depth == 0
+                    && w.quote_style.is_none()
+                    && newline_before.contains(&upper.as_str())
+                    && !(upper == "JOIN" && prev_is_join_mod);
+
+                if should_newline && !out.is_empty() {
+                    out.push('\n');
+                } else if !out.is_empty() && needs_space_between(prev, tok) {
+                    out.push(' ');
+                }
+                out.push_str(&word_text);
+            }
+            Token::LParen => {
+                if !out.is_empty() && needs_space_between(prev, tok) {
+                    out.push(' ');
+                }
+                out.push('(');
+                paren_depth += 1;
+            }
+            Token::RParen => {
+                paren_depth = paren_depth.saturating_sub(1);
+                out.push(')');
+            }
+            Token::Comma => {
+                out.push(',');
+                if next.is_some() && paren_depth == 0 {
+                    // 顶级 SELECT 列表逗号后保留空格，保持清爽紧凑
+                }
+            }
+            Token::Period => {
+                out.push('.');
+            }
+            _ => {
+                if !out.is_empty() && needs_space_between(prev, tok) {
+                    out.push(' ');
+                }
+                out.push_str(&tok.to_string());
+            }
+        }
+    }
+
+    out
+}
+
+fn needs_space_between(prev: Option<&Token>, curr: &Token) -> bool {
+    let Some(p) = prev else {
+        return false;
+    };
+    if matches!(p, Token::LParen | Token::Period) {
+        return false;
+    }
+    if matches!(curr, Token::RParen | Token::Comma | Token::Period | Token::SemiColon) {
+        return false;
+    }
+    if matches!(curr, Token::LParen) {
+        // 函数名后紧跟 '(' 不加空格，关键字如 IN ( / VALUES ( 保留空格
+        if let Token::Word(w) = p {
+            let u = w.value.to_ascii_uppercase();
+            return matches!(
+                u.as_str(),
+                "IN" | "VALUES" | "SET" | "EXISTS" | "AND" | "OR" | "NOT" | "ON" | "AS"
+            );
+        }
+        return false;
+    }
+    true
+}
+
+#[tauri::command]
+pub async fn format_sql(sql: String) -> Result<String, String> {
+    format_sql_text(&sql)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -481,5 +930,32 @@ mod tests {
 
         let s14 = analyze_statement("SET autocommit = 0").unwrap();
         assert_eq!(s14.kind, StatementKind::SetAutocommit { enabled: false });
+    }
+
+    #[test]
+    fn test_learning_tracker_top5_and_markdown() {
+        let mut tracker = LearningTracker::default();
+        tracker.record_sql_text("SELECT a.id FROM students a JOIN scores b ON a.id = b.student_id WHERE a.age > 18 ORDER BY b.score DESC LIMIT 10");
+        tracker.record_sql_text("SELECT COUNT(*) FROM students WHERE class_name = '1班' GROUP BY class_name");
+        tracker.record_sql_text("UPDATE students SET age = 20 WHERE id = 1");
+
+        let summary = tracker.build_summary();
+        assert_eq!(summary.total_valid_sql, 3);
+        assert!(!summary.top_commands.is_empty());
+        assert_eq!(summary.top_commands.len().min(5), summary.top_commands.len());
+        assert_eq!(summary.top_commands[0].command, "WHERE");
+        assert_eq!(summary.top_commands[0].count, 3);
+        assert!(summary.markdown.contains("Top 5 高频命令与核心要点"));
+        assert!(summary.markdown.contains("`WHERE`"));
+    }
+
+    #[test]
+    fn test_format_sql_text_preserves_strings_and_formats_clauses() {
+        let raw = "select id, name from students where note = 'hello;world' order by id desc limit 10;";
+        let formatted = format_sql_text(raw).unwrap();
+        assert_eq!(
+            formatted,
+            "SELECT id, name\nFROM students\nWHERE note = 'hello;world'\nORDER BY id DESC\nLIMIT 10;"
+        );
     }
 }

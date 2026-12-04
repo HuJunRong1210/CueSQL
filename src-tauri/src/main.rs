@@ -8,11 +8,37 @@ mod error_doctor;
 mod paths;
 mod settings;
 
+use analyzer::LearningState;
 use crypto::LocalCrypto;
 use db_manager::{DbManagerState, ExecutionMode};
 use paths::AppPaths;
 use settings::SettingsState;
-use tauri::{Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
+use std::sync::atomic::{AtomicBool, Ordering};
+use tauri::{DragDropEvent, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
+
+struct ExitSummaryGuard(AtomicBool);
+
+#[tauri::command]
+async fn check_exit_summary_needed(
+    settings_state: State<'_, SettingsState>,
+    learning_state: State<'_, LearningState>,
+    exit_guard: State<'_, ExitSummaryGuard>,
+) -> Result<bool, String> {
+    if exit_guard.0.load(Ordering::SeqCst) {
+        return Ok(false);
+    }
+    let cfg = settings_state.get_snapshot().await;
+    if !cfg.learning.show_summary_on_exit {
+        return Ok(false);
+    }
+    let summary = learning_state.summary().await;
+    if summary.total_valid_sql >= cfg.learning.summary_threshold {
+        exit_guard.0.store(true, Ordering::SeqCst);
+        Ok(true)
+    } else {
+        Ok(false)
+    }
+}
 
 fn show_fatal_startup_dialog(title: &str, message: &str) {
     eprintln!("[CueSQL 启动错误] {}: {}", title, message);
@@ -50,6 +76,7 @@ fn main() {
         .appearance
         .clone();
     let db_state = DbManagerState::new(paths.clone(), crypto);
+    let learning_state = LearningState::new();
 
     let paths_for_setup = paths.clone();
 
@@ -57,54 +84,100 @@ fn main() {
         .manage(paths)
         .manage(settings_state)
         .manage(db_state)
+        .manage(learning_state)
+        .manage(ExitSummaryGuard(AtomicBool::new(false)))
         .setup(move |app| {
             // 3. 强制将 WebView2 缓存重定向至 <安装目录>/data/wv/，绝不污染 AppData
             let win_w = initial_appearance.window_width.max(900) as f64;
             let win_h = initial_appearance.window_height.max(600) as f64;
 
-            WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+            let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title("CueSQL")
                 .inner_size(win_w, win_h)
                 .min_inner_size(900.0, 600.0)
                 .data_directory(paths_for_setup.wv_dir().to_path_buf())
                 .build()?;
 
+            settings::apply_theme_to_window(&window, &initial_appearance.theme);
             Ok(())
         })
         .on_window_event(|window, event| {
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                // 拦截窗口右上角关闭按钮：若处于沙盒模式且存在未提交脏数据，阻止关闭并通知前端弹出决策 <dialog>
-                if let Some(db_state) = window.try_state::<DbManagerState>() {
-                    let safety = db_state.safety_state.blocking_read().clone();
-                    if safety.mode == ExecutionMode::Sandbox && safety.has_uncommitted {
-                        api.prevent_close();
-                        let _ = window.emit("app://confirm-dirty-exit", ());
-                        return;
-                    }
+            match event {
+                tauri::WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) => {
+                    let path_strings: Vec<String> = paths
+                        .iter()
+                        .map(|p| p.to_string_lossy().into_owned())
+                        .collect();
+                    let _ = window.emit("app://files-dropped", path_strings);
                 }
+                tauri::WindowEvent::CloseRequested { api, .. } => {
+                    // 1. 优先拦截沙盒未提交脏数据
+                    if let Some(db_state) = window.try_state::<DbManagerState>() {
+                        let safety = db_state.safety_state.blocking_read().clone();
+                        if safety.mode == ExecutionMode::Sandbox && safety.has_uncommitted {
+                            api.prevent_close();
+                            let _ = window.emit("app://confirm-dirty-exit", ());
+                            return;
+                        }
+                    }
 
-                if let Some(settings_state) = window.try_state::<SettingsState>() {
-                    if let Ok(size) = window.inner_size() {
-                        let scale = window.scale_factor().unwrap_or(1.0);
-                        let logical_w = (size.width as f64 / scale).round() as u32;
-                        let logical_h = (size.height as f64 / scale).round() as u32;
-                        let mut current = settings_state.inner.blocking_write();
-                        if current.appearance.remember_layout {
-                            current.appearance.window_width = logical_w.max(900);
-                            current.appearance.window_height = logical_h.max(600);
-                            let _ = settings::save_settings_to_disk(
-                                &settings_state.paths,
-                                &current,
-                            );
+                    // 2. 达到退出学习总结阈值且开启提醒时，弹出高频命令总结 <dialog>
+                    if let (Some(settings_state), Some(learning_state), Some(exit_guard)) = (
+                        window.try_state::<SettingsState>(),
+                        window.try_state::<LearningState>(),
+                        window.try_state::<ExitSummaryGuard>(),
+                    ) {
+                        if !exit_guard.0.load(Ordering::SeqCst) {
+                            let cfg = settings_state.inner.blocking_read().clone();
+                            let total_sql = learning_state.inner.blocking_read().total_valid_sql;
+                            if cfg.learning.show_summary_on_exit
+                                && total_sql >= cfg.learning.summary_threshold
+                            {
+                                exit_guard.0.store(true, Ordering::SeqCst);
+                                api.prevent_close();
+                                let _ = window.emit("app://confirm-summary-exit", ());
+                                return;
+                            }
+                        }
+                    }
+
+                    // 3. 静默记住窗口尺寸
+                    if let Some(settings_state) = window.try_state::<SettingsState>() {
+                        if let Ok(size) = window.inner_size() {
+                            let scale = window.scale_factor().unwrap_or(1.0);
+                            let logical_w = (size.width as f64 / scale).round() as u32;
+                            let logical_h = (size.height as f64 / scale).round() as u32;
+                            let mut current = settings_state.inner.blocking_write();
+                            if current.appearance.remember_layout {
+                                current.appearance.window_width = logical_w.max(900);
+                                current.appearance.window_height = logical_h.max(600);
+                                let _ = settings::save_settings_to_disk(
+                                    &settings_state.paths,
+                                    &current,
+                                );
+                            }
                         }
                     }
                 }
+                _ => {}
             }
         })
         .invoke_handler(tauri::generate_handler![
             settings::get_settings,
+            settings::update_settings,
+            settings::reset_default_settings,
+            settings::set_show_summary_on_exit,
+            settings::set_onboarding_completed,
+            settings::set_window_theme,
+            settings::get_data_dir_path,
+            settings::open_data_dir,
+            settings::clear_history_files,
             settings::save_layout_state,
             env_check::run_env_check,
+            analyzer::get_learning_summary,
+            analyzer::export_learning_markdown,
+            analyzer::format_sql,
+            check_exit_summary_needed,
             db_manager::list_connections,
             db_manager::save_connection,
             db_manager::delete_connection,
@@ -124,6 +197,9 @@ fn main() {
             db_manager::stop_active_query,
             db_manager::preview_table,
             db_manager::show_create_table,
+            db_manager::explain_sql,
+            db_manager::preview_csv_import,
+            db_manager::execute_csv_import,
             db_manager::save_history_sql,
             db_manager::list_history_files,
             db_manager::read_history_file,

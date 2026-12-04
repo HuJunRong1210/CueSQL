@@ -1,20 +1,21 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="light">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>CueSQL</title>
+  <link rel="stylesheet" href="./vendor/tailwind-lite.css" />
   <link rel="stylesheet" href="./css/style.css" />
 </head>
 <body>
   <!-- 顶部环境色标细条 -->
   <div id="env-banner" class="env-banner env-none" title="未连接数据库"></div>
 
-  <!-- 顶部克制工具栏（四大高频功能区） -->
+  <!-- 顶部克制工具栏（四大高频功能区 + 更多菜单） -->
   <header class="toolbar">
     <!-- 1. 运行 / 强停 -->
     <div class="toolbar-group">
-      <button id="btn-run-stop" class="btn btn-primary" title="运行选中或当前语句 (Ctrl+Enter)">
+      <button id="btn-run-stop" class="btn btn-primary" data-tip="运行选中或当前语句 (Ctrl+Enter)">
         <span id="run-stop-icon">▶</span>
         <span id="run-stop-label">运行</span>
       </button>
@@ -22,41 +23,81 @@
 
     <!-- 2. 连接状态与管理 -->
     <div class="toolbar-group">
-      <button id="btn-conn-manager" class="conn-pill" title="管理与切换数据库连接">
+      <button id="btn-conn-manager" class="conn-pill" data-tip="管理与切换数据库连接">
         <span id="conn-dot" class="conn-dot dot-offline"></span>
         <span id="conn-label">未连接 · 点击新建/选择连接</span>
       </button>
-      <select id="db-select" class="select-compact" title="切换当前默认数据库" disabled>
+      <select id="db-select" class="select-compact" data-tip="切换当前默认数据库" disabled>
         <option value="">（无数据库）</option>
       </select>
-      <button id="btn-disconnect" class="btn btn-ghost" title="断开当前 MySQL 连接 (Ctrl+Shift+D)" disabled>
+      <button id="btn-disconnect" class="btn btn-ghost" data-tip="断开当前 MySQL 连接 (Ctrl+Shift+D)" disabled>
         断开
       </button>
     </div>
 
-    <!-- 3. 执行模式三态分段开关（沙盒下动态展开 提交/回滚 与未提交红点） -->
+    <!-- 3. 执行模式三态分段开关（沙盒下动态展开 提交/回滚 与计数徽章） -->
     <div class="toolbar-group">
-      <div id="mode-segmented" class="segmented" title="切换 SQL 执行安全模式">
-        <button class="seg-item active" data-mode="Normal" title="正常模式：autocommit=1，高危操作二次确认">正常</button>
-        <button class="seg-item" data-mode="ReadOnly" title="只读模式：仅放行查询类 SQL，本地拦截一切写入与 DDL">只读</button>
-        <button class="seg-item" data-mode="Sandbox" title="沙盒模式：自动关闭 autocommit，拦截不可逆 DDL，支持随时回滚">沙盒</button>
+      <div id="mode-segmented" class="segmented" data-tip="切换 SQL 执行安全模式">
+        <button class="seg-item active" data-mode="Normal" data-tip="正常模式：autocommit=1，高危操作二次确认">正常</button>
+        <button class="seg-item" data-mode="ReadOnly" data-tip="只读模式：仅放行查询类 SQL，本地拦截一切写入与 DDL">只读</button>
+        <button class="seg-item" data-mode="Sandbox" data-tip="沙盒模式：自动关闭 autocommit，拦截不可逆 DDL，支持随时回滚">沙盒</button>
       </div>
       <div id="sandbox-actions" class="sandbox-actions hidden">
         <div id="sandbox-badge-wrap" class="sandbox-badge-wrap">
           <span id="sandbox-dirty-badge" class="dirty-badge hidden">0</span>
           <div id="sandbox-tooltip" class="sandbox-tooltip hidden"></div>
         </div>
-        <button id="btn-sandbox-commit" class="btn btn-sm btn-primary" title="提交沙盒事务 (COMMIT)">提交</button>
-        <button id="btn-sandbox-rollback" class="btn btn-sm btn-ghost" title="回滚沙盒事务 (ROLLBACK)">回滚</button>
+        <button id="btn-sandbox-commit" class="btn btn-sm btn-primary" data-tip="提交沙盒事务 (COMMIT)">提交</button>
+        <button id="btn-sandbox-rollback" class="btn btn-sm btn-ghost" data-tip="回滚沙盒事务 (ROLLBACK)">回滚</button>
       </div>
     </div>
 
-    <!-- 4. 历史文件与工具 -->
+    <!-- 4. 历史文件与更多菜单 -->
     <div class="toolbar-group toolbar-right">
-      <button id="btn-new-tab" class="btn btn-ghost" title="新建 SQL 标签页 (Ctrl+N)">+ 新标签</button>
-      <button id="btn-history" class="btn btn-ghost" title="打开 SQL 历史记录 (Ctrl+O)">历史</button>
-      <button id="btn-env-check" class="btn btn-ghost" title="运行环境与端口自检 (F5)">自检 F5</button>
-      <button id="btn-toggle-sidebar" class="btn btn-ghost" title="折叠/展开左侧边栏 (Ctrl+B)">侧栏</button>
+      <button id="btn-new-tab" class="btn btn-ghost" data-tip="新建 SQL 标签页 (Ctrl+N)">+ 新标签</button>
+      <button id="btn-history" class="btn btn-ghost" data-tip="打开 SQL 历史记录 (Ctrl+O)">历史</button>
+      <button id="btn-cmd-palette" class="btn btn-ghost" data-tip="打开全局命令面板 (Ctrl+K)">Ctrl+K</button>
+      <button id="btn-help-handbook" class="btn btn-ghost toolbar-icon-btn" data-tip="命令与离线语法手册 (F1)">
+        <svg class="toolbar-svg" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+          <path d="M4 3.75H8.5C9.6 3.75 10 4.4 10 5.3V16.25C10 15.5 9.35 14.95 8.5 14.95H4C3.45 14.95 3 14.5 3 13.95V4.75C3 4.2 3.45 3.75 4 3.75Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
+          <path d="M16 3.75H11.5C10.4 3.75 10 4.4 10 5.3V16.25C10 15.5 10.65 14.95 11.5 14.95H16C16.55 14.95 17 14.5 17 13.95V4.75C17 4.2 16.55 3.75 16 3.75Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
+        </svg>
+        <span>手册</span>
+      </button>
+      <button id="btn-theme-toggle" class="btn btn-ghost btn-theme-toggle" data-tip="一键切换暗黑模式 / 偏好主题" aria-label="切换主题">
+        <svg id="theme-toggle-svg" class="toolbar-svg theme-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true"></svg>
+      </button>
+      <div class="more-wrap">
+        <button id="btn-more-menu" class="btn btn-ghost" data-tip="更多功能与设置 (Ctrl+,)">··· 更多</button>
+        <div id="more-menu" class="context-menu more-dropdown hidden">
+          <button class="ctx-item" data-more="settings">
+            <span>设置中心</span><span class="ctx-shortcut">Ctrl+,</span>
+          </button>
+          <button class="ctx-item" data-more="cmd-palette">
+            <span>全局命令面板</span><span class="ctx-shortcut">Ctrl+K</span>
+          </button>
+          <div class="ctx-divider"></div>
+          <button class="ctx-item" data-more="explain">
+            <span>EXPLAIN 性能体检</span><span class="ctx-shortcut">Ctrl+E</span>
+          </button>
+          <button class="ctx-item" data-more="format">
+            <span>SQL 一键格式化</span><span class="ctx-shortcut">Ctrl+Shift+F</span>
+          </button>
+          <button class="ctx-item" data-more="summary">
+            <span>高频命令总结</span><span class="ctx-shortcut">Ctrl+L</span>
+          </button>
+          <button class="ctx-item" data-more="help">
+            <span>SQL 离线速查</span><span class="ctx-shortcut">F1</span>
+          </button>
+          <div class="ctx-divider"></div>
+          <button class="ctx-item" data-more="env-check">
+            <span>环境与端口自检</span><span class="ctx-shortcut">F5</span>
+          </button>
+          <button class="ctx-item" data-more="toggle-sidebar">
+            <span>折叠/展开侧边栏</span><span class="ctx-shortcut">Ctrl+B</span>
+          </button>
+        </div>
+      </div>
     </div>
   </header>
 
@@ -96,9 +137,23 @@
 
       <!-- 结果表格区 -->
       <div id="result-pane" class="result-pane">
-        <div id="result-empty" class="result-empty">
-          按 <kbd>Ctrl</kbd> + <kbd>Enter</kbd> 执行当前语句或选中 SQL，输入表别名后按 <kbd>Tab</kbd> 可智能补全字段。
+        <!-- 结果表工具条（过滤 + 多格式一键复制） -->
+        <div id="result-toolbar" class="result-toolbar hidden">
+          <input id="result-filter" class="result-filter" type="text" placeholder="当前结果实时过滤..." />
+          <span id="result-filter-count" class="text-xs text-muted"></span>
+          <span class="spacer"></span>
+          <span class="text-xs text-muted">复制为：</span>
+          <button class="btn btn-sm btn-ghost" data-copy-fmt="markdown">Markdown</button>
+          <button class="btn btn-sm btn-ghost" data-copy-fmt="insert">INSERT</button>
+          <button class="btn btn-sm btn-ghost" data-copy-fmt="json">JSON</button>
+          <button class="btn btn-sm btn-ghost" data-copy-fmt="csv">CSV</button>
         </div>
+
+        <!-- 空状态极简提示 -->
+        <div id="result-empty" class="result-empty">
+          <div id="result-empty-msg" class="empty-query-hint">按 <kbd>Ctrl</kbd>+<kbd>Enter</kbd> 运行 SQL，输入表别名后按 <kbd>Tab</kbd> 补全字段</div>
+        </div>
+
         <div id="result-table-wrap" class="result-table-wrap hidden">
           <table id="result-table" class="result-table">
             <thead id="result-thead"></thead>
@@ -119,7 +174,7 @@
       <span id="status-rows" class="status-chip hidden"></span>
       <span id="status-time" class="status-chip hidden"></span>
       <span id="status-truncated" class="status-chip chip-warn hidden"></span>
-      <span class="status-shortcut">Ctrl+Enter 运行 · Ctrl+N 新建 · Ctrl+O 历史 · F5 自检 · Ctrl+Q 退出</span>
+      <span class="status-shortcut">Ctrl+K 命令 · Ctrl+, 设置 · Ctrl+E 体检 · F1 速查 · Ctrl+Q 退出</span>
     </div>
   </footer>
 
@@ -139,6 +194,14 @@
     <button class="ctx-item" data-action="run-all">
       <span>运行全部 SQL</span>
       <span class="ctx-shortcut">Ctrl+Shift+Enter</span>
+    </button>
+    <button class="ctx-item" data-action="format-sql">
+      <span>SQL 一键格式化</span>
+      <span class="ctx-shortcut">Ctrl+Shift+F</span>
+    </button>
+    <button class="ctx-item" data-action="explain-sql">
+      <span>EXPLAIN 性能体检</span>
+      <span class="ctx-shortcut">Ctrl+E</span>
     </button>
     <div class="ctx-divider"></div>
     <button class="ctx-item" data-action="toggle-comment">
@@ -163,6 +226,287 @@
       <span class="ctx-shortcut">Ctrl+A</span>
     </button>
   </div>
+
+  <!-- 原生 <dialog>：设置中心（左右分栏 5 大分组，修改实时生效） -->
+  <dialog id="dlg-settings" class="modal modal-lg">
+    <div class="modal-header">
+      <h3>CueSQL 设置中心</h3>
+      <button id="btn-settings-close-x" type="button" class="btn-icon">✕</button>
+    </div>
+    <div class="modal-body settings-layout">
+      <nav id="settings-nav" class="settings-nav">
+        <button type="button" class="active" data-section="appearance">外观与界面</button>
+        <button type="button" data-section="editor">编辑器与查询</button>
+        <button type="button" data-section="safety">安全与执行</button>
+        <button type="button" data-section="learning">学习与辅助</button>
+        <button type="button" data-section="storage">数据与存储</button>
+      </nav>
+      <div class="settings-content">
+        <!-- 1. 外观与界面 -->
+        <div class="settings-panel" data-panel="appearance">
+          <div class="setting-item">
+            <label>Win11 Fluent 主题配色（同步原生标题栏）</label>
+            <div id="set-theme-grid" class="theme-grid">
+              <button type="button" class="theme-card" data-theme-opt="light">
+                <span class="theme-swatches"><i style="background:#f3f3f3"></i><i style="background:#ffffff"></i><i style="background:#0067c0"></i></span>
+                <span class="theme-card-name">默认纯白</span>
+              </button>
+              <button type="button" class="theme-card" data-theme-opt="dark">
+                <span class="theme-swatches"><i style="background:#202020"></i><i style="background:#2c2c2c"></i><i style="background:#60cdff"></i></span>
+                <span class="theme-card-name">深邃暗黑</span>
+              </button>
+              <button type="button" class="theme-card" data-theme-opt="warm-paper">
+                <span class="theme-swatches"><i style="background:#f4efe6"></i><i style="background:#fbf8f1"></i><i style="background:#9a5b25"></i></span>
+                <span class="theme-card-name">护眼暖纸</span>
+              </button>
+              <button type="button" class="theme-card" data-theme-opt="ocean-blue">
+                <span class="theme-swatches"><i style="background:#ebf3fa"></i><i style="background:#f7fbff"></i><i style="background:#005fb8"></i></span>
+                <span class="theme-card-name">海洋蔚蓝</span>
+              </button>
+              <button type="button" class="theme-card" data-theme-opt="mint-forest">
+                <span class="theme-swatches"><i style="background:#edf5ef"></i><i style="background:#f7fcf8"></i><i style="background:#0f7b4f"></i></span>
+                <span class="theme-card-name">薄荷青翠</span>
+              </button>
+              <button type="button" class="theme-card" data-theme-opt="lavender-mist">
+                <span class="theme-swatches"><i style="background:#f1eef9"></i><i style="background:#faf8ff"></i><i style="background:#6b4fbb"></i></span>
+                <span class="theme-card-name">薄雾淡紫</span>
+              </button>
+            </div>
+          </div>
+          <div class="setting-item">
+            <label for="set-scale">界面缩放比例（与 Ctrl +/-/0 双向同步）：<strong id="set-scale-label">100%</strong></label>
+            <input id="set-scale" type="range" min="80" max="150" step="5" value="100" />
+          </div>
+          <div class="setting-item">
+            <label for="set-font-size">编辑器与结果表等宽字号 (px)</label>
+            <input id="set-font-size" type="number" min="11" max="28" value="14" />
+          </div>
+          <label class="setting-check">
+            <input id="set-remember-layout" type="checkbox" />
+            <span>退出时静默记住窗口尺寸与分栏宽度</span>
+          </label>
+        </div>
+
+        <!-- 2. 编辑器与查询 -->
+        <div class="settings-panel hidden" data-panel="editor">
+          <div class="setting-item">
+            <label for="set-max-rows">SELECT 查询行数硬截断上限（100 ~ 2000）</label>
+            <input id="set-max-rows" type="number" min="100" max="2000" step="50" value="500" />
+          </div>
+          <div class="setting-item">
+            <label for="set-tab-size">Tab 缩进空格宽度</label>
+            <select id="set-tab-size">
+              <option value="4">4 个空格</option>
+              <option value="2">2 个空格</option>
+            </select>
+          </div>
+          <label class="setting-check">
+            <input id="set-tab-completion" type="checkbox" />
+            <span>启用 CodeMirror Tab 字段/表名智能补全</span>
+          </label>
+          <label class="setting-check">
+            <input id="set-auto-history" type="checkbox" />
+            <span>执行 SQL 成功时自动保存至 data/history/</span>
+          </label>
+        </div>
+
+        <!-- 3. 安全与执行 -->
+        <div class="settings-panel hidden" data-panel="safety">
+          <div class="setting-item">
+            <label for="set-red-mode">红色重要库连接默认模式</label>
+            <select id="set-red-mode">
+              <option value="ReadOnly">只读模式（推荐）</option>
+              <option value="Sandbox">沙盒模式</option>
+              <option value="Normal">正常模式</option>
+            </select>
+          </div>
+          <div class="setting-item">
+            <label for="set-green-mode">绿色练习库连接默认模式</label>
+            <select id="set-green-mode">
+              <option value="Normal">正常模式（推荐）</option>
+              <option value="Sandbox">沙盒模式</option>
+              <option value="ReadOnly">只读模式</option>
+            </select>
+          </div>
+          <label class="setting-check">
+            <input id="set-confirm-danger" type="checkbox" />
+            <span>正常模式下对 DROP / TRUNCATE / 无 WHERE 删改弹出二次确认</span>
+          </label>
+          <label class="setting-check">
+            <input id="set-static-precheck" type="checkbox" />
+            <span>启用报错医生执行前静态预检（中文标点、未闭合引号、拼写纠错）</span>
+          </label>
+          <label class="setting-check">
+            <input id="set-auto-reconnect" type="checkbox" />
+            <span>启动时自动重连上次数据库（仍沿用红/绿环境色标默认安全模式）</span>
+          </label>
+        </div>
+
+        <!-- 4. 学习与辅助 -->
+        <div class="settings-panel hidden" data-panel="learning">
+          <label class="setting-check">
+            <input id="set-summary-exit" type="checkbox" />
+            <span>退出软件达到阈值时自动弹出高频命令总结</span>
+          </label>
+          <div class="setting-item">
+            <label for="set-summary-threshold">退出总结触发阈值（有效 SQL 条数）</label>
+            <input id="set-summary-threshold" type="number" min="1" max="100" value="5" />
+          </div>
+          <label class="setting-check">
+            <input id="set-shortcut-tooltips" type="checkbox" />
+            <span>工具栏按钮悬停显示中文名与快捷键提示</span>
+          </label>
+          <div class="setting-row-inline">
+            <div class="setting-row-text">
+              <span class="setting-row-title">新手教程</span>
+              <span class="setting-row-sub">重新查看 5 页核心功能与安全护栏简介</span>
+            </div>
+            <button id="btn-reread-onboarding" type="button" class="btn btn-ghost">再次阅读新手教程</button>
+          </div>
+        </div>
+
+        <!-- 5. 数据与存储 -->
+        <div class="settings-panel hidden" data-panel="storage">
+          <div class="setting-item">
+            <label>当前集中数据目录路径（只读 · 卸载删除本目录即零残留）</label>
+            <input id="set-data-dir" type="text" readonly />
+          </div>
+          <div class="flex gap-2 mt-3">
+            <button id="btn-open-data-dir" type="button" class="btn btn-ghost">打开数据目录</button>
+            <button id="btn-clear-history" type="button" class="btn btn-ghost">清空历史记录</button>
+            <button id="btn-storage-reset" type="button" class="btn btn-danger">恢复默认设置</button>
+          </div>
+          <div id="set-storage-feedback" class="form-feedback hidden mt-3"></div>
+        </div>
+      </div>
+    </div>
+    <div class="modal-footer">
+      <button id="btn-settings-reset" type="button" class="btn btn-ghost">恢复默认</button>
+      <span class="spacer"></span>
+      <button id="btn-settings-cancel" type="button" class="btn btn-ghost">取消 (Esc)</button>
+      <button id="btn-settings-save" type="button" class="btn btn-primary">确定</button>
+    </div>
+  </dialog>
+
+  <!-- 原生 <dialog>：全局命令面板 (Ctrl+K) -->
+  <dialog id="dlg-command-palette" class="modal modal-md">
+    <div class="modal-body palette-body">
+      <input id="palette-input" class="palette-input" type="text" placeholder="搜索命令、切换执行模式、打开设置或学习工具..." />
+      <ul id="palette-list" class="palette-list"></ul>
+    </div>
+  </dialog>
+
+  <!-- 原生 <dialog>：高频命令学习总结 (Ctrl+L / 退出触发) -->
+  <dialog id="dlg-learning-summary" class="modal modal-md">
+    <div class="modal-header">
+      <h3 id="summary-title">高频 SQL 命令学习总结</h3>
+      <button type="button" class="btn-icon" data-close="dlg-learning-summary">✕</button>
+    </div>
+    <div class="modal-body">
+      <div id="summary-stats-line" class="text-sm mb-2"></div>
+      <div id="summary-cards" class="summary-cards"></div>
+      <label id="summary-dont-ask-wrap" class="setting-check hidden mt-3">
+        <input id="chk-summary-dont-ask" type="checkbox" />
+        <span>不再自动提醒（可在设置中心 → 学习与辅助中重新开启）</span>
+      </label>
+    </div>
+    <div class="modal-footer">
+      <button id="btn-summary-export" type="button" class="btn btn-ghost">导出 Markdown</button>
+      <span class="spacer"></span>
+      <button id="btn-summary-close" type="button" class="btn btn-ghost" data-close="dlg-learning-summary">关闭 (Esc)</button>
+      <button id="btn-summary-exit" type="button" class="btn btn-primary hidden">确认退出</button>
+    </div>
+  </dialog>
+
+  <!-- 原生 <dialog>：EXPLAIN 性能体检 (Ctrl+E) -->
+  <dialog id="dlg-explain" class="modal modal-lg">
+    <div class="modal-header">
+      <h3>EXPLAIN 性能体检报告</h3>
+      <button type="button" class="btn-icon" data-close="dlg-explain">✕</button>
+    </div>
+    <div class="modal-body">
+      <div id="explain-summary" class="form-feedback mb-2"></div>
+      <div id="explain-steps" class="explain-steps"></div>
+    </div>
+    <div class="modal-footer">
+      <button type="button" class="btn btn-primary" data-close="dlg-explain">关闭 (Esc)</button>
+    </div>
+  </dialog>
+
+  <!-- 原生 <dialog>：SQL 离线速查 (F1) -->
+  <dialog id="dlg-help" class="modal modal-xl help-modal">
+    <div class="modal-header">
+      <div class="help-header-title">
+        <h3>MySQL 8.0 &amp; CueSQL 离线语法速查</h3>
+        <span id="help-count" class="help-count-badge">共 0 条</span>
+      </div>
+      <button type="button" class="btn-icon" data-close="dlg-help">✕</button>
+    </div>
+    <div class="modal-body help-modal-body">
+      <div class="help-toolbar">
+        <div class="help-search-wrap">
+          <input
+            id="help-search-input"
+            type="text"
+            placeholder="搜索中英文关键词，例如：左连接 / join / 窗口函数 / 排名 / 索引 / 报错 / rollback ..."
+          />
+          <button id="btn-help-clear" type="button" class="btn-icon help-clear-btn hidden" title="清空搜索">✕</button>
+        </div>
+        <div id="help-cats" class="help-cats" role="tablist"></div>
+      </div>
+      <div id="help-cards" class="help-grid"></div>
+    </div>
+    <div class="modal-footer">
+      <span class="text-xs muted">提示：点击卡片「插入编辑器」可将模板追加到当前 SQL 标签页</span>
+      <button type="button" class="btn btn-primary" data-close="dlg-help">关闭 (Esc)</button>
+    </div>
+  </dialog>
+
+  <!-- 原生 <dialog>：CSV 拖拽建表导入预览 -->
+  <dialog id="dlg-csv-import" class="modal modal-lg">
+    <div class="modal-header">
+      <h3>CSV 拖拽建表与流式导入</h3>
+      <button type="button" class="btn-icon" data-close="dlg-csv-import">✕</button>
+    </div>
+    <div class="modal-body">
+      <div id="csv-meta-info" class="form-feedback mb-2"></div>
+      <div class="form-row two-col mb-2">
+        <div>
+          <label>目标数据库</label>
+          <select id="csv-target-db"></select>
+        </div>
+        <div>
+          <label>自动建表名称</label>
+          <input id="csv-table-name" type="text" />
+        </div>
+      </div>
+      <div class="text-xs font-semibold mb-2">推断列类型（可手动调整）：</div>
+      <div id="csv-cols-wrap" class="csv-cols-wrap"></div>
+      <div class="text-xs font-semibold mt-3 mb-2">样本数据预览（前几行）：</div>
+      <div id="csv-sample-wrap" class="csv-sample-wrap"></div>
+    </div>
+    <div class="modal-footer">
+      <button type="button" class="btn btn-ghost" data-close="dlg-csv-import">取消 (Esc)</button>
+      <span class="spacer"></span>
+      <button id="btn-csv-start" type="button" class="btn btn-primary">确认建表并流式导入</button>
+    </div>
+  </dialog>
+
+  <!-- 原生 <dialog>：双击单元格展开长文本 -->
+  <dialog id="dlg-cell-detail" class="modal modal-md">
+    <div class="modal-header">
+      <h3 id="cell-detail-title">单元格内容</h3>
+      <button type="button" class="btn-icon" data-close="dlg-cell-detail">✕</button>
+    </div>
+    <div class="modal-body">
+      <pre id="cell-detail-pre" class="msg-pre info"></pre>
+    </div>
+    <div class="modal-footer">
+      <button id="btn-cell-copy" type="button" class="btn btn-ghost">复制全文</button>
+      <span class="spacer"></span>
+      <button type="button" class="btn btn-primary" data-close="dlg-cell-detail">关闭 (Esc)</button>
+    </div>
+  </dialog>
 
   <!-- 原生 <dialog>：连接管理器 -->
   <dialog id="dlg-connections" class="modal modal-lg">
@@ -323,6 +667,22 @@
     </div>
     <div class="modal-footer">
       <button type="button" class="btn btn-primary" data-close="dlg-message">确定 (Esc)</button>
+    </div>
+  </dialog>
+
+  <!-- 原生 <dialog>：首次启动 5 页翻页式新手教程 -->
+  <dialog id="onboarding-dialog" class="modal onboarding-modal">
+    <div class="onboard-top">
+      <button id="btn-onboard-close-x" type="button" class="btn-icon" title="跳过并关闭 (Esc)">✕</button>
+    </div>
+    <div id="onboard-stage" class="onboard-stage"></div>
+    <div class="onboard-footer">
+      <button id="btn-onboard-skip" type="button" class="btn btn-ghost">跳过</button>
+      <div id="onboard-dots" class="onboard-dots" role="tablist" aria-label="教程页码"></div>
+      <div class="onboard-nav-btns">
+        <button id="btn-onboard-prev" type="button" class="btn btn-ghost">上一步</button>
+        <button id="btn-onboard-next" type="button" class="btn">下一步</button>
+      </div>
     </div>
   </dialog>
 

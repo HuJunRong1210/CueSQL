@@ -1,0 +1,19 @@
+/* CueSQL 离线基础工具样式层（零外部 CDN、断网秒开） */
+.flex { display: flex; }
+.inline-flex { display: inline-flex; }
+.flex-col { flex-direction: column; }
+.items-center { align-items: center; }
+.justify-between { justify-content: space-between; }
+.gap-1 { gap: 4px; }
+.gap-2 { gap: 8px; }
+.gap-3 { gap: 12px; }
+.w-full { width: 100%; }
+.mt-2 { margin-top: 8px; }
+.mt-3 { margin-top: 12px; }
+.mb-2 { margin-bottom: 8px; }
+.text-xs { font-size: 11.5px; }
+.text-sm { font-size: 12.5px; }
+.font-semibold { font-weight: 600; }
+.font-mono { font-family: var(--mono); }
+.rounded { border-radius: 6px; }
+.truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

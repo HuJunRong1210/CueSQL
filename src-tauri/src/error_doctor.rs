@@ -1190,6 +1190,204 @@ fn is_ident_char(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
 }
 
+/// 将 MySQL 连接阶段的底层错误（TCP/DNS/TLS/认证/权限/库名）翻译为直白的中文提示与排查建议
+pub fn translate_connection_error(
+    err: &mysql_async::Error,
+    host: &str,
+    port: u16,
+    user: &str,
+    database: Option<&str>,
+) -> String {
+    let raw = err.to_string();
+    match err {
+        mysql_async::Error::Server(server_err) => translate_connection_error_from_raw(
+            &raw,
+            Some(server_err.code),
+            host,
+            port,
+            user,
+            database,
+        ),
+        mysql_async::Error::Io(mysql_async::IoError::Io(io_err)) => {
+            use std::io::ErrorKind;
+            let os_code = io_err.raw_os_error();
+            let host_disp = if host.trim().is_empty() { "127.0.0.1" } else { host.trim() };
+
+            if io_err.kind() == ErrorKind::ConnectionRefused
+                || matches!(os_code, Some(10061) | Some(111))
+            {
+                return format!(
+                    "无法连接到 MySQL 服务器（{}:{} 拒绝连接），请检查 MySQL 服务是否已启动或端口是否正确。",
+                    host_disp, port
+                );
+            }
+            if io_err.kind() == ErrorKind::TimedOut || matches!(os_code, Some(10060) | Some(110)) {
+                return format!(
+                    "连接 MySQL 服务器超时（{}:{}），请检查网络连通性、IP 地址或防火墙设置。",
+                    host_disp, port
+                );
+            }
+            if matches!(
+                io_err.kind(),
+                ErrorKind::ConnectionReset
+                    | ErrorKind::BrokenPipe
+                    | ErrorKind::UnexpectedEof
+                    | ErrorKind::ConnectionAborted
+            ) || matches!(os_code, Some(10054) | Some(10053) | Some(32) | Some(104))
+            {
+                return "连接被服务器意外中断，请检查网络稳定性或 MySQL 服务状态。".to_string();
+            }
+
+            translate_connection_error_from_raw(&raw, None, host, port, user, database)
+        }
+        _ => translate_connection_error_from_raw(&raw, None, host, port, user, database),
+    }
+}
+
+/// 基于连接错误原始信息与可选服务端错误码翻译为中文（也便于纯字符串单元测试）
+pub fn translate_connection_error_from_raw(
+    raw: &str,
+    explicit_code: Option<u16>,
+    host: &str,
+    port: u16,
+    user: &str,
+    database: Option<&str>,
+) -> String {
+    let host_disp = if host.trim().is_empty() { "127.0.0.1" } else { host.trim() };
+    let user_disp = if user.trim().is_empty() { "root" } else { user.trim() };
+    let lower = raw.to_ascii_lowercase();
+    let code = explicit_code.or_else(|| extract_mysql_error_code(raw));
+
+    // 1. 优先匹配明确的 MySQL 服务端握手/权限错误码
+    if code == Some(1044)
+        || (lower.contains("access denied for user") && lower.contains(" to database "))
+    {
+        let db_name = database
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| extract_single_quoted_subject(raw, "to database "));
+        return if let Some(db) = db_name {
+            format!(
+                "权限不足：用户 \"{}\" 无权访问目标数据库 \"{}\"。",
+                user_disp, db
+            )
+        } else {
+            format!("权限不足：用户 \"{}\" 无权访问目标数据库。", user_disp)
+        };
+    }
+
+    if code == Some(1045) || lower.contains("access denied for user") {
+        let actual_user = extract_single_quoted_subject(raw, "Access denied for user ")
+            .unwrap_or_else(|| user_disp.to_string());
+        return format!(
+            "认证失败：用户名 \"{}\" 或密码错误，请核对后重试。",
+            actual_user
+        );
+    }
+
+    if code == Some(1049) || lower.contains("unknown database") {
+        let db_name = database
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| extract_single_quoted_subject(raw, "Unknown database "))
+            .unwrap_or_else(|| "未知".to_string());
+        return format!(
+            "数据库 \"{}\" 不存在，请检查默认数据库名称或留空后再连。",
+            db_name
+        );
+    }
+
+    if code == Some(1130) || lower.contains("not allowed to connect to this mysql server") {
+        return "当前主机不被允许连接该 MySQL 服务器，请在服务端为该用户开启远程访问权限（Host 设为 '%'）。".to_string();
+    }
+
+    if code == Some(1040) || lower.contains("too many connections") {
+        return "MySQL 服务器连接数已满（Too many connections），请稍后再试或释放空闲连接。".to_string();
+    }
+
+    if matches!(code, Some(1251) | Some(2059))
+        || lower.contains("caching_sha2_password")
+        || lower.contains("mysql_native_password")
+        || lower.contains("mysql_old_password")
+        || lower.contains("auth_gssapi_client")
+        || lower.contains("authentication plugin")
+        || lower.contains("authentication protocol")
+        || lower.contains("cleartext")
+        || lower.contains("ssl")
+        || lower.contains("tls")
+        || lower.contains("handshake")
+    {
+        return "认证方式或 SSL/TLS 握手不兼容，请检查 MySQL 用户认证插件（如 caching_sha2_password）与 SSL 配置。".to_string();
+    }
+
+    // 2. TCP / OS / DNS 网络层错误匹配
+    if lower.contains("10061")
+        || lower.contains("os error 111")
+        || lower.contains("connectionrefused")
+        || lower.contains("connection refused")
+        || lower.contains("actively refused")
+    {
+        return format!(
+            "无法连接到 MySQL 服务器（{}:{} 拒绝连接），请检查 MySQL 服务是否已启动或端口是否正确。",
+            host_disp, port
+        );
+    }
+
+    if lower.contains("10060")
+        || lower.contains("timedout")
+        || lower.contains("timed out")
+        || lower.contains("timeout")
+    {
+        return format!(
+            "连接 MySQL 服务器超时（{}:{}），请检查网络连通性、IP 地址或防火墙设置。",
+            host_disp, port
+        );
+    }
+
+    if code == Some(2005)
+        || lower.contains("failed to lookup address")
+        || lower.contains("no such host")
+        || lower.contains("name or service not known")
+        || lower.contains("nodename nor servname")
+        || lower.contains("unknown host")
+        || lower.contains("11001")
+    {
+        return format!(
+            "无法解析主机地址 \"{}\"，请检查主机名或 IP 是否拼写正确。",
+            host_disp
+        );
+    }
+
+    if code == Some(2013)
+        || lower.contains("connectionreset")
+        || lower.contains("connection reset")
+        || lower.contains("brokenpipe")
+        || lower.contains("broken pipe")
+        || lower.contains("unexpectedeof")
+        || lower.contains("unexpected eof")
+        || lower.contains("lost connection")
+        || lower.contains("closed the connection")
+        || lower.contains("connection to the server is closed")
+        || lower.contains("connection aborted")
+        || lower.contains("10054")
+    {
+        return "连接被服务器意外中断，请检查网络稳定性或 MySQL 服务状态。".to_string();
+    }
+
+    // 3. 中文兜底翻译（绝不直接裸露纯英文堆栈）
+    let compact_raw = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    let brief = if lower.contains("url") || lower.contains("invalid") {
+        "连接参数格式无效"
+    } else if lower.contains("packet") || lower.contains("protocol") {
+        "MySQL 通信协议交互异常"
+    } else {
+        "无法建立或维持数据库会话"
+    };
+    format!("连接数据库失败：{}（原始信息：{}）", brief, compact_raw)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1393,5 +1591,105 @@ mod tests {
             diag.fixed_sql.as_deref(),
             Some("SELECT sno, class_name FROM student")
         );
+    }
+
+    #[test]
+    fn test_translate_connection_error_scenarios() {
+        // 1. 连接被拒 (Windows 10061 / ConnectionRefused)
+        let refused_io = mysql_async::Error::Io(mysql_async::IoError::Io(
+            std::io::Error::from_raw_os_error(10061),
+        ));
+        let msg_refused = translate_connection_error(&refused_io, "127.0.0.1", 3307, "root", None);
+        assert!(msg_refused.contains("127.0.0.1:3307 拒绝连接"));
+        assert!(msg_refused.contains("MySQL 服务是否已启动"));
+
+        // 2. 连接超时 (TimedOut)
+        let timeout_io = mysql_async::Error::Io(mysql_async::IoError::Io(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "connection timed out",
+        )));
+        let msg_timeout =
+            translate_connection_error(&timeout_io, "10.0.0.5", 3306, "root", None);
+        assert!(msg_timeout.contains("连接 MySQL 服务器超时（10.0.0.5:3306）"));
+        assert!(msg_timeout.contains("防火墙"));
+
+        // 3. DNS 解析失败
+        let msg_dns = translate_connection_error_from_raw(
+            "Io error: failed to lookup address information: No such host is known. (os error 11001)",
+            None,
+            "bad.mysql.local",
+            3306,
+            "root",
+            None,
+        );
+        assert!(msg_dns.contains("无法解析主机地址 \"bad.mysql.local\""));
+
+        // 4. 1045 密码错误
+        let msg_1045 = translate_connection_error_from_raw(
+            "ERROR 28000 (1045): Access denied for user 'student'@'localhost' (using password: YES)",
+            Some(1045),
+            "127.0.0.1",
+            3306,
+            "student",
+            None,
+        );
+        assert!(msg_1045.contains("认证失败"));
+        assert!(msg_1045.contains("student"));
+        assert!(msg_1045.contains("密码错误"));
+
+        // 5. 1049 未知数据库
+        let msg_1049 = translate_connection_error_from_raw(
+            "ERROR 42000 (1049): Unknown database 'missing_db'",
+            Some(1049),
+            "127.0.0.1",
+            3306,
+            "root",
+            Some("missing_db"),
+        );
+        assert!(msg_1049.contains("数据库 \"missing_db\" 不存在"));
+
+        // 6. 1130 禁止远程连接
+        let msg_1130 = translate_connection_error_from_raw(
+            "ERROR HY000 (1130): Host '192.168.1.10' is not allowed to connect to this MySQL server",
+            Some(1130),
+            "192.168.1.20",
+            3306,
+            "root",
+            None,
+        );
+        assert!(msg_1130.contains("不被允许连接该 MySQL 服务器"));
+        assert!(msg_1130.contains("Host 设为 '%'"));
+
+        // 7. 补充验证 1040 / 2013 / 1251 / 兜底
+        let msg_1040 = translate_connection_error_from_raw(
+            "ERROR 08004 (1040): Too many connections",
+            Some(1040),
+            "127.0.0.1",
+            3306,
+            "root",
+            None,
+        );
+        assert!(msg_1040.contains("连接数已满"));
+
+        let msg_ssl = translate_connection_error_from_raw(
+            "Authentication plugin 'caching_sha2_password' cannot be loaded / SSL handshake failed",
+            Some(2059),
+            "127.0.0.1",
+            3306,
+            "root",
+            None,
+        );
+        assert!(msg_ssl.contains("认证方式或 SSL/TLS 握手不兼容"));
+
+        let msg_fallback = translate_connection_error_from_raw(
+            "some strange driver failure",
+            None,
+            "127.0.0.1",
+            3306,
+            "root",
+            None,
+        );
+        assert!(msg_fallback.starts_with("连接数据库失败："));
+        assert!(msg_fallback.contains("原始信息：some strange driver failure"));
     }
 }

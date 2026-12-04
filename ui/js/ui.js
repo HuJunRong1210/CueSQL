@@ -15,6 +15,14 @@ import {
   toggleSqlLineComment,
   focusEditor,
 } from "./editor.js";
+import {
+  initSettingsCenter,
+  openSettingsDialog,
+  applyVisualSettings,
+  THEME_LABELS,
+} from "./settings.js";
+import { CHEATSHEET_CATEGORIES, filterCheatsheet } from "./cheatsheet.js";
+import { initOnboarding, openOnboardingDialog } from "./onboarding.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -22,11 +30,14 @@ let contextTarget = null;
 let expandedDbs = new Set();
 let expandedTables = new Set();
 
-// 挂起的弹窗上下文
-let activeErrorDoctorState = null; // { target: {from, to, sql}, fixedSql }
-let activeDangerTarget = null;     // {from, to, sql}
-let activeDirtyCallback = null;    // async (action: "Commit" | "Rollback") => void
-let activeRedTargetMode = null;    // "Normal" | "Sandbox"
+let activeErrorDoctorState = null;
+let activeDangerTarget = null;
+let activeDirtyCallback = null;
+let activeRedTargetMode = null;
+let activeCsvPreview = null;
+let paletteIndex = 0;
+let filteredPaletteActions = [];
+let helpActiveCategory = "all";
 
 function showMessageDialog(title, text, isError = true) {
   $("msg-title").textContent = title;
@@ -38,6 +49,13 @@ function showMessageDialog(title, text, isError = true) {
 
 function setStatus(text) {
   $("status-message").textContent = text;
+}
+
+function escapeHtml(s) {
+  return String(s)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
 }
 
 function updateRunButtonUI(executing) {
@@ -56,7 +74,9 @@ function updateRunButtonUI(executing) {
     btn.classList.add("btn-primary");
     icon.textContent = "▶";
     label.textContent = "运行";
-    btn.title = "运行选中或当前语句 (Ctrl+Enter)";
+    if (appState.settings?.learning?.show_shortcut_tooltips !== false) {
+      btn.title = btn.dataset.tip || "运行选中或当前语句 (Ctrl+Enter)";
+    }
   }
   syncModeButtonsDisabled();
 }
@@ -165,12 +185,6 @@ function updateConnectionUI() {
 
   const tag = conn.envTag || "neutral";
   banner.classList.add(`env-${tag}`);
-  banner.title =
-    tag === "red"
-      ? "重要/生产环境连接（默认只读保护）"
-      : tag === "green"
-      ? "本地/练习环境连接"
-      : "数据库连接";
   dot.classList.add(`dot-${tag}`);
   label.textContent = `${conn.name} (${conn.host}:${conn.port})`;
   dbSelect.disabled = false;
@@ -221,8 +235,8 @@ function renderSchemaTree() {
     const dbRow = document.createElement("div");
     dbRow.className = "tree-db-row" + (db === activeDb ? " active-db" : "");
     const isExpanded = expandedDbs.has(db);
-    dbRow.textContent = `${isExpanded ? "▾" : "▸"} 🗄 ${db}`;
-    dbRow.addEventListener("click", async () => {
+    dbRow.innerHTML = `<span class="tree-chevron ${isExpanded ? "expanded" : ""}">▸</span><span>🗄</span><span>${escapeHtml(db)}</span>`;
+    dbRow.addEventListener("click", () => {
       if (expandedDbs.has(db)) expandedDbs.delete(db);
       else expandedDbs.add(db);
       renderSchemaTree();
@@ -241,7 +255,7 @@ function renderSchemaTree() {
         const tExpanded = expandedTables.has(key);
         const tRow = document.createElement("div");
         tRow.className = "tree-table-row";
-        tRow.textContent = `${tExpanded ? "▾" : "▸"} ⊞ ${table}`;
+        tRow.innerHTML = `<span class="tree-chevron ${tExpanded ? "expanded" : ""}">▸</span><span>⊞</span><span>${escapeHtml(table)}</span>`;
         tRow.addEventListener("click", async () => {
           if (expandedTables.has(key)) {
             expandedTables.delete(key);
@@ -286,13 +300,6 @@ function renderSchemaTree() {
   }
 }
 
-function escapeHtml(s) {
-  return String(s)
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;");
-}
-
 function positionMenuSafely(menu, x, y) {
   menu.classList.remove("hidden");
   const rect = menu.getBoundingClientRect();
@@ -321,6 +328,7 @@ function openEditorContextMenu(x, y) {
 function hideAllContextMenus() {
   $("tree-context-menu").classList.add("hidden");
   $("editor-context-menu").classList.add("hidden");
+  $("more-menu").classList.add("hidden");
 }
 
 function renderTabs() {
@@ -356,6 +364,7 @@ function switchTab(tabId) {
   appState.activeTabId = tabId;
   const tab = getActiveTab();
   setEditorContent(tab.sql);
+  $("result-filter").value = tab.filterText || "";
   renderTabs();
   renderResult(tab.result);
 }
@@ -379,8 +388,46 @@ function closeTab(tabId) {
   }
 }
 
+/* ==================== 结果表：排序、过滤、双击长文本、多格式复制 ==================== */
+function getProcessedRows(tab) {
+  const result = tab?.result;
+  if (!result || result.kind !== "rows") return [];
+
+  let rows = result.rows || [];
+  const q = (tab.filterText || "").trim().toLowerCase();
+  if (q) {
+    rows = rows.filter((row) =>
+      row.some((cell) => cell.kind !== "null" && cell.value.toLowerCase().includes(q))
+    );
+  }
+
+  if (tab.sortCol >= 0 && tab.sortDir !== 0) {
+    const colIdx = tab.sortCol;
+    const dir = tab.sortDir;
+    rows = [...rows].sort((a, b) => {
+      const ca = a[colIdx];
+      const cb = b[colIdx];
+      if (ca?.kind === "null" && cb?.kind === "null") return 0;
+      if (ca?.kind === "null") return 1;
+      if (cb?.kind === "null") return -1;
+      const va = ca?.value ?? "";
+      const vb = cb?.value ?? "";
+      const na = Number(va);
+      const nb = Number(vb);
+      if (va !== "" && vb !== "" && !Number.isNaN(na) && !Number.isNaN(nb)) {
+        return (na - nb) * dir;
+      }
+      return va.localeCompare(vb, "zh-CN") * dir;
+    });
+  }
+
+  return rows;
+}
+
 function renderResult(result) {
   const emptyEl = $("result-empty");
+  const emptyMsgEl = $("result-empty-msg");
+  const toolbarEl = $("result-toolbar");
   const wrapEl = $("result-table-wrap");
   const thead = $("result-thead");
   const tbody = $("result-tbody");
@@ -389,9 +436,10 @@ function renderResult(result) {
   const truncChip = $("status-truncated");
 
   if (!result) {
+    toolbarEl.classList.add("hidden");
+    emptyMsgEl.className = "empty-query-hint";
+    emptyMsgEl.innerHTML = '按 <kbd>Ctrl</kbd>+<kbd>Enter</kbd> 运行 SQL，输入表别名后按 <kbd>Tab</kbd> 补全字段';
     emptyEl.classList.remove("hidden");
-    emptyEl.textContent =
-      "按 Ctrl + Enter 执行当前语句或选中 SQL，输入表别名后按 Tab 可智能补全字段。";
     wrapEl.classList.add("hidden");
     rowsChip.classList.add("hidden");
     timeChip.classList.add("hidden");
@@ -403,8 +451,10 @@ function renderResult(result) {
   timeChip.classList.remove("hidden");
 
   if (result.kind === "affected") {
+    toolbarEl.classList.add("hidden");
+    emptyMsgEl.className = "empty-query-msg";
+    emptyMsgEl.textContent = result.message || `执行成功，影响 ${result.affectedRows} 行。`;
     emptyEl.classList.remove("hidden");
-    emptyEl.textContent = result.message || `执行成功，影响 ${result.affectedRows} 行。`;
     wrapEl.classList.add("hidden");
     rowsChip.textContent = `影响 ${result.affectedRows} 行`;
     rowsChip.classList.remove("hidden");
@@ -413,8 +463,10 @@ function renderResult(result) {
   }
 
   if (!result.rows || result.rows.length === 0) {
+    toolbarEl.classList.add("hidden");
+    emptyMsgEl.className = "empty-query-msg";
+    emptyMsgEl.textContent = `查询成功，返回 0 行结果。（字段：${(result.columns || []).map((c) => c.name).join(", ") || "无"}）`;
     emptyEl.classList.remove("hidden");
-    emptyEl.textContent = `查询成功，返回 0 行结果。（字段：${(result.columns || []).map((c) => c.name).join(", ") || "无"}）`;
     wrapEl.classList.add("hidden");
     rowsChip.textContent = "0 行";
     rowsChip.classList.remove("hidden");
@@ -422,10 +474,18 @@ function renderResult(result) {
     return;
   }
 
+  const tab = getActiveTab();
+  const displayRows = getProcessedRows(tab);
+
+  toolbarEl.classList.remove("hidden");
   emptyEl.classList.add("hidden");
   wrapEl.classList.remove("hidden");
   rowsChip.textContent = `${result.rowCount} 行`;
   rowsChip.classList.remove("hidden");
+  $("result-filter-count").textContent =
+    displayRows.length === result.rows.length
+      ? `${result.rows.length} 行`
+      : `筛选 ${displayRows.length} / ${result.rows.length} 行`;
 
   if (result.truncated) {
     truncChip.textContent = `已硬截断至前 ${result.maxRows} 行`;
@@ -435,18 +495,35 @@ function renderResult(result) {
   }
 
   const trHead = document.createElement("tr");
-  for (const col of result.columns) {
+  result.columns.forEach((col, colIdx) => {
     const th = document.createElement("th");
-    th.innerHTML = `${escapeHtml(col.name)}<span class="col-type">${escapeHtml(col.typeName)}</span>`;
+    const sortArrow =
+      tab.sortCol === colIdx && tab.sortDir !== 0
+        ? `<span class="sort-ind">${tab.sortDir === 1 ? "▲" : "▼"}</span>`
+        : "";
+    th.innerHTML = `${escapeHtml(col.name)}<span class="col-type">${escapeHtml(col.typeName)}</span>${sortArrow}`;
+    th.title = "点击按此列升序/降序排序";
+    th.addEventListener("click", () => {
+      if (tab.sortCol !== colIdx) {
+        tab.sortCol = colIdx;
+        tab.sortDir = 1;
+      } else if (tab.sortDir === 1) {
+        tab.sortDir = -1;
+      } else {
+        tab.sortCol = -1;
+        tab.sortDir = 0;
+      }
+      renderResult(tab.result);
+    });
     trHead.appendChild(th);
-  }
+  });
   thead.innerHTML = "";
   thead.appendChild(trHead);
 
   const frag = document.createDocumentFragment();
-  for (const row of result.rows) {
+  for (const row of displayRows) {
     const tr = document.createElement("tr");
-    for (const cell of row) {
+    row.forEach((cell, colIdx) => {
       const td = document.createElement("td");
       if (cell.kind === "null") {
         td.innerHTML = `<span class="cell-null">NULL</span>`;
@@ -454,19 +531,95 @@ function renderResult(result) {
         td.innerHTML = `<span class="cell-blob">${escapeHtml(cell.value)}</span>`;
       } else if (cell.value === "") {
         td.innerHTML = `<span class="cell-empty-str">""</span>`;
-        td.title = "空字符串";
+        td.title = "空字符串（双击查看）";
       } else {
         td.textContent = cell.value;
-        td.title = cell.value;
+        td.title = `${cell.value}\n（双击展开完整内容）`;
       }
+
+      td.addEventListener("dblclick", () => {
+        const colName = result.columns[colIdx]?.name || "单元格";
+        let displayVal = cell.kind === "null" ? "NULL" : cell.value;
+        if (cell.kind === "text" && (displayVal.startsWith("{") || displayVal.startsWith("["))) {
+          try {
+            displayVal = JSON.stringify(JSON.parse(displayVal), null, 2);
+          } catch {}
+        }
+        $("cell-detail-title").textContent = `${colName}（双击内容详情）`;
+        $("cell-detail-pre").textContent = displayVal;
+        $("dlg-cell-detail").showModal();
+      });
+
       tr.appendChild(td);
-    }
+    });
     frag.appendChild(tr);
   }
   tbody.innerHTML = "";
   tbody.appendChild(frag);
 }
 
+async function copyResultAs(format) {
+  const tab = getActiveTab();
+  const result = tab?.result;
+  if (!result || result.kind !== "rows") return;
+
+  const cols = result.columns;
+  const rows = getProcessedRows(tab);
+  let output = "";
+
+  if (format === "markdown") {
+    const header = `| ${cols.map((c) => c.name).join(" | ")} |`;
+    const sep = `| ${cols.map(() => "---").join(" | ")} |`;
+    const body = rows.map(
+      (r) =>
+        `| ${r
+          .map((c) => (c.kind === "null" ? "NULL" : c.value.replace(/\|/g, "\\|").replace(/\r?\n/g, " ")))
+          .join(" | ")} |`
+    );
+    output = [header, sep, ...body].join("\n");
+  } else if (format === "insert") {
+    const colNames = cols.map((c) => `\`${c.name.replace(/`/g, "``")}\``).join(", ");
+    output = rows
+      .map((r) => {
+        const vals = r.map((c, idx) => {
+          if (c.kind === "null") return "NULL";
+          if (c.kind === "blob") return `'${c.value}'`;
+          const t = (cols[idx]?.typeName || "").toUpperCase();
+          if (/^(INT|BIGINT|SMALLINT|TINYINT|DECIMAL|FLOAT|DOUBLE)$/.test(t) && c.value !== "" && !Number.isNaN(Number(c.value))) {
+            return c.value;
+          }
+          return `'${c.value.replace(/\\/g, "\\\\").replace(/'/g, "''")}'`;
+        });
+        return `INSERT INTO \`table_name\` (${colNames}) VALUES (${vals.join(", ")});`;
+      })
+      .join("\n");
+  } else if (format === "json") {
+    const arr = rows.map((r) => {
+      const obj = {};
+      cols.forEach((c, i) => {
+        const cell = r[i];
+        obj[c.name] = cell?.kind === "null" ? null : cell?.value ?? "";
+      });
+      return obj;
+    });
+    output = JSON.stringify(arr, null, 2);
+  } else if (format === "csv") {
+    const csvEscape = (v) => {
+      const s = String(v);
+      return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+    };
+    const header = cols.map((c) => csvEscape(c.name)).join(",");
+    const body = rows.map((r) =>
+      r.map((c) => (c.kind === "null" ? "" : csvEscape(c.value))).join(",")
+    );
+    output = [header, ...body].join("\n");
+  }
+
+  await navigator.clipboard.writeText(output);
+  setStatus(`已复制 ${rows.length} 行结果为 ${format.toUpperCase()} 格式`);
+}
+
+/* ==================== 报错医生 / SQL 格式化 / EXPLAIN / 学习总结 ==================== */
 function openErrorDoctorDialog(diag, targetRange) {
   activeErrorDoctorState = {
     target: targetRange,
@@ -495,22 +648,419 @@ function openErrorDoctorDialog(diag, targetRange) {
   }
 
   $("dlg-error-doctor").showModal();
-  if (diag.fixedSql) {
-    fixBtn.focus();
-  }
+  if (diag.fixedSql) fixBtn.focus();
 }
 
 async function applyFixAndRerun() {
   if (!activeErrorDoctorState?.fixedSql) return;
   const { target, fixedSql } = activeErrorDoctorState;
   $("dlg-error-doctor").close();
-
-  // 精准局部替换本次执行的选中范围或当前语句区间，严禁覆盖整个标签页
   const newTarget = replaceEditorRange(target.from, target.to, fixedSql);
   activeErrorDoctorState = null;
   await runOrStopSql(false, newTarget);
 }
 
+async function handleFormatSql() {
+  const target = getSelectedOrCurrentSqlTarget();
+  if (!target.sql) return;
+  try {
+    const formatted = await api.formatSql(target.sql);
+    replaceEditorRange(target.from, target.to, formatted);
+    setStatus("SQL 格式化完成");
+  } catch (e) {
+    showMessageDialog("SQL 格式化失败", String(e));
+  }
+}
+
+async function handleExplainSql() {
+  if (!appState.activeConnection) {
+    openConnectionsDialog();
+    return;
+  }
+  const target = getSelectedOrCurrentSqlTarget();
+  if (!target.sql) {
+    setStatus("请先输入需要 EXPLAIN 体检的 SQL 语句");
+    return;
+  }
+  try {
+    const report = await api.explainSql(target.sql);
+    $("explain-summary").textContent = `${report.summary}（耗时 ${report.elapsedMs} ms）`;
+    const box = $("explain-steps");
+    box.innerHTML = "";
+    for (const step of report.steps) {
+      const card = document.createElement("div");
+      card.className = `explain-card sev-${step.severity}`;
+      card.innerHTML = `
+        <div class="font-semibold text-sm mb-2">表 ${escapeHtml(step.table)} · type=${escapeHtml(step.accessType)} · key=${escapeHtml(step.key)} · 预估扫描 ${escapeHtml(step.rows)} 行</div>
+        <div class="text-sm">${escapeHtml(step.explanation)}</div>
+        <div class="text-xs text-muted mt-2">Extra: ${escapeHtml(step.extra)}</div>
+      `;
+      box.appendChild(card);
+    }
+    $("dlg-explain").showModal();
+  } catch (e) {
+    showMessageDialog("EXPLAIN 体检失败", String(e));
+  }
+}
+
+async function openLearningSummaryDialog(isExitPrompt = false) {
+  try {
+    const summary = await api.getLearningSummary();
+    $("summary-title").textContent = isExitPrompt
+      ? "本次学习总结（退出前提醒）"
+      : "高频 SQL 命令学习总结 (Ctrl+L)";
+    $("summary-stats-line").textContent = `本次会话共有效执行 ${summary.totalValidSql} 条 SQL，以下为 Top 5 高频命令要点：`;
+
+    const cards = $("summary-cards");
+    cards.innerHTML = "";
+    if (!summary.topCommands.length) {
+      cards.innerHTML = `<div class="summary-card">暂无有效 SQL 执行记录，运行几条 SQL 后再来查看吧！</div>`;
+    } else {
+      for (const item of summary.topCommands) {
+        const div = document.createElement("div");
+        div.className = "summary-card";
+        div.innerHTML = `
+          <div class="font-semibold text-sm">${escapeHtml(item.command)}（${item.count} 次）— ${escapeHtml(item.title)}</div>
+          <div class="text-sm mt-2">${escapeHtml(item.tip)}</div>
+          <div class="text-xs font-mono text-muted mt-2">示例：${escapeHtml(item.example)}</div>
+        `;
+        cards.appendChild(div);
+      }
+    }
+
+    $("chk-summary-dont-ask").checked = false;
+    $("summary-dont-ask-wrap").classList.toggle("hidden", !isExitPrompt);
+    $("btn-summary-exit").classList.toggle("hidden", !isExitPrompt);
+    $("dlg-learning-summary").showModal();
+  } catch (e) {
+    showMessageDialog("生成学习总结失败", String(e));
+  }
+}
+
+/* ==================== F1 离线语法速查库 ==================== */
+function highlightMatches(text, query) {
+  const raw = String(text ?? "");
+  const tokens = String(query || "")
+    .trim()
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (tokens.length === 0) return escapeHtml(raw);
+
+  const lower = raw.toLowerCase();
+  const ranges = [];
+  for (const tok of tokens) {
+    let from = 0;
+    while (from < lower.length) {
+      const idx = lower.indexOf(tok, from);
+      if (idx === -1) break;
+      ranges.push([idx, idx + tok.length]);
+      from = idx + tok.length;
+    }
+  }
+  if (ranges.length === 0) return escapeHtml(raw);
+
+  ranges.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
+  const merged = [];
+  for (const [s, e] of ranges) {
+    if (merged.length === 0 || s > merged[merged.length - 1][1]) {
+      merged.push([s, e]);
+    } else if (e > merged[merged.length - 1][1]) {
+      merged[merged.length - 1][1] = e;
+    }
+  }
+
+  let html = "";
+  let cursor = 0;
+  for (const [s, e] of merged) {
+    if (s > cursor) html += escapeHtml(raw.slice(cursor, s));
+    html += `<mark class="hl">${escapeHtml(raw.slice(s, e))}</mark>`;
+    cursor = e;
+  }
+  if (cursor < raw.length) html += escapeHtml(raw.slice(cursor));
+  return html;
+}
+
+function renderHelpCategories() {
+  const wrap = $("help-cats");
+  if (!wrap) return;
+  wrap.innerHTML = "";
+  for (const cat of CHEATSHEET_CATEGORIES) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "help-cat-btn" + (cat.id === helpActiveCategory ? " active" : "");
+    btn.textContent = cat.label;
+    btn.addEventListener("click", () => {
+      helpActiveCategory = cat.id;
+      renderHelpCategories();
+      renderHelpCards();
+    });
+    wrap.appendChild(btn);
+  }
+}
+
+function renderHelpCards() {
+  const input = $("help-search-input");
+  const clearBtn = $("btn-help-clear");
+  const countEl = $("help-count");
+  const grid = $("help-cards");
+  if (!input || !grid) return;
+
+  const query = input.value || "";
+  if (clearBtn) clearBtn.classList.toggle("hidden", query.trim().length === 0);
+
+  const items = filterCheatsheet(query, helpActiveCategory);
+  if (countEl) {
+    countEl.textContent = query.trim() || helpActiveCategory !== "all"
+      ? `匹配 ${items.length} 条`
+      : `共 ${items.length} 条`;
+  }
+
+  grid.innerHTML = "";
+  if (items.length === 0) {
+    grid.innerHTML = `<div class="help-empty">未找到匹配的语法条目，请尝试更换中英文关键词（如 <code>join</code>、<code>窗口</code>、<code>索引</code>）或切换为「全部」分类。</div>`;
+    return;
+  }
+
+  const catMap = Object.fromEntries(CHEATSHEET_CATEGORIES.map((c) => [c.id, c.label]));
+  const frag = document.createDocumentFragment();
+
+  for (const item of items) {
+    const card = document.createElement("div");
+    card.className = "help-card";
+
+    const head = document.createElement("div");
+    head.className = "help-card-head";
+    head.innerHTML = `
+      <h4>${highlightMatches(item.title, query)}</h4>
+      <span class="help-card-cat">${escapeHtml(catMap[item.cat] || item.cat)}</span>
+    `;
+
+    const desc = document.createElement("p");
+    desc.className = "help-card-desc";
+    desc.innerHTML = highlightMatches(item.desc, query);
+
+    card.append(head, desc);
+
+    if (item.sql && item.sql.trim()) {
+      const pre = document.createElement("pre");
+      pre.innerHTML = highlightMatches(item.sql, query);
+
+      const actions = document.createElement("div");
+      actions.className = "help-card-actions";
+
+      const btnCopy = document.createElement("button");
+      btnCopy.type = "button";
+      btnCopy.className = "btn btn-sm btn-ghost";
+      btnCopy.textContent = "复制";
+      btnCopy.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(item.sql);
+          btnCopy.textContent = "已复制 ✓";
+          setStatus(`已复制语法模板：${item.title}`);
+          setTimeout(() => {
+            btnCopy.textContent = "复制";
+          }, 1200);
+        } catch {
+          setStatus("剪贴板写入失败，请手动选中复制");
+        }
+      });
+
+      const btnInsert = document.createElement("button");
+      btnInsert.type = "button";
+      btnInsert.className = "btn btn-sm btn-primary";
+      btnInsert.textContent = "插入编辑器";
+      btnInsert.addEventListener("click", () => {
+        insertTextAtCursor(`${item.sql}\n`);
+        $("dlg-help").close();
+        focusEditor();
+        setStatus(`已插入语法模板：${item.title}`);
+      });
+
+      actions.append(btnCopy, btnInsert);
+      card.append(pre, actions);
+    }
+
+    frag.appendChild(card);
+  }
+  grid.appendChild(frag);
+}
+
+function openHelpDialog() {
+  renderHelpCategories();
+  renderHelpCards();
+  $("dlg-help").showModal();
+  requestAnimationFrame(() => {
+    const input = $("help-search-input");
+    if (input) {
+      input.focus();
+      input.select();
+    }
+  });
+}
+
+/* ==================== CSV 拖拽建表与流式导入 ==================== */
+async function handleDroppedFiles(paths) {
+  if (!Array.isArray(paths) || paths.length === 0) return;
+  const csvPath = paths.find((p) => /\.csv$/i.test(p));
+  if (!csvPath) {
+    setStatus("仅支持拖拽 .csv 文件进行自动建表导入");
+    return;
+  }
+  if (!appState.activeConnection) {
+    showMessageDialog("请先连接数据库", "拖拽 CSV 导入前，请先连接到 MySQL 数据库。");
+    return;
+  }
+
+  try {
+    setStatus("正在流式采样识别 CSV 编码与列类型...");
+    const preview = await api.previewCsvImport(csvPath);
+    activeCsvPreview = preview;
+
+    $("csv-meta-info").textContent = `文件：${preview.filePath} ｜ 识别编码：${preview.encodingName} ｜ 已采样 ${preview.sampledRowCount} 行`;
+    $("csv-table-name").value = preview.tableName;
+
+    const dbSel = $("csv-target-db");
+    dbSel.innerHTML = "";
+    const dbs = appState.metadata?.databases || [];
+    const activeDb = appState.activeConnection?.database;
+    for (const db of dbs) {
+      const opt = document.createElement("option");
+      opt.value = db;
+      opt.textContent = db;
+      if (db === activeDb) opt.selected = true;
+      dbSel.appendChild(opt);
+    }
+
+    const colsWrap = $("csv-cols-wrap");
+    colsWrap.innerHTML = "";
+    preview.columns.forEach((col, idx) => {
+      const row = document.createElement("div");
+      row.className = "csv-col-row";
+      row.innerHTML = `
+        <input type="text" data-csv-col-name="${idx}" value="${escapeHtml(col.columnName)}" />
+        <select data-csv-col-type="${idx}">
+          <option value="VARCHAR(255)">VARCHAR(255)</option>
+          <option value="BIGINT">BIGINT</option>
+          <option value="DECIMAL(18,4)">DECIMAL(18,4)</option>
+          <option value="DATETIME">DATETIME</option>
+          <option value="TEXT">TEXT</option>
+        </select>
+        <label class="setting-check text-xs"><input type="checkbox" data-csv-col-null="${idx}" ${col.nullable ? "checked" : ""}/> 允许空</label>
+      `;
+      row.querySelector(`[data-csv-col-type="${idx}"]`).value = col.dataType;
+      colsWrap.appendChild(row);
+    });
+
+    const sampleWrap = $("csv-sample-wrap");
+    let tblHtml = `<table class="result-table"><thead><tr>${preview.columns.map((c) => `<th>${escapeHtml(c.columnName)}</th>`).join("")}</tr></thead><tbody>`;
+    for (const r of preview.sampleRows) {
+      tblHtml += `<tr>${r.map((cell) => `<td>${escapeHtml(cell)}</td>`).join("")}</tr>`;
+    }
+    tblHtml += `</tbody></table>`;
+    sampleWrap.innerHTML = tblHtml;
+
+    $("dlg-csv-import").showModal();
+    setStatus("CSV 编码与列类型预览已就绪");
+  } catch (e) {
+    showMessageDialog("CSV 导入预检被拦截或失败", String(e));
+  }
+}
+
+/* ==================== 全局命令面板 (Ctrl+K) ==================== */
+function getPaletteActions() {
+  return [
+    { label: "切换到：正常模式 (Normal)", hint: "autocommit=1", run: () => handleModeSwitch("Normal") },
+    { label: "切换到：只读模式 (ReadOnly)", hint: "仅放行查询", run: () => handleModeSwitch("ReadOnly") },
+    { label: "切换到：沙盒模式 (Sandbox)", hint: "autocommit=0 可回滚", run: () => handleModeSwitch("Sandbox") },
+    { label: "打开设置中心", hint: "Ctrl+,", run: openSettingsDialog },
+    { label: "高频 SQL 命令学习总结", hint: "Ctrl+L", run: () => openLearningSummaryDialog(false) },
+    { label: "EXPLAIN 性能体检", hint: "Ctrl+E", run: handleExplainSql },
+    { label: "SQL 一键格式化", hint: "Ctrl+Shift+F", run: handleFormatSql },
+    { label: "SQL 离线语法速查", hint: "F1", run: openHelpDialog },
+    { label: "新手教程（5 页产品引导）", hint: "Onboarding", run: () => openOnboardingDialog(0) },
+    { label: "环境与本地 3306 端口自检", hint: "F5", run: handleEnvCheck },
+    { label: "新建 SQL 标签页", hint: "Ctrl+N", run: () => addNewTab() },
+    { label: "打开 SQL 执行历史", hint: "Ctrl+O", run: openHistoryDialog },
+    { label: "连接管理 / 切换数据库", hint: "Connections", run: openConnectionsDialog },
+    { label: "一键切换暗黑 / 当前偏好主题", hint: "Theme", run: toggleDarkPreferredTheme },
+    { label: "界面放大 / 缩小 / 重置 100%", hint: "Ctrl +/-/0", run: () => adjustUiScale(0, true) },
+  ];
+}
+
+function renderPaletteList(query) {
+  const q = query.trim().toLowerCase();
+  const actions = getPaletteActions();
+  filteredPaletteActions = q
+    ? actions.filter((a) => a.label.toLowerCase().includes(q) || a.hint.toLowerCase().includes(q))
+    : actions;
+  paletteIndex = 0;
+
+  const list = $("palette-list");
+  list.innerHTML = "";
+  filteredPaletteActions.forEach((act, idx) => {
+    const li = document.createElement("li");
+    if (idx === 0) li.classList.add("active");
+    li.innerHTML = `<span>${escapeHtml(act.label)}</span><span class="ctx-shortcut">${escapeHtml(act.hint)}</span>`;
+    li.addEventListener("click", () => {
+      $("dlg-command-palette").close();
+      act.run();
+    });
+    list.appendChild(li);
+  });
+}
+
+function openCommandPalette() {
+  $("palette-input").value = "";
+  renderPaletteList("");
+  $("dlg-command-palette").showModal();
+  $("palette-input").focus();
+}
+
+async function toggleDarkPreferredTheme() {
+  if (!appState.settings) return;
+  const btn = $("btn-theme-toggle");
+  if (btn) {
+    btn.classList.add("is-spinning");
+    setTimeout(() => btn.classList.remove("is-spinning"), 300);
+  }
+  const cur = appState.settings.appearance?.theme || "light";
+  const prefRaw = appState.settings.appearance?.preferred_theme || "light";
+  const pref = prefRaw && prefRaw !== "dark" ? prefRaw : "light";
+  const next = cur === "dark" ? pref : "dark";
+
+  const nextSettings = JSON.parse(JSON.stringify(appState.settings));
+  nextSettings.appearance.theme = next;
+  if (cur !== "dark" && next === "dark") {
+    nextSettings.appearance.preferred_theme = cur !== "system" ? cur : pref;
+  }
+
+  appState.settings = nextSettings;
+  applyVisualSettings(nextSettings);
+  api.setWindowTheme(next).catch(() => {});
+  try {
+    const saved = await api.updateSettings(nextSettings);
+    appState.settings = saved;
+    applyVisualSettings(saved);
+    setStatus(`主题已切换为：${THEME_LABELS[saved.appearance.theme] || saved.appearance.theme}`);
+  } catch (e) {
+    setStatus(`保存主题设置失败: ${e}`);
+  }
+}
+
+async function adjustUiScale(delta, reset = false) {
+  if (!appState.settings) return;
+  const cur = Number(appState.settings.appearance.ui_scale || 100);
+  const next = reset ? 100 : Math.min(150, Math.max(80, cur + delta));
+  if (next === cur && !reset) return;
+  const nextSettings = JSON.parse(JSON.stringify(appState.settings));
+  nextSettings.appearance.ui_scale = next;
+  applyVisualSettings(nextSettings);
+  appState.settings = await api.updateSettings(nextSettings);
+  setStatus(`界面缩放：${next}%`);
+}
+
+/* ==================== 核心运行、切模式、退出流转 ==================== */
 function openDirtyDecisionDialog(title, message, onDecision) {
   activeDirtyCallback = onDecision;
   $("dirty-title").textContent = title || "沙盒中有未提交修改";
@@ -578,7 +1128,20 @@ async function runOrStopSql(confirmDangerous = false, overrideTarget = null) {
 
     if (outcome.status === "ok" && outcome.result) {
       updateSafetyUI(outcome.result.safetyState || outcome.safetyState);
+      if (
+        outcome.currentDatabase &&
+        appState.activeConnection &&
+        outcome.currentDatabase !== appState.activeConnection.database
+      ) {
+        appState.activeConnection.database = outcome.currentDatabase;
+        expandedDbs.add(outcome.currentDatabase);
+        renderDatabaseSelector();
+        renderSchemaTree();
+        updateEditorSchema(appState.metadata, outcome.currentDatabase);
+      }
       tab.result = outcome.result;
+      tab.sortCol = -1;
+      tab.sortDir = 0;
       renderResult(outcome.result);
       setStatus(outcome.result.message || "执行完成");
 
@@ -633,7 +1196,7 @@ async function handleModeSwitch(targetMode, confirmRed = false, dirtyAction = nu
 async function handleDisconnectFlow(dirtyAction = null) {
   if (!appState.activeConnection) return;
   try {
-    const out = await api.disconnectDb(dirtyAction);
+    const out = await api.disconnectDb(dirtyAction, true);
     if (out.status === "needs_dirty_decision") {
       openDirtyDecisionDialog(
         "断开连接前请处理未提交修改",
@@ -655,24 +1218,42 @@ async function handleDisconnectFlow(dirtyAction = null) {
   }
 }
 
-async function handleSafeExitFlow(dirtyAction = null) {
+async function handleSafeExitFlow(dirtyAction = null, skipSummaryCheck = false) {
   try {
-    const out = await api.safeExit(dirtyAction);
-    if (out?.status === "needs_dirty_decision") {
-      openDirtyDecisionDialog(
-        "退出前请处理沙盒未提交修改",
-        out.message || "沙盒模式中有尚未提交的修改，退出前请选择提交或回滚。",
-        async (action) => {
-          await handleSafeExitFlow(action);
-        }
-      );
+    // 1. 若尚未处理脏沙盒，优先交由后端校验（可能需要弹窗提交/回滚）
+    if (appState.safetyState?.mode === "Sandbox" && appState.safetyState?.hasUncommitted && !dirtyAction) {
+      const out = await api.disconnectDb(null, false);
+      if (out?.status === "needs_dirty_decision") {
+        openDirtyDecisionDialog(
+          "退出前请处理沙盒未提交修改",
+          out.message || "沙盒模式中有尚未提交的修改，退出前请选择提交或回滚。",
+          async (action) => {
+            await handleSafeExitFlow(action, skipSummaryCheck);
+          }
+        );
+        return;
+      }
     }
+
+    // 2. 若未跳过总结检查且达到阈值，弹出学习总结弹窗
+    if (!skipSummaryCheck) {
+      const needSummary = await api.checkExitSummaryNeeded();
+      if (needSummary) {
+        if (dirtyAction) {
+          await api.disconnectDb(dirtyAction, false);
+        }
+        await openLearningSummaryDialog(true);
+        return;
+      }
+    }
+
+    await api.safeExit(dirtyAction);
   } catch (e) {
     showMessageDialog("安全退出失败", String(e));
   }
 }
 
-async function switchDatabase(database) {
+async function switchDatabase(database, { silentOnFail = false } = {}) {
   if (!database || !appState.activeConnection) return;
   try {
     await api.useDatabase(database);
@@ -683,7 +1264,11 @@ async function switchDatabase(database) {
     updateEditorSchema(appState.metadata, database);
     setStatus(`当前默认数据库已切换至 ${database}`);
   } catch (e) {
-    showMessageDialog("切换数据库失败", String(e));
+    if (silentOnFail) {
+      setStatus(`未能自动切换到上次数据库 ${database}`);
+    } else {
+      showMessageDialog("切换数据库失败", String(e));
+    }
   }
 }
 
@@ -756,16 +1341,42 @@ function readConnectionFormInput(forcePasswordIfEmpty = false) {
   };
 }
 
+function extractErrMsg(err) {
+  if (typeof err === "string") return err;
+  if (err && typeof err.message === "string") return err.message;
+  return String(err || "未知错误");
+}
+
+function summarizeReconnectReason(err) {
+  const msg = extractErrMsg(err);
+  if (msg.includes("拒绝连接")) return "MySQL 服务未启动或拒绝连接";
+  if (msg.includes("超时")) return "连接服务器超时";
+  if (msg.includes("无法解析主机地址")) return "主机地址无法解析";
+  if (msg.includes("认证失败")) return "用户名或密码错误";
+  if (msg.includes("不存在")) return "默认数据库不存在";
+  if (msg.includes("不被允许连接")) return "当前主机无远程连接权限";
+  if (msg.includes("连接数已满")) return "服务器连接数已满";
+  return msg.length > 72 ? `${msg.slice(0, 72)}...` : msg;
+}
+
 function showConnFeedback(text, isError = false) {
   const el = $("cf-feedback");
-  el.textContent = text;
+  el.textContent = extractErrMsg(text);
   el.classList.remove("hidden", "error");
   if (isError) el.classList.add("error");
 }
 
-async function connectById(id) {
-  setStatus("正在连接 MySQL...");
+async function connectById(id, { targetDatabase = null, isAutoReconnect = false } = {}) {
+  setStatus(isAutoReconnect ? "正在自动恢复上次连接..." : "正在连接 MySQL...");
   const info = await api.connectDb(id);
+  if (targetDatabase && targetDatabase !== info.database) {
+    try {
+      await api.useDatabase(targetDatabase);
+      info.database = targetDatabase;
+    } catch {
+      // 若上次库已被删除，保留当前连接默认库，不阻断连接恢复
+    }
+  }
   appState.activeConnection = info;
   if (info.database) expandedDbs.add(info.database);
   updateConnectionUI();
@@ -776,7 +1387,7 @@ async function connectById(id) {
       ? "沙盒模式"
       : "正常模式";
   setStatus(
-    `已连接到 ${info.name}（MySQL ${info.serverVersion}，线程 ${info.connectionId}，${modeHint}）`
+    `${isAutoReconnect ? "已自动恢复连接" : "已连接到"} ${info.name}（MySQL ${info.serverVersion}，线程 ${info.connectionId}，${modeHint}）`
   );
 
   const meta = await api.getMetadata();
@@ -786,7 +1397,7 @@ async function connectById(id) {
   updateEditorSchema(meta, info.database);
 }
 
-/* ---------------- 历史文件弹窗 ---------------- */
+/* ---------------- 历史文件与自检 ---------------- */
 async function openHistoryDialog() {
   const listEl = $("history-list");
   listEl.innerHTML = "<li>正在加载...</li>";
@@ -816,7 +1427,6 @@ async function openHistoryDialog() {
   }
 }
 
-/* ---------------- 环境自检 ---------------- */
 async function handleEnvCheck() {
   try {
     const report = await api.runEnvCheck();
@@ -835,7 +1445,6 @@ async function handleEnvCheck() {
   }
 }
 
-/* ---------------- 拖拽分栏 ---------------- */
 function initSplitResizers() {
   const sidebar = $("sidebar");
   const resizerV = $("resizer-v");
@@ -890,24 +1499,31 @@ function initSplitResizers() {
 
 /* ---------------- 入口初始化 ---------------- */
 async function bootstrap() {
+  initEditor($("cm-host"), getActiveTab().sql, {
+    onRun: () => runOrStopSql(false, null),
+    onRunAll: () => runOrStopSql(false, getAllSqlTarget()),
+    onFormat: handleFormatSql,
+    onChange: (doc) => {
+      getActiveTab().sql = doc;
+    },
+  });
+
   try {
     appState.settings = await api.getSettings();
     const ap = appState.settings.appearance;
     if (ap?.sidebar_width) $("sidebar").style.width = `${ap.sidebar_width}px`;
     if (ap?.editor_height_ratio) $("editor-pane").style.height = `${ap.editor_height_ratio}%`;
+    applyVisualSettings(appState.settings);
   } catch (e) {
     setStatus(`读取配置失败: ${e}`);
   }
 
+  initOnboarding({ onStatus: setStatus });
+  initSettingsCenter({ onStatus: setStatus, onOpenOnboarding: openOnboardingDialog });
   renderTabs();
-  const initialTab = getActiveTab();
-  initEditor($("cm-host"), initialTab.sql, {
-    onRun: () => runOrStopSql(false, null),
-    onRunAll: () => runOrStopSql(false, getAllSqlTarget()),
-    onChange: (doc) => {
-      getActiveTab().sql = doc;
-    },
-  });
+  if (appState.settings?.learning?.onboarding_completed === false) {
+    openOnboardingDialog(0);
+  }
 
   await api.onMetadataReady((meta) => {
     appState.metadata = meta;
@@ -917,25 +1533,174 @@ async function bootstrap() {
     setStatus(`元数据加载完成（${meta.databases.length} 个数据库，支持 Tab 字段智能补全）`);
   });
 
-  // 监听窗口右上角关闭按钮拦截事件（沙盒脏数据弹窗）
   await api.onConfirmDirtyExit(() => {
     openDirtyDecisionDialog(
       "退出前请处理沙盒未提交修改",
       "沙盒模式中有尚未提交的数据修改！直接退出可能会丢失未提交更改，请选择提交或回滚。",
       async (action) => {
-        await handleSafeExitFlow(action);
+        await handleSafeExitFlow(action, false);
       }
     );
   });
 
+  await api.onConfirmSummaryExit(async () => {
+    await openLearningSummaryDialog(true);
+  });
+
+  await api.onFilesDropped(handleDroppedFiles);
+
   $("btn-run-stop").addEventListener("click", () => runOrStopSql(false, null));
   $("btn-conn-manager").addEventListener("click", openConnectionsDialog);
   $("btn-history").addEventListener("click", openHistoryDialog);
-  $("btn-env-check").addEventListener("click", handleEnvCheck);
+  $("btn-cmd-palette").addEventListener("click", openCommandPalette);
+  $("btn-help-handbook")?.addEventListener("click", openHelpDialog);
+  $("btn-theme-toggle")?.addEventListener("click", toggleDarkPreferredTheme);
   $("btn-new-tab").addEventListener("click", () => addNewTab());
-  $("btn-toggle-sidebar").addEventListener("click", () => {
-    $("sidebar").classList.toggle("hidden");
-    $("resizer-v").classList.toggle("hidden");
+
+  // 异步非阻塞恢复上次连接（不弹窗阻塞界面）
+  const connMem = appState.settings?.connection;
+  if (connMem?.auto_reconnect_last && connMem?.was_connected && connMem?.last_connection_id) {
+    (async () => {
+      try {
+        await connectById(connMem.last_connection_id, {
+          targetDatabase: connMem.last_database || null,
+          isAutoReconnect: true,
+        });
+      } catch (err) {
+        setStatus(`上次连接不可用：${summarizeReconnectReason(err)}`);
+      }
+    })();
+  }
+
+  // F1 离线语法速查：实时检索 + 清空
+  $("help-search-input")?.addEventListener("input", () => renderHelpCards());
+  $("btn-help-clear")?.addEventListener("click", () => {
+    const input = $("help-search-input");
+    if (input) {
+      input.value = "";
+      input.focus();
+    }
+    renderHelpCards();
+  });
+
+  // 更多下拉菜单
+  $("btn-more-menu").addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    const menu = $("more-menu");
+    const wasHidden = menu.classList.contains("hidden");
+    hideAllContextMenus();
+    if (wasHidden) menu.classList.remove("hidden");
+  });
+  $("more-menu").addEventListener("click", async (ev) => {
+    const btn = ev.target.closest("button[data-more]");
+    if (!btn) return;
+    hideAllContextMenus();
+    const act = btn.dataset.more;
+    if (act === "settings") await openSettingsDialog();
+    else if (act === "cmd-palette") openCommandPalette();
+    else if (act === "explain") await handleExplainSql();
+    else if (act === "format") await handleFormatSql();
+    else if (act === "summary") await openLearningSummaryDialog(false);
+    else if (act === "help") openHelpDialog();
+    else if (act === "env-check") await handleEnvCheck();
+    else if (act === "toggle-sidebar") {
+      $("sidebar").classList.toggle("hidden");
+      $("resizer-v").classList.toggle("hidden");
+    }
+  });
+
+  // 结果表实时过滤 & 多格式复制
+  $("result-filter").addEventListener("input", (ev) => {
+    const tab = getActiveTab();
+    tab.filterText = ev.target.value;
+    renderResult(tab.result);
+  });
+  document.querySelectorAll("[data-copy-fmt]").forEach((btn) => {
+    btn.addEventListener("click", () => copyResultAs(btn.dataset.copyFmt));
+  });
+  $("btn-cell-copy").addEventListener("click", async () => {
+    await navigator.clipboard.writeText($("cell-detail-pre").textContent);
+    setStatus("已复制单元格完整内容");
+  });
+
+  // 学习总结导出与退出
+  $("btn-summary-export").addEventListener("click", async () => {
+    try {
+      const savedPath = await api.exportLearningMarkdown();
+      if (savedPath) setStatus(`学习总结已导出至 ${savedPath}`);
+    } catch (e) {
+      showMessageDialog("导出 Markdown 失败", String(e));
+    }
+  });
+  $("btn-summary-exit").addEventListener("click", async () => {
+    if ($("chk-summary-dont-ask").checked) {
+      const updated = await api.setShowSummaryOnExit(false);
+      appState.settings = updated;
+    }
+    $("dlg-learning-summary").close();
+    await api.safeExit(null);
+  });
+
+  // CSV 确认建表与流式导入
+  $("btn-csv-start").addEventListener("click", async () => {
+    if (!activeCsvPreview) return;
+    const columns = activeCsvPreview.columns.map((orig, idx) => ({
+      originalName: orig.originalName,
+      columnName: document.querySelector(`[data-csv-col-name="${idx}"]`).value.trim() || orig.columnName,
+      dataType: document.querySelector(`[data-csv-col-type="${idx}"]`).value,
+      nullable: document.querySelector(`[data-csv-col-null="${idx}"]`).checked,
+    }));
+    const payload = {
+      filePath: activeCsvPreview.filePath,
+      database: $("csv-target-db").value || null,
+      tableName: $("csv-table-name").value.trim() || activeCsvPreview.tableName,
+      columns,
+      encodingName: activeCsvPreview.encodingName,
+    };
+
+    $("btn-csv-start").disabled = true;
+    setStatus("正在自动建表并流式批量导入 CSV...");
+    try {
+      const res = await api.executeCsvImport(payload);
+      $("dlg-csv-import").close();
+      activeCsvPreview = null;
+      setStatus(`CSV 导入完成：${res.database}.${res.tableName}（共 ${res.importedRows} 行，耗时 ${res.elapsedMs} ms）`);
+      const meta = await api.getMetadata();
+      appState.metadata = meta;
+      renderSchemaTree();
+      updateEditorSchema(meta, appState.activeConnection?.database);
+    } catch (e) {
+      showMessageDialog("CSV 导入失败", String(e));
+    } finally {
+      $("btn-csv-start").disabled = false;
+    }
+  });
+
+  // 命令面板交互
+  $("palette-input").addEventListener("input", (ev) => renderPaletteList(ev.target.value));
+  $("palette-input").addEventListener("keydown", (ev) => {
+    const items = $("palette-list").querySelectorAll("li");
+    if (!items.length) return;
+    if (ev.key === "ArrowDown") {
+      ev.preventDefault();
+      items[paletteIndex]?.classList.remove("active");
+      paletteIndex = (paletteIndex + 1) % items.length;
+      items[paletteIndex]?.classList.add("active");
+      items[paletteIndex]?.scrollIntoView({ block: "nearest" });
+    } else if (ev.key === "ArrowUp") {
+      ev.preventDefault();
+      items[paletteIndex]?.classList.remove("active");
+      paletteIndex = (paletteIndex - 1 + items.length) % items.length;
+      items[paletteIndex]?.classList.add("active");
+      items[paletteIndex]?.scrollIntoView({ block: "nearest" });
+    } else if (ev.key === "Enter") {
+      ev.preventDefault();
+      const act = filteredPaletteActions[paletteIndex];
+      if (act) {
+        $("dlg-command-palette").close();
+        act.run();
+      }
+    }
   });
 
   $("db-select").addEventListener("change", (ev) => {
@@ -944,7 +1709,6 @@ async function bootstrap() {
 
   $("btn-disconnect").addEventListener("click", () => handleDisconnectFlow(null));
 
-  // 三态模式开关 & 沙盒提交/回滚按钮
   document.querySelectorAll("#mode-segmented .seg-item").forEach((btn) => {
     btn.addEventListener("click", () => {
       const targetMode = btn.dataset.mode;
@@ -972,7 +1736,6 @@ async function bootstrap() {
     }
   });
 
-  // 沙盒计数徽章 / 沙盒区域悬停展示未提交明细提示框，移开立即隐藏
   const showSandboxTooltip = () => {
     const count = Number(appState.safetyState?.uncommittedCount || 0);
     if (appState.safetyState?.mode === "Sandbox" && count > 0) {
@@ -987,7 +1750,6 @@ async function bootstrap() {
   $("sandbox-actions").addEventListener("mouseenter", showSandboxTooltip);
   $("sandbox-actions").addEventListener("mouseleave", hideSandboxTooltip);
 
-  // 报错医生一键修复重跑（支持点击按钮及弹窗内 Enter 快捷键）
   $("btn-ed-fix-rerun").addEventListener("click", applyFixAndRerun);
   $("dlg-error-doctor").addEventListener("keydown", (ev) => {
     if (ev.key === "Enter" && activeErrorDoctorState?.fixedSql) {
@@ -996,7 +1758,6 @@ async function bootstrap() {
     }
   });
 
-  // 高危二次确认弹窗
   $("btn-danger-cancel").addEventListener("click", () => {
     activeDangerTarget = null;
     $("dlg-danger-confirm").close();
@@ -1009,7 +1770,6 @@ async function bootstrap() {
     if (t) await runOrStopSql(true, t);
   });
 
-  // 脏沙盒三选一决策弹窗
   $("btn-dirty-cancel").addEventListener("click", () => {
     activeDirtyCallback = null;
     $("dlg-dirty-decision").close();
@@ -1027,7 +1787,6 @@ async function bootstrap() {
     if (cb) await cb("Rollback");
   });
 
-  // 红色库解除只读确认弹窗
   $("btn-red-cancel").addEventListener("click", () => {
     activeRedTargetMode = null;
     $("dlg-red-confirm").close();
@@ -1048,7 +1807,9 @@ async function bootstrap() {
   document.addEventListener("mousedown", (ev) => {
     if (
       !ev.target.closest("#tree-context-menu") &&
-      !ev.target.closest("#editor-context-menu")
+      !ev.target.closest("#editor-context-menu") &&
+      !ev.target.closest("#more-menu") &&
+      !ev.target.closest("#btn-more-menu")
     ) {
       hideAllContextMenus();
     }
@@ -1071,6 +1832,10 @@ async function bootstrap() {
       await runOrStopSql(false, null);
     } else if (action === "run-all") {
       await runOrStopSql(false, getAllSqlTarget());
+    } else if (action === "format-sql") {
+      await handleFormatSql();
+    } else if (action === "explain-sql") {
+      await handleExplainSql();
     } else if (action === "toggle-comment") {
       toggleSqlLineComment();
     } else if (action === "cut") {
@@ -1144,12 +1909,16 @@ async function bootstrap() {
 
   $("btn-conn-new").addEventListener("click", resetConnectionForm);
   $("btn-conn-test").addEventListener("click", async () => {
+    const btn = $("btn-conn-test");
+    btn.disabled = true;
     showConnFeedback("正在测试连接...");
     try {
       const msg = await api.testConnection(readConnectionFormInput());
       showConnFeedback(msg, false);
     } catch (e) {
-      showConnFeedback(String(e), true);
+      showConnFeedback(e, true);
+    } finally {
+      btn.disabled = false;
     }
   });
 
@@ -1169,27 +1938,52 @@ async function bootstrap() {
       fillConnectionForm(saved);
       showConnFeedback("连接配置已加密保存。");
     } catch (e) {
-      showConnFeedback(String(e), true);
+      showConnFeedback(e, true);
     }
   });
 
   $("btn-conn-save-connect").addEventListener("click", async () => {
+    const btn = $("btn-conn-save-connect");
+    btn.disabled = true;
+    showConnFeedback("正在保存并连接 MySQL...");
     try {
       const saved = await api.saveConnection(readConnectionFormInput());
       await refreshConnectionList();
       await connectById(saved.id);
       $("dlg-connections").close();
     } catch (e) {
-      showConnFeedback(String(e), true);
+      setStatus("连接数据库失败");
+      showConnFeedback(e, true);
+    } finally {
+      btn.disabled = false;
     }
   });
 
+  // 全局快捷键
   window.addEventListener("keydown", async (ev) => {
     if (ev.key === "Escape") {
       hideAllContextMenus();
+    } else if (ev.key === "F1") {
+      ev.preventDefault();
+      openHelpDialog();
     } else if (ev.key === "F5") {
       ev.preventDefault();
       await handleEnvCheck();
+    } else if (ev.ctrlKey && ev.key === ",") {
+      ev.preventDefault();
+      await openSettingsDialog();
+    } else if (ev.ctrlKey && !ev.shiftKey && ev.key.toLowerCase() === "k") {
+      ev.preventDefault();
+      openCommandPalette();
+    } else if (ev.ctrlKey && !ev.shiftKey && ev.key.toLowerCase() === "l") {
+      ev.preventDefault();
+      await openLearningSummaryDialog(false);
+    } else if (ev.ctrlKey && !ev.shiftKey && ev.key.toLowerCase() === "e") {
+      ev.preventDefault();
+      await handleExplainSql();
+    } else if (ev.ctrlKey && ev.shiftKey && ev.key.toLowerCase() === "f") {
+      ev.preventDefault();
+      await handleFormatSql();
     } else if (ev.ctrlKey && !ev.shiftKey && ev.key.toLowerCase() === "n") {
       ev.preventDefault();
       addNewTab();
@@ -1202,12 +1996,19 @@ async function bootstrap() {
       $("resizer-v").classList.toggle("hidden");
     } else if (ev.ctrlKey && ev.shiftKey && ev.key.toLowerCase() === "d") {
       ev.preventDefault();
-      if (appState.activeConnection) {
-        await handleDisconnectFlow(null);
-      }
+      if (appState.activeConnection) await handleDisconnectFlow(null);
     } else if (ev.ctrlKey && !ev.shiftKey && ev.key.toLowerCase() === "q") {
       ev.preventDefault();
-      await handleSafeExitFlow(null);
+      await handleSafeExitFlow(null, false);
+    } else if (ev.ctrlKey && (ev.key === "=" || ev.key === "+")) {
+      ev.preventDefault();
+      await adjustUiScale(5, false);
+    } else if (ev.ctrlKey && ev.key === "-") {
+      ev.preventDefault();
+      await adjustUiScale(-5, false);
+    } else if (ev.ctrlKey && ev.key === "0") {
+      ev.preventDefault();
+      await adjustUiScale(0, true);
     }
   });
 

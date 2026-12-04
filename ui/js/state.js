@@ -8,6 +8,9 @@ export function createTab(title, sql = "", historyFile = null) {
     sql,
     historyFile,
     result: null,
+    filterText: "",
+    sortCol: -1,
+    sortDir: 0, // 0: 默认, 1: 升序, -1: 降序
   };
 }
 

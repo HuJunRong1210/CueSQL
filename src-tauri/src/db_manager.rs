@@ -1,19 +1,24 @@
 use crate::analyzer::{
-    analyze_statement, split_statements, AnalyzedStatement, DangerousOp, StatementKind,
+    analyze_statement, split_statements, AnalyzedStatement, DangerousOp, LearningState,
+    StatementKind,
 };
 use crate::crypto::LocalCrypto;
 use crate::error_doctor::{
-    diagnose_mysql_error_with_code, precheck_sql, print_terminal_diagnosis, ErrorDiagnosis,
+    diagnose_mysql_error_with_code, precheck_sql, print_terminal_diagnosis,
+    translate_connection_error, ErrorDiagnosis,
 };
 use crate::paths::AppPaths;
 use crate::settings::SettingsState;
 use chrono::Local;
+use encoding_rs::{CoderResult, Decoder, GBK, UTF_8};
 use mysql_async::consts::ColumnType;
 use mysql_async::prelude::Queryable;
-use mysql_async::{Column, Conn, Opts, OptsBuilder, Row, Value};
+use mysql_async::{Column, Conn, Opts, OptsBuilder, Params, Row, Value};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
-use std::fs;
+use std::collections::{HashMap, HashSet};
+use std::fs::{self, File};
+use std::io::{BufReader, Read};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
@@ -219,6 +224,7 @@ pub struct ExecuteOutcome {
     pub dangerous_warnings: Vec<DangerousOp>,
     pub safety_state: SessionSafetyState,
     pub sandbox_reconnected: bool,
+    pub current_database: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -544,11 +550,27 @@ pub async fn test_connection(
     );
     let mut conn = Conn::new(opts)
         .await
-        .map_err(|e| format!("连接测试失败：{}", e))?;
+        .map_err(|e| {
+            translate_connection_error(
+                &e,
+                &input.host,
+                input.port,
+                &input.user,
+                input.database.as_deref(),
+            )
+        })?;
     let ver: Option<String> = conn
         .query_first("SELECT VERSION()")
         .await
-        .map_err(|e| format!("查询版本失败：{}", e))?;
+        .map_err(|e| {
+            translate_connection_error(
+                &e,
+                &input.host,
+                input.port,
+                &input.user,
+                input.database.as_deref(),
+            )
+        })?;
     let _ = conn.disconnect().await;
     Ok(format!(
         "连接成功！MySQL 版本：{}（耗时 {} ms）",
@@ -586,14 +608,28 @@ pub async fn connect_db(
 
     state.disconnect_gracefully().await;
 
-    let mut conn = Conn::new(opts.clone())
-        .await
-        .map_err(|e| format!("连接 MySQL 失败：{}", e))?;
+    let mut conn = Conn::new(opts.clone()).await.map_err(|e| {
+        translate_connection_error(
+            &e,
+            &profile.host,
+            profile.port,
+            &profile.user,
+            profile.database.as_deref(),
+        )
+    })?;
 
     let conn_info: Option<(u64, String)> = conn
         .query_first("SELECT CONNECTION_ID(), VERSION()")
         .await
-        .map_err(|e| format!("获取连接会话信息失败：{}", e))?;
+        .map_err(|e| {
+            translate_connection_error(
+                &e,
+                &profile.host,
+                profile.port,
+                &profile.user,
+                profile.database.as_deref(),
+            )
+        })?;
     let (connection_id, server_version) = conn_info.unwrap_or((0, "未知".to_string()));
 
     // 色标智能联动：读取设置项确定初始执行模式
@@ -605,9 +641,15 @@ pub async fn connect_db(
     );
 
     if initial_mode == ExecutionMode::Sandbox {
-        conn.query_drop("SET autocommit = 0")
-            .await
-            .map_err(|e| format!("初始化沙盒模式事务失败：{}", e))?;
+        conn.query_drop("SET autocommit = 0").await.map_err(|e| {
+            translate_connection_error(
+                &e,
+                &profile.host,
+                profile.port,
+                &profile.user,
+                profile.database.as_deref(),
+            )
+        })?;
     } else {
         let _ = conn.query_drop("SET autocommit = 1").await;
     }
@@ -640,6 +682,11 @@ pub async fn connect_db(
         opts: opts.clone(),
     });
     *state.safety_state.write().await = safety_state;
+
+    // 静默记录最近连接记忆，供下次启动自动恢复
+    settings_state
+        .record_connected(&info.id, info.database.clone())
+        .await;
 
     spawn_metadata_fetch(app, opts, state.schema_cache.clone());
 
@@ -896,17 +943,22 @@ pub async fn fetch_table_columns(
         return Ok(cached.clone());
     }
 
-    let opts = state
+    let meta = state
         .runtime_meta
         .read()
         .await
-        .as_ref()
-        .map(|m| m.opts.clone())
+        .clone()
         .ok_or_else(|| "当前未连接数据库".to_string())?;
 
-    let mut conn = Conn::new(opts)
-        .await
-        .map_err(|e| format!("查询字段失败：{}", e))?;
+    let mut conn = Conn::new(meta.opts).await.map_err(|e| {
+        translate_connection_error(
+            &e,
+            &meta.info.host,
+            meta.info.port,
+            &meta.info.user,
+            Some(&database),
+        )
+    })?;
     let rows: Vec<(String, String, String, String, String)> = conn
         .exec(
             "SELECT COLUMN_NAME, DATA_TYPE, COLUMN_TYPE, IS_NULLABLE, COLUMN_KEY \
@@ -916,7 +968,15 @@ pub async fn fetch_table_columns(
             (&database, &table),
         )
         .await
-        .map_err(|e| format!("读取字段失败：{}", e))?;
+        .map_err(|e| {
+            translate_connection_error(
+                &e,
+                &meta.info.host,
+                meta.info.port,
+                &meta.info.user,
+                Some(&database),
+            )
+        })?;
     let _ = conn.disconnect().await;
 
     let cols: Vec<ColumnMeta> = rows
@@ -942,7 +1002,9 @@ pub async fn fetch_table_columns(
 #[tauri::command]
 pub async fn disconnect_db(
     state: State<'_, DbManagerState>,
+    settings_state: State<'_, SettingsState>,
     dirty_action: Option<DirtyAction>,
+    is_manual: Option<bool>,
 ) -> Result<DirtyActionOutcome, String> {
     let current = state.snapshot_safety().await;
     if current.mode == ExecutionMode::Sandbox && current.has_uncommitted {
@@ -963,6 +1025,9 @@ pub async fn disconnect_db(
     }
 
     state.disconnect_gracefully().await;
+    if is_manual.unwrap_or(true) {
+        settings_state.record_disconnected().await;
+    }
     Ok(DirtyActionOutcome {
         status: "done".to_string(),
         safety_state: state.snapshot_safety().await,
@@ -1006,6 +1071,7 @@ pub async fn safe_exit(
 #[tauri::command]
 pub async fn use_database(
     state: State<'_, DbManagerState>,
+    settings_state: State<'_, SettingsState>,
     database: String,
 ) -> Result<(), String> {
     let mut conn_guard = state.query_conn.lock().await;
@@ -1020,9 +1086,10 @@ pub async fn use_database(
     if let Some(meta) = state.runtime_meta.write().await.as_mut() {
         meta.info.database = Some(database.clone());
         let mut builder = OptsBuilder::from_opts(meta.opts.clone());
-        builder = builder.db_name(Some(database));
+        builder = builder.db_name(Some(database.clone()));
         meta.opts = Opts::from(builder);
     }
+    settings_state.record_active_database(Some(database)).await;
     Ok(())
 }
 
@@ -1040,13 +1107,27 @@ pub async fn stop_active_query(state: State<'_, DbManagerState>) -> Result<Strin
         return Err("未能获取有效的服务端 CONNECTION_ID".to_string());
     }
 
-    let mut killer = Conn::new(meta.opts)
-        .await
-        .map_err(|e| format!("建立强停短连接失败：{}", e))?;
+    let mut killer = Conn::new(meta.opts).await.map_err(|e| {
+        translate_connection_error(
+            &e,
+            &meta.info.host,
+            meta.info.port,
+            &meta.info.user,
+            meta.info.database.as_deref(),
+        )
+    })?;
     killer
         .query_drop(format!("KILL QUERY {}", meta.info.connection_id))
         .await
-        .map_err(|e| format!("发送 KILL QUERY 失败：{}", e))?;
+        .map_err(|e| {
+            translate_connection_error(
+                &e,
+                &meta.info.host,
+                meta.info.port,
+                &meta.info.user,
+                meta.info.database.as_deref(),
+            )
+        })?;
     let _ = killer.disconnect().await;
 
     Ok(format!("已发送中断信号 KILL QUERY {}", meta.info.connection_id))
@@ -1080,6 +1161,80 @@ fn map_mysql_error(err: mysql_async::Error) -> MysqlExecError {
     }
 }
 
+fn extract_use_database_name(sql: &str) -> Option<String> {
+    let bytes = sql.as_bytes();
+    let len = bytes.len();
+    let skip_ws_and_comments = |mut pos: usize| -> usize {
+        loop {
+            while pos < len && bytes[pos].is_ascii_whitespace() {
+                pos += 1;
+            }
+            if pos + 1 < len && bytes[pos] == b'-' && bytes[pos + 1] == b'-' {
+                while pos < len && bytes[pos] != b'\n' {
+                    pos += 1;
+                }
+                continue;
+            }
+            if pos < len && bytes[pos] == b'#' {
+                while pos < len && bytes[pos] != b'\n' {
+                    pos += 1;
+                }
+                continue;
+            }
+            if pos + 1 < len && bytes[pos] == b'/' && bytes[pos + 1] == b'*' {
+                pos += 2;
+                while pos + 1 < len && !(bytes[pos] == b'*' && bytes[pos + 1] == b'/') {
+                    pos += 1;
+                }
+                pos = (pos + 2).min(len);
+                continue;
+            }
+            break;
+        }
+        pos
+    };
+
+    let mut i = skip_ws_and_comments(0);
+    if i + 3 > len || !sql.get(i..i + 3).map(|s| s.eq_ignore_ascii_case("USE")).unwrap_or(false) {
+        return None;
+    }
+    let after_use = i + 3;
+    if after_use >= len || (!bytes[after_use].is_ascii_whitespace() && bytes[after_use] != b'`' && bytes[after_use] != b'/') {
+        return None;
+    }
+    i = skip_ws_and_comments(after_use);
+    if i >= len {
+        return None;
+    }
+    let name = if bytes[i] == b'`' {
+        let start = i + 1;
+        let mut end = start;
+        while end < len {
+            if bytes[end] == b'`' {
+                if end + 1 < len && bytes[end + 1] == b'`' {
+                    end += 2;
+                    continue;
+                }
+                break;
+            }
+            end += 1;
+        }
+        sql[start..end].replace("``", "`")
+    } else {
+        let start = i;
+        while i < len && !bytes[i].is_ascii_whitespace() && bytes[i] != b';' {
+            i += 1;
+        }
+        sql[start..i].trim_matches(['"', '\'']).to_string()
+    };
+    let trimmed = name.trim().to_string();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed)
+    }
+}
+
 fn compute_statement_lines(full_sql: &str, statements: &[String], base_line: Option<u32>) -> Vec<Option<u32>> {
     let Some(base) = base_line else {
         return vec![None; statements.len()];
@@ -1108,6 +1263,7 @@ fn compute_statement_lines(full_sql: &str, statements: &[String], base_line: Opt
 pub async fn execute_sql(
     state: State<'_, DbManagerState>,
     settings_state: State<'_, SettingsState>,
+    learning_state: State<'_, LearningState>,
     sql: String,
     confirm_dangerous: Option<bool>,
     start_line: Option<u32>,
@@ -1126,6 +1282,7 @@ pub async fn execute_sql(
             dangerous_warnings: Vec::new(),
             safety_state: current_safety,
             sandbox_reconnected: false,
+            current_database: None,
         });
     }
 
@@ -1150,6 +1307,7 @@ pub async fn execute_sql(
                 dangerous_warnings: Vec::new(),
                 safety_state: current_safety,
                 sandbox_reconnected: false,
+                current_database: None,
             });
         }
     };
@@ -1196,6 +1354,7 @@ pub async fn execute_sql(
                             dangerous_warnings: Vec::new(),
                             safety_state: current_safety,
                             sandbox_reconnected: false,
+                            current_database: None,
                         });
                     }
                 }
@@ -1239,6 +1398,7 @@ pub async fn execute_sql(
                         dangerous_warnings: Vec::new(),
                         safety_state: current_safety,
                         sandbox_reconnected: false,
+                        current_database: None,
                     });
                 }
                 if current_safety.mode == ExecutionMode::Sandbox
@@ -1268,6 +1428,7 @@ pub async fn execute_sql(
                         dangerous_warnings: Vec::new(),
                         safety_state: current_safety,
                         sandbox_reconnected: false,
+                        current_database: None,
                     });
                 }
                 let fallback_effect = if current_safety.mode == ExecutionMode::Sandbox {
@@ -1297,6 +1458,7 @@ pub async fn execute_sql(
             dangerous_warnings: all_dangerous,
             safety_state: current_safety,
             sandbox_reconnected: false,
+            current_database: None,
         });
     }
 
@@ -1345,6 +1507,7 @@ pub async fn execute_sql(
             dangerous_warnings: Vec::new(),
             safety_state: state.snapshot_safety().await,
             sandbox_reconnected,
+            current_database: None,
         });
     }
 
@@ -1354,6 +1517,26 @@ pub async fn execute_sql(
         res.safety_state = state.snapshot_safety().await;
     }
 
+    // 全部语句成功执行后，记录至学习统计（AST 频次）
+    let mut switched_db: Option<String> = None;
+    for (stmt_sql, _, _) in &plan {
+        learning_state.record_sql(stmt_sql).await;
+        if let Some(db) = extract_use_database_name(stmt_sql) {
+            switched_db = Some(db);
+        }
+    }
+
+    if let Some(ref db) = switched_db {
+        settings_state.record_active_database(Some(db.clone())).await;
+    }
+
+    let current_database = state
+        .runtime_meta
+        .read()
+        .await
+        .as_ref()
+        .and_then(|m| m.info.database.clone());
+
     Ok(ExecuteOutcome {
         status: "ok".to_string(),
         result: last_result,
@@ -1361,6 +1544,7 @@ pub async fn execute_sql(
         dangerous_warnings: Vec::new(),
         safety_state: state.snapshot_safety().await,
         sandbox_reconnected: std::mem::take(&mut sandbox_reconnected),
+        current_database,
     })
 }
 
@@ -1408,6 +1592,684 @@ pub async fn show_create_table(
     Err("未能获取建表语句".to_string())
 }
 
+/* ==================== 阶段三：EXPLAIN 体检、练习库与 CSV 拖拽导入 ==================== */
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExplainStep {
+    pub id: String,
+    pub select_type: String,
+    pub table: String,
+    pub access_type: String,
+    pub key: String,
+    pub rows: String,
+    pub extra: String,
+    pub severity: String, // "good" | "warn" | "bad"
+    pub explanation: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExplainReport {
+    pub sql: String,
+    pub elapsed_ms: u128,
+    pub steps: Vec<ExplainStep>,
+    pub summary: String,
+}
+
+pub fn translate_explain_rows(sql: &str, cols: &[QueryColumn], rows: &[Vec<CellValue>], elapsed_ms: u128) -> ExplainReport {
+    let col_idx = |target: &str| -> Option<usize> {
+        cols.iter().position(|c| c.name.eq_ignore_ascii_case(target))
+    };
+    let get_cell = |row: &[CellValue], name: &str| -> String {
+        col_idx(name)
+            .and_then(|i| row.get(i))
+            .map(|c| {
+                if c.kind == "null" {
+                    "NULL".to_string()
+                } else {
+                    c.value.clone()
+                }
+            })
+            .unwrap_or_else(|| "-".to_string())
+    };
+
+    let mut steps = Vec::with_capacity(rows.len());
+    let mut has_full_scan = false;
+    let mut has_filesort = false;
+
+    for row in rows {
+        let id = get_cell(row, "id");
+        let select_type = get_cell(row, "select_type");
+        let table = get_cell(row, "table");
+        let access_type = get_cell(row, "type");
+        let key = get_cell(row, "key");
+        let est_rows = get_cell(row, "rows");
+        let extra = get_cell(row, "Extra");
+
+        let mut notes = Vec::new();
+        let mut severity = "good";
+
+        match access_type.as_str() {
+            "ALL" => {
+                severity = "bad";
+                has_full_scan = true;
+                notes.push(format!(
+                    "对表 `{}` 执行了全表扫描（预计扫描 {} 行），数据量大时可能较慢；建议检查 WHERE/JOIN 字段是否缺少索引。",
+                    table, est_rows
+                ));
+            }
+            "index" => {
+                severity = "warn";
+                notes.push(format!(
+                    "遍历了整棵索引树（type=index，预计 {} 行），建议进一步收窄查询条件。",
+                    est_rows
+                ));
+            }
+            "range" => {
+                notes.push(format!("使用索引 `{}` 进行范围扫描，效率较好。", key));
+            }
+            "ref" | "eq_ref" | "const" | "system" => {
+                notes.push(format!(
+                    "通过索引 `{}`（{}）精准定位数据（预计 {} 行），性能优秀。",
+                    key, access_type, est_rows
+                ));
+            }
+            _ => {
+                notes.push(format!("访问类型 `{}`，预计扫描 {} 行。", access_type, est_rows));
+            }
+        }
+
+        if extra.contains("Using filesort") {
+            if severity == "good" {
+                severity = "warn";
+            }
+            has_filesort = true;
+            notes.push("出现 Using filesort：ORDER BY 未能直接利用索引排序，需额外内存/磁盘排序。".to_string());
+        }
+        if extra.contains("Using temporary") {
+            severity = "bad";
+            notes.push("出现 Using temporary：MySQL 创建了临时表处理分组/去重，建议优化 GROUP BY 或索引。".to_string());
+        }
+        if extra.contains("Using index") && !extra.contains("Using index condition") {
+            notes.push("命中覆盖索引（Using index），无需回表查询，速度极快。".to_string());
+        }
+
+        steps.push(ExplainStep {
+            id,
+            select_type,
+            table,
+            access_type,
+            key,
+            rows: est_rows,
+            extra,
+            severity: severity.to_string(),
+            explanation: notes.join(" "),
+        });
+    }
+
+    let summary = if steps.is_empty() {
+        "MySQL 未返回执行计划详情。".to_string()
+    } else if has_full_scan {
+        "体检结论：存在全表扫描（type=ALL），建议为高频过滤或关联列补充索引。".to_string()
+    } else if has_filesort {
+        "体检结论：整体命中索引，但存在文件排序（Using filesort），大表排序可考虑联合索引。".to_string()
+    } else {
+        "体检结论：索引利用情况良好，无明显全表扫描瓶颈。".to_string()
+    };
+
+    ExplainReport {
+        sql: sql.to_string(),
+        elapsed_ms,
+        steps,
+        summary,
+    }
+}
+
+#[tauri::command]
+pub async fn explain_sql(
+    state: State<'_, DbManagerState>,
+    sql: String,
+) -> Result<ExplainReport, String> {
+    let stmts = split_statements(&sql)?;
+    let target = stmts
+        .into_iter()
+        .next()
+        .ok_or_else(|| "请先输入或选中需要体检的 SQL 语句。".to_string())?;
+
+    let analyzed = analyze_statement(&target)?;
+    if !matches!(
+        analyzed.kind,
+        StatementKind::ReadQuery | StatementKind::DmlWrite
+    ) {
+        return Err("EXPLAIN 仅支持 SELECT / UPDATE / DELETE / INSERT 语句的性能体检。".to_string());
+    }
+
+    let explain_query = format!("EXPLAIN {}", target);
+    let plan = vec![(explain_query, PolicyEffect::None, None)];
+    let (res, _, err_opt) = run_plan_internal(&state, &plan, 200).await?;
+    if let Some((_, exec_err)) = err_opt {
+        return Err(exec_err.raw_error);
+    }
+    let r = res.ok_or_else(|| "EXPLAIN 未返回结果".to_string())?;
+    Ok(translate_explain_rows(&target, &r.columns, &r.rows, r.elapsed_ms))
+}
+
+/// 校验建库/建表/导入等 DDL 操作是否被当前安全模式允许
+pub fn check_ddl_operation_allowed(safety: &SessionSafetyState, op_name: &str) -> Result<(), String> {
+    match safety.mode {
+        ExecutionMode::ReadOnly => Err(format!(
+            "当前处于「只读模式」，已拦截{}操作，请先切换至「正常模式」。",
+            op_name
+        )),
+        ExecutionMode::Sandbox => {
+            if safety.has_uncommitted {
+                Err(format!(
+                    "当前处于「沙盒模式」且有 {} 条未提交修改！{}包含 CREATE 建表语句会触发 MySQL 隐式提交，请先提交或回滚后再切至正常模式执行。",
+                    safety.uncommitted_count, op_name
+                ))
+            } else {
+                Err(format!(
+                    "当前处于「沙盒模式」，为防止 CREATE 建表触发 MySQL 隐式提交，请先切换至「正常模式」后再执行{}。",
+                    op_name
+                ))
+            }
+        }
+        ExecutionMode::Normal => Ok(()),
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CsvColumnPlan {
+    pub original_name: String,
+    pub column_name: String,
+    pub data_type: String,
+    pub nullable: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CsvPreview {
+    pub file_path: String,
+    pub encoding_name: String,
+    pub table_name: String,
+    pub columns: Vec<CsvColumnPlan>,
+    pub sample_rows: Vec<Vec<String>>,
+    pub sampled_row_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CsvImportResult {
+    pub database: String,
+    pub table_name: String,
+    pub imported_rows: usize,
+    pub elapsed_ms: u128,
+}
+
+pub fn escape_mysql_ident(name: &str) -> String {
+    format!("`{}`", name.replace('`', "``"))
+}
+
+pub fn sanitize_ident_name(raw: &str, fallback: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return fallback.to_string();
+    }
+    let cleaned: String = trimmed
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || c == '_' || !c.is_ascii() {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if cleaned.is_empty() {
+        fallback.to_string()
+    } else {
+        cleaned
+    }
+}
+
+/// 识别 UTF-8 BOM / 严格 UTF-8 / GBK（兼容切片尾部可能截断的多字节边界）
+pub fn detect_and_decode_csv_sample(raw_bytes: &[u8]) -> (&'static str, String) {
+    if let Some(stripped) = raw_bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
+        let (cow, _, _) = UTF_8.decode(stripped);
+        return ("UTF-8-BOM", cow.into_owned());
+    }
+
+    // 剥离采样末尾最多 3 个不完整的 UTF-8 尾字节，避免长中文文件因采样截断误判为 GBK
+    let mut check_len = raw_bytes.len();
+    for _ in 0..3 {
+        if check_len == 0 {
+            break;
+        }
+        if std::str::from_utf8(&raw_bytes[..check_len]).is_ok() {
+            let text = std::str::from_utf8(&raw_bytes[..check_len])
+                .unwrap()
+                .to_string();
+            return ("UTF-8", text);
+        }
+        check_len -= 1;
+    }
+
+    let (cow, _) = GBK.decode_without_bom_handling(raw_bytes);
+    ("GBK", cow.into_owned())
+}
+
+pub fn infer_csv_column_type(values: &[&str]) -> (&'static str, bool) {
+    let mut nullable = false;
+    let mut non_empty = 0usize;
+    let mut all_int = true;
+    let mut all_decimal = true;
+    let mut all_datetime = true;
+    let mut max_char_len = 0usize;
+
+    for &raw in values {
+        let v = raw.trim();
+        if v.is_empty() || v.eq_ignore_ascii_case("NULL") {
+            nullable = true;
+            continue;
+        }
+        non_empty += 1;
+        max_char_len = max_char_len.max(v.chars().count());
+
+        if v.parse::<i64>().is_err() {
+            all_int = false;
+        }
+        if v.parse::<f64>().is_err() || v.eq_ignore_ascii_case("nan") || v.eq_ignore_ascii_case("inf") {
+            all_decimal = false;
+        }
+        if !looks_like_datetime(v) {
+            all_datetime = false;
+        }
+    }
+
+    if non_empty == 0 {
+        return ("VARCHAR(255)", true);
+    }
+    if all_int {
+        ("BIGINT", nullable)
+    } else if all_decimal {
+        ("DECIMAL(18,4)", nullable)
+    } else if all_datetime {
+        ("DATETIME", nullable)
+    } else if max_char_len > 255 {
+        ("TEXT", nullable)
+    } else {
+        ("VARCHAR(255)", nullable)
+    }
+}
+
+fn looks_like_datetime(v: &str) -> bool {
+    let b = v.as_bytes();
+    if b.len() < 10 {
+        return false;
+    }
+    let is_date_prefix = b[0..4].iter().all(|c| c.is_ascii_digit())
+        && (b[4] == b'-' || b[4] == b'/')
+        && b[5..7].iter().all(|c| c.is_ascii_digit())
+        && (b[7] == b'-' || b[7] == b'/')
+        && b[8..10].iter().all(|c| c.is_ascii_digit());
+    if !is_date_prefix {
+        return false;
+    }
+    if b.len() == 10 {
+        return true;
+    }
+    b.len() >= 19 && (b[10] == b' ' || b[10] == b'T') && b[13] == b':' && b[16] == b':'
+}
+
+fn build_csv_preview_from_text(
+    file_path: String,
+    encoding_name: String,
+    table_name: String,
+    decoded_sample: &str,
+    max_sample_rows: usize,
+) -> Result<CsvPreview, String> {
+    let mut rdr = csv::ReaderBuilder::new()
+        .has_headers(true)
+        .flexible(true)
+        .from_reader(decoded_sample.as_bytes());
+
+    let headers = rdr
+        .headers()
+        .map_err(|e| format!("解析 CSV 表头失败：{}", e))?
+        .clone();
+    if headers.is_empty() {
+        return Err("CSV 文件表头为空，无法建表。".to_string());
+    }
+
+    let mut used_names = HashSet::new();
+    let mut orig_headers = Vec::with_capacity(headers.len());
+    let mut clean_headers = Vec::with_capacity(headers.len());
+
+    for (idx, h) in headers.iter().enumerate() {
+        let orig = h.to_string();
+        let base = sanitize_ident_name(h, &format!("col_{}", idx + 1));
+        let mut candidate = base.clone();
+        let mut seq = 2;
+        while !used_names.insert(candidate.to_ascii_lowercase()) {
+            candidate = format!("{}_{}", base, seq);
+            seq += 1;
+        }
+        orig_headers.push(orig);
+        clean_headers.push(candidate);
+    }
+
+    let mut sampled: Vec<Vec<String>> = Vec::new();
+    for rec_res in rdr.records().take(max_sample_rows) {
+        if let Ok(rec) = rec_res {
+            let mut row_vals = Vec::with_capacity(clean_headers.len());
+            for col_i in 0..clean_headers.len() {
+                row_vals.push(rec.get(col_i).unwrap_or("").to_string());
+            }
+            sampled.push(row_vals);
+        }
+    }
+
+    let mut columns = Vec::with_capacity(clean_headers.len());
+    for col_i in 0..clean_headers.len() {
+        let col_slice: Vec<&str> = sampled.iter().map(|r| r[col_i].as_str()).collect();
+        let (data_type, nullable) = infer_csv_column_type(&col_slice);
+        columns.push(CsvColumnPlan {
+            original_name: orig_headers[col_i].clone(),
+            column_name: clean_headers[col_i].clone(),
+            data_type: data_type.to_string(),
+            nullable,
+        });
+    }
+
+    let sampled_row_count = sampled.len();
+    sampled.truncate(8);
+
+    Ok(CsvPreview {
+        file_path,
+        encoding_name,
+        table_name,
+        columns,
+        sample_rows: sampled,
+        sampled_row_count,
+    })
+}
+
+#[tauri::command]
+pub async fn preview_csv_import(
+    state: State<'_, DbManagerState>,
+    file_path: String,
+) -> Result<CsvPreview, String> {
+    let safety = state.snapshot_safety().await;
+    check_ddl_operation_allowed(&safety, "CSV 建表导入")?;
+
+    let path = Path::new(&file_path);
+    if !path.exists() {
+        return Err("未找到指定的 CSV 文件".to_string());
+    }
+
+    // 仅流式采样读取前 256 KB（至多解析前 150 行），严禁将大文件全量读入内存
+    let file = File::open(path).map_err(|e| format!("打开 CSV 文件失败：{}", e))?;
+    let mut sample_bytes = Vec::with_capacity(64 * 1024);
+    file.take(256 * 1024)
+        .read_to_end(&mut sample_bytes)
+        .map_err(|e| format!("读取 CSV 采样数据失败：{}", e))?;
+
+    let (encoding_name, decoded_text) = detect_and_decode_csv_sample(&sample_bytes);
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("csv_import");
+    let table_name = sanitize_ident_name(stem, "csv_import");
+
+    build_csv_preview_from_text(
+        file_path,
+        encoding_name.to_string(),
+        table_name,
+        &decoded_text,
+        150,
+    )
+}
+
+/// 增量流式解码 Reader：以固定缓冲流式将 GBK / UTF-8-BOM 文件实时解码为 UTF-8，确保导入大 CSV 时内存恒定
+struct EncodedStreamReader<R: Read> {
+    inner: R,
+    decoder: Option<Decoder>,
+    raw_buf: Vec<u8>,
+    raw_start: usize,
+    raw_end: usize,
+    out_buf: Vec<u8>,
+    out_pos: usize,
+    eof: bool,
+    bom_checked: bool,
+}
+
+impl<R: Read> EncodedStreamReader<R> {
+    fn new(inner: R, encoding_name: &str) -> Self {
+        let decoder = match encoding_name {
+            "GBK" => Some(GBK.new_decoder_without_bom_handling()),
+            _ => None,
+        };
+        Self {
+            inner,
+            decoder,
+            raw_buf: vec![0u8; 64 * 1024],
+            raw_start: 0,
+            raw_end: 0,
+            out_buf: vec![0u8; 128 * 1024],
+            out_pos: 0,
+            eof: false,
+            bom_checked: encoding_name != "UTF-8-BOM",
+        }
+    }
+}
+
+impl<R: Read> Read for EncodedStreamReader<R> {
+    fn read(&mut self, dst: &mut [u8]) -> std::io::Result<usize> {
+        // UTF-8 / UTF-8-BOM 直接流式透传（跳过开头的 3 字节 BOM）
+        if self.decoder.is_none() {
+            let n = self.inner.read(dst)?;
+            if !self.bom_checked {
+                self.bom_checked = true;
+                if n >= 3 && &dst[..3] == b"\xEF\xBB\xBF" {
+                    dst.copy_within(3..n, 0);
+                    return Ok(n - 3);
+                }
+            }
+            return Ok(n);
+        }
+
+        // GBK 增量流式解码
+        if self.out_pos > 0 {
+            let copy_len = self.out_pos.min(dst.len());
+            dst[..copy_len].copy_from_slice(&self.out_buf[..copy_len]);
+            self.out_buf.copy_within(copy_len..self.out_pos, 0);
+            self.out_pos -= copy_len;
+            return Ok(copy_len);
+        }
+
+        loop {
+            if self.raw_start >= self.raw_end && !self.eof {
+                let n = self.inner.read(&mut self.raw_buf)?;
+                self.raw_start = 0;
+                self.raw_end = n;
+                if n == 0 {
+                    self.eof = true;
+                }
+            }
+
+            let decoder = self.decoder.as_mut().unwrap();
+            let src = &self.raw_buf[self.raw_start..self.raw_end];
+            let (res, read, written, _) =
+                decoder.decode_to_utf8(src, &mut self.out_buf, self.eof);
+            self.raw_start += read;
+
+            if written > 0 {
+                let copy_len = written.min(dst.len());
+                dst[..copy_len].copy_from_slice(&self.out_buf[..copy_len]);
+                if written > copy_len {
+                    self.out_buf.copy_within(copy_len..written, 0);
+                    self.out_pos = written - copy_len;
+                }
+                return Ok(copy_len);
+            }
+
+            if self.eof && matches!(res, CoderResult::InputEmpty) {
+                return Ok(0);
+            }
+        }
+    }
+}
+
+fn csv_cell_to_mysql_value(cell: &str, data_type: &str, nullable: bool) -> Value {
+    let trimmed = cell.trim();
+    if (trimmed.is_empty() || trimmed.eq_ignore_ascii_case("NULL")) && nullable {
+        if data_type.starts_with("BIGINT")
+            || data_type.starts_with("DECIMAL")
+            || data_type.starts_with("DATETIME")
+        {
+            return Value::NULL;
+        }
+        if trimmed.eq_ignore_ascii_case("NULL") {
+            return Value::NULL;
+        }
+    }
+    Value::Bytes(cell.as_bytes().to_vec())
+}
+
+#[tauri::command]
+pub async fn execute_csv_import(
+    app: AppHandle,
+    state: State<'_, DbManagerState>,
+    file_path: String,
+    database: Option<String>,
+    table_name: String,
+    columns: Vec<CsvColumnPlan>,
+    encoding_name: String,
+) -> Result<CsvImportResult, String> {
+    let safety = state.snapshot_safety().await;
+    check_ddl_operation_allowed(&safety, "CSV 建表导入")?;
+
+    if columns.is_empty() {
+        return Err("缺少建表字段定义".to_string());
+    }
+
+    let target_db = database
+        .filter(|d| !d.trim().is_empty())
+        .or_else(|| {
+            state
+                .runtime_meta
+                .try_read()
+                .ok()
+                .and_then(|g| g.as_ref().and_then(|m| m.info.database.clone()))
+        })
+        .ok_or_else(|| "请先在顶部下拉框选择目标数据库，再导入 CSV。".to_string())?;
+
+    let safe_table = sanitize_ident_name(&table_name, "csv_import");
+    let db_ident = escape_mysql_ident(&target_db);
+    let tbl_ident = escape_mysql_ident(&safe_table);
+
+    let mut col_defs = Vec::with_capacity(columns.len());
+    let mut col_idents = Vec::with_capacity(columns.len());
+    for (idx, col) in columns.iter().enumerate() {
+        let cname = sanitize_ident_name(&col.column_name, &format!("col_{}", idx + 1));
+        let cident = escape_mysql_ident(&cname);
+        let null_sql = if col.nullable { "NULL" } else { "NOT NULL" };
+        let dtype = match col.data_type.as_str() {
+            "BIGINT" | "DECIMAL(18,4)" | "DATETIME" | "TEXT" | "VARCHAR(255)" => {
+                col.data_type.as_str()
+            }
+            _ => "VARCHAR(255)",
+        };
+        col_defs.push(format!("{} {} {}", cident, dtype, null_sql));
+        col_idents.push(cident);
+    }
+
+    let create_sql = format!(
+        "CREATE TABLE IF NOT EXISTS {}.{} ({}) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+        db_ident,
+        tbl_ident,
+        col_defs.join(", ")
+    );
+
+    let started = Instant::now();
+    let mut conn_guard = state.query_conn.lock().await;
+    let conn = conn_guard
+        .as_mut()
+        .ok_or_else(|| "尚未连接 MySQL 数据库".to_string())?;
+
+    conn.query_drop(&create_sql)
+        .await
+        .map_err(|e| format!("自动建表失败：{}", e))?;
+
+    let file = File::open(&file_path).map_err(|e| format!("打开 CSV 文件失败：{}", e))?;
+    let stream = EncodedStreamReader::new(BufReader::new(file), &encoding_name);
+    let mut rdr = csv::ReaderBuilder::new()
+        .has_headers(true)
+        .flexible(true)
+        .from_reader(stream);
+
+    let row_placeholders = format!("({})", vec!["?"; columns.len()].join(", "));
+    let insert_prefix = format!(
+        "INSERT INTO {}.{} ({}) VALUES ",
+        db_ident,
+        tbl_ident,
+        col_idents.join(", ")
+    );
+
+    const BATCH_SIZE: usize = 500;
+    let mut batch_rows = 0usize;
+    let mut batch_params: Vec<Value> = Vec::with_capacity(BATCH_SIZE * columns.len());
+    let mut imported_rows = 0usize;
+
+    for rec_res in rdr.records() {
+        let rec = rec_res.map_err(|e| format!("流式解析 CSV 行失败：{}", e))?;
+        for (idx, col) in columns.iter().enumerate() {
+            let cell = rec.get(idx).unwrap_or("");
+            batch_params.push(csv_cell_to_mysql_value(cell, &col.data_type, col.nullable));
+        }
+        batch_rows += 1;
+        imported_rows += 1;
+
+        if batch_rows >= BATCH_SIZE {
+            let values_sql = vec![row_placeholders.as_str(); batch_rows].join(", ");
+            let full_insert = format!("{}{}", insert_prefix, values_sql);
+            conn.exec_drop(&full_insert, Params::Positional(std::mem::take(&mut batch_params)))
+                .await
+                .map_err(|e| format!("批量写入第 {} 行附近失败：{}", imported_rows, e))?;
+            batch_rows = 0;
+        }
+    }
+
+    if batch_rows > 0 {
+        let values_sql = vec![row_placeholders.as_str(); batch_rows].join(", ");
+        let full_insert = format!("{}{}", insert_prefix, values_sql);
+        conn.exec_drop(&full_insert, Params::Positional(batch_params))
+            .await
+            .map_err(|e| format!("批量写入尾批数据失败：{}", e))?;
+    }
+
+    drop(conn_guard);
+
+    if let Some(opts) = state
+        .runtime_meta
+        .read()
+        .await
+        .as_ref()
+        .map(|m| m.opts.clone())
+    {
+        spawn_metadata_fetch(app, opts, state.schema_cache.clone());
+    }
+
+    Ok(CsvImportResult {
+        database: target_db,
+        table_name: safe_table,
+        imported_rows,
+        elapsed_ms: started.elapsed().as_millis(),
+    })
+}
+
 async fn run_plan_internal(
     state: &DbManagerState,
     plan: &[(String, PolicyEffect, Option<u32>)],
@@ -1436,9 +2298,18 @@ async fn run_plan_internal(
     if let Some(conn) = conn_guard.as_mut() {
         if conn.ping().await.is_err() {
             if let Some(meta) = state.runtime_meta.read().await.clone() {
-                let mut new_conn = Conn::new(meta.opts)
-                    .await
-                    .map_err(|e| format!("数据库连接已断开且重连失败：{}", e))?;
+                let mut new_conn = Conn::new(meta.opts).await.map_err(|e| {
+                    format!(
+                        "数据库连接已断开，{}",
+                        translate_connection_error(
+                            &e,
+                            &meta.info.host,
+                            meta.info.port,
+                            &meta.info.user,
+                            meta.info.database.as_deref(),
+                        )
+                    )
+                })?;
 
                 if let Some(db) = meta.info.database.as_deref().filter(|s| !s.is_empty()) {
                     let escaped = db.replace('`', "``");
@@ -1457,10 +2328,18 @@ async fn run_plan_internal(
 
                 let cur_mode = state.safety_state.read().await.mode;
                 if cur_mode == ExecutionMode::Sandbox {
-                    new_conn
-                        .query_drop("SET autocommit = 0")
-                        .await
-                        .map_err(|e| format!("重连后恢复沙盒事务失败：{}", e))?;
+                    new_conn.query_drop("SET autocommit = 0").await.map_err(|e| {
+                        format!(
+                            "重连后恢复沙盒事务失败：{}",
+                            translate_connection_error(
+                                &e,
+                                &meta.info.host,
+                                meta.info.port,
+                                &meta.info.user,
+                                meta.info.database.as_deref(),
+                            )
+                        )
+                    })?;
                     let mut ws = state.safety_state.write().await;
                     clear_uncommitted_fields(&mut ws);
                     sandbox_reconnected = true;
@@ -1482,6 +2361,14 @@ async fn run_plan_internal(
                 state
                     .apply_policy_effect(*effect, *stmt_line, stmt_sql)
                     .await;
+                if let Some(db) = extract_use_database_name(stmt_sql) {
+                    if let Some(meta) = state.runtime_meta.write().await.as_mut() {
+                        meta.info.database = Some(db.clone());
+                        let mut builder = OptsBuilder::from_opts(meta.opts.clone());
+                        builder = builder.db_name(Some(db));
+                        meta.opts = Opts::from(builder);
+                    }
+                }
                 last_result = Some(res);
             }
             Err(exec_err) => {
@@ -2123,5 +3010,86 @@ mod tests {
         assert!(snap_after.uncommitted_ops.is_empty());
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_csv_gbk_utf8_detection_type_inference_and_backtick_escape() {
+        // 1. UTF-8 BOM 检测
+        let utf8_bom = b"\xEF\xBB\xBF\xE5\xA7\x93\xE5\x90\x8D,\xE5\xB9\xB4\xE9\xBE\x84\n\xE5\xBC\xA0\xE4\xB8\x89,20\n";
+        let (enc1, txt1) = detect_and_decode_csv_sample(utf8_bom);
+        assert_eq!(enc1, "UTF-8-BOM");
+        assert!(txt1.contains("姓名"));
+
+        // 2. GBK 编码识别与无乱码解码
+        let (gbk_bytes, _, _) = GBK.encode("名称,金额,日期\n测试商品,99.50,2026-12-04\n");
+        let (enc2, txt2) = detect_and_decode_csv_sample(&gbk_bytes);
+        assert_eq!(enc2, "GBK");
+        let preview = build_csv_preview_from_text(
+            "demo.csv".to_string(),
+            enc2.to_string(),
+            "demo".to_string(),
+            &txt2,
+            100,
+        )
+        .unwrap();
+        assert_eq!(preview.columns[0].column_name, "名称");
+        assert_eq!(preview.columns[0].data_type, "VARCHAR(255)");
+        assert_eq!(preview.columns[1].data_type, "DECIMAL(18,4)");
+        assert_eq!(preview.columns[2].data_type, "DATETIME");
+
+        // 3. 反引号转义防注入
+        assert_eq!(escape_mysql_ident("my`table"), "`my``table`");
+
+        // 4. 安全模式对建表/导入的联动拦截
+        let ro = SessionSafetyState {
+            mode: ExecutionMode::ReadOnly,
+            ..Default::default()
+        };
+        assert!(check_ddl_operation_allowed(&ro, "CSV 建表导入").is_err());
+
+        let sb_dirty = SessionSafetyState {
+            mode: ExecutionMode::Sandbox,
+            has_uncommitted: true,
+            uncommitted_count: 1,
+            ..Default::default()
+        };
+        assert!(check_ddl_operation_allowed(&sb_dirty, "DDL 建表").is_err());
+    }
+
+    #[test]
+    fn test_explain_translation_and_gbk_stream_reader() {
+        let cols = vec![
+            QueryColumn { name: "id".to_string(), type_name: "BIGINT".to_string() },
+            QueryColumn { name: "select_type".to_string(), type_name: "VARCHAR".to_string() },
+            QueryColumn { name: "table".to_string(), type_name: "VARCHAR".to_string() },
+            QueryColumn { name: "type".to_string(), type_name: "VARCHAR".to_string() },
+            QueryColumn { name: "key".to_string(), type_name: "VARCHAR".to_string() },
+            QueryColumn { name: "rows".to_string(), type_name: "BIGINT".to_string() },
+            QueryColumn { name: "Extra".to_string(), type_name: "VARCHAR".to_string() },
+        ];
+        let rows = vec![vec![
+            CellValue { kind: "text".to_string(), value: "1".to_string() },
+            CellValue { kind: "text".to_string(), value: "SIMPLE".to_string() },
+            CellValue { kind: "text".to_string(), value: "students".to_string() },
+            CellValue { kind: "text".to_string(), value: "ALL".to_string() },
+            CellValue { kind: "null".to_string(), value: "NULL".to_string() },
+            CellValue { kind: "text".to_string(), value: "5000".to_string() },
+            CellValue { kind: "text".to_string(), value: "Using filesort".to_string() },
+        ]];
+        let report = translate_explain_rows("SELECT * FROM students ORDER BY age", &cols, &rows, 4);
+        assert_eq!(report.steps[0].severity, "bad");
+        assert!(report.steps[0].explanation.contains("全表扫描"));
+        assert!(report.steps[0].explanation.contains("Using filesort"));
+
+        // 测试 GBK 流式解码器能正确处理跨行与特殊引号/反斜杠
+        let (gbk_bytes, _, _) = GBK.encode("col1,col2\n\"a\\b'c\n换行\",123\n");
+        let mut reader = EncodedStreamReader::new(gbk_bytes.as_ref(), "GBK");
+        let mut out = String::new();
+        reader.read_to_string(&mut out).unwrap();
+        assert!(out.contains("a\\b'c\n换行"));
+
+        assert_eq!(extract_use_database_name("USE cuesql_demo;").as_deref(), Some("cuesql_demo"));
+        assert_eq!(extract_use_database_name("-- comment\nuse `my``db`").as_deref(), Some("my`db"));
+        assert_eq!(extract_use_database_name("SELECT 1"), None);
     }
 }
