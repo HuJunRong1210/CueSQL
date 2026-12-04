@@ -1,0 +1,152 @@
+# CueSQL - 最终版架构与开发规范文档
+
+## 1. 项目定位与标识
+
+* **项目名称：** CueSQL
+* **应用标识：** `com.cuesql.app`
+* **产品定位：** 一款**极致轻量、高颜值、跨平台（Windows / Linux）、全中文学习型** MySQL 桌面客户端。
+* **核心优势：** 冷启动 < 0.5 秒、安装包 6~10 MB、IDE 级 Tab 智能补全、极速纯文本报错诊断与一键修复、全数据根目录集中且卸载零残留。
+
+## 2. 技术栈约束（严禁偏离）
+
+* **后端与桌面壳：** Rust + **Tauri 2.0**
+  * 核心依赖：`tokio`、`mysql_async`、`sqlparser`（sqlparser-rs）、`aes-gcm`、`dunce`、`encoding_rs`、`csv`、`serde`、`serde_json`
+* **前端界面：** 纯原生 `HTML5` + 原生 ES Modules (`state.js`, `editor.js`, `api.js`, `ui.js`, `settings.js`) + 本地离线化 `Tailwind CSS` + `CodeMirror 6` (`@codemirror/lang-sql`)
+* **绝对禁止：** 严禁引入 React、Vue、Angular、Electron 或重型前端运行时框架；前端静态资源在构建阶段离线化打包进 `ui/vendor/`，确保彻底断网秒开。
+
+## 3. 性能与极简高颜值 UI 铁律
+
+1. **零重型渲染：** 所有弹窗（报错、确认、设置中心）统一使用原生 `<dialog>` 标签，严禁使用毛玻璃（`backdrop-filter`）与复杂过渡动画；报错信息仅以纯文本 `<pre>`（带左边框色条与舒适行高）渲染，并同步打印到后台终端。
+2. **单连接与硬截断：** 仅维护 1 个活跃数据库主连接；所有 `SELECT` 查询强制截断返回行数（默认 **500 行**，可在设置中于 `100 ~ 2000` 间调整），防止大表撑爆前端内存；使用 `Instant::now()` 精确记录毫秒级执行耗时。
+3. **异步与按需触发：** 连接后异步拉取 `information_schema` 元数据用于 Tab 补全，绝不阻塞主界面；`EXPLAIN`、CSV 导入、命令总结均由用户主动触发，无后台常驻轮询。
+4. **克制布局与视觉美学：**
+   * **顶部工具栏呼吸感：** 仅保留 4 个最高频区域——运行/停止、连接状态、`正常 | 只读 | 沙盒` 三态分段开关（沙盒模式下动态展开“提交/回滚”按钮及未提交红点）、历史文件；其余低频功能收入右上角“更多”菜单或 `Ctrl + K` 命令面板。
+   * **三态配色与标题栏同步：** 支持明亮 / 黑暗 / 跟随系统切换，同步变色操作系统原生窗口标题栏；采用柔和底色与 `1px` 细边框，编辑器与表格强制使用等宽字体。
+   * **界面缩放与状态记忆：** 支持 `Ctrl +` / `Ctrl -` / `Ctrl 0` 缩放（与设置中心双向同步）；关闭时静默记住窗口尺寸、侧边栏宽度、打开的标签页、缩放比例与主题，下次无感恢复。
+   * **人性化细节：** 首次启动提供空状态引导（含“一键创建学生/成绩练习库”）；支持自由拖拽分栏与折叠侧边栏（`Ctrl + B`）；按钮悬停显示“中文名 + 快捷键”；空结果或写入成功给出明确状态反馈。
+
+## 4. 核心工程规范与避坑清单
+
+1. **数据精度与协议兼容（Rust → JS）：**
+   * 超过 JS 安全整数范围的 `BIGINT` 与 `DECIMAL` 统一序列化为字符串，杜绝精度丢失。
+   * 严格区分 `NULL`（前端浅灰斜体标签展示，导出 `INSERT` 还原为 `NULL`）与空字符串 `""`。
+   * `BLOB` / 二进制字段不转 UTF-8，直接返回体积占位符（如 `<BLOB 12.4 KB>`）。
+   * `mysql_async` 兼容 MySQL 8.0+ `caching_sha2_password` 认证协议。
+2. **AST 解析替代正则：**
+   * 统一使用 `sqlparser-rs` 解析 SQL 语法树，精准实现**多语句安全切分、三态模式权限拦截、高危操作拦截、手动事务语句识别以及高频命令统计**，避免字符串或注释引发的误判。
+3. **三态执行模式与切换状态机（后端唯一状态源）：**
+   * 在 `db_manager.rs` 中维护 `ExecutionMode`（`Normal` / `ReadOnly` / `Sandbox`）与 `SessionSafetyState`（含 `mode`、`has_uncommitted`、`is_executing`）：
+     * **正常模式（Normal）：** `autocommit = 1`；放行所有合法 SQL，仅对 `DROP`/`TRUNCATE` 及无 `WHERE` 的 `DELETE`/`UPDATE` 弹出高危二次确认。
+     * **只读模式（ReadOnly）：** 仅放行 `SELECT`/`SHOW`/`DESC`/`EXPLAIN`/`USE`，本地强拦截一切写入与 DDL；状态栏显示只读保护标识。
+     * **沙盒模式（Sandbox）：** 下发 `SET autocommit = 0;`；放行查询与常规 DML，拦截不可逆 DDL（`DROP`/`TRUNCATE`/`ALTER`/`CREATE`）以防 MySQL 隐式提交。
+   * **切换流转与防呆：**
+     * **执行期锁定：** `is_executing == true` 时禁用模式切换，防止事务竞态。
+     * **色标智能联动：** 绿色本地库连上默认进入设置项指定的模式（默认 **正常模式**）；红色重要库连上默认进入设置项指定的模式（默认强制 **只读模式**，从只读切向正常需弹轻确认框）。
+     * **脏数据切换拦截：** 从沙盒切向正常/只读时，若 `has_uncommitted == true`，挂起切换并弹出 `<dialog>` 提供“提交并切换 / 回滚并切换 / 取消”三选一；断开连接或退出软件时复用此弹窗兜底。
+     * **手动事务同步：** 沙盒下用户手动运行 `COMMIT`/`ROLLBACK` 时自动重置 `has_uncommitted = false`；拦截手动 `SET autocommit = 1` 并提示通过顶部按钮退出沙盒。
+4. **异步锁解耦与断连保护：**
+   * **防死锁：** 严禁在执行慢查询期间全程持有包含 `connection_id` 和连接配置的同一把大锁。必须将 `connection_id` 与连接配置抽离为独立轻量状态，确保点击“停止”时可立即建立独立短连接发送 `KILL QUERY <id>`。
+   * **透明重连与沙盒告警：** 遇 `wait_timeout` 空闲断连时静默重连；若当前处于沙盒模式，重连后必须重置 `has_uncommitted = false`、重新下发 `SET autocommit = 0;`，并弹窗提醒“连接已断开重连，此前未提交的修改已自动回滚”。
+5. **本地加密与 CSV 导入安全：**
+   * 密码使用 `aes-gcm` 本地加密后存入 `data/connections.json`，**不写入系统凭据管理器**，确保卸载删除目录即零痕迹。
+   * CSV 拖拽导入通过 Tauri 原生 `tauri://drag-drop` 获取 `PathBuf`；使用 `encoding_rs` 自动兼容 GBK / UTF-8 BOM 编码；自动建表时所有表名与列名必须使用反引号 `` ` `` 包裹并转义。
+
+## 5. 设置中心与本地配置规范 (`settings.rs` & `settings.json`)
+
+1. **交互入口与形态：**
+   * 支持右上角 **`··· 更多` → `设置`**、快捷键 **`Ctrl + ,`** 以及 **`Ctrl + K`** 命令面板唤起。
+   * 采用原生 `<dialog>` 左右分栏弹窗（左侧 5 组导航，右侧控件），修改即刻生效，按 `Esc` 关闭；底部提供 **恢复默认**、**确定**、**取消** 按钮。
+2. **五大核心设置分组：**
+   * **外观与界面：** 主题配色（明亮 / 暗黑 / 跟随系统）、界面缩放比例（`80% ~ 150%`，与 `Ctrl +/-/0` 双向同步）、编辑器与表格等宽字号（默认 `14px`）、记忆窗口与布局开关。
+   * **编辑器与查询：** 查询行数硬截断上限（`100 ~ 2000`，默认 `500`）、Tab 补全开关与缩进宽度（`2` / `4` 空格）、执行时自动保存历史 SQL 开关。
+   * **安全与执行：** 红色重要库默认模式（默认 `ReadOnly`）、绿色练习库默认模式（默认 `Normal`）、高危操作二次确认开关、报错医生静态预检开关。
+   * **学习与辅助：** 退出自动弹出高频命令总结开关、总结触发阈值（默认 `5` 条有效 SQL）、工具栏按钮悬停快捷键提示开关。
+   * **数据与存储：** 只读展示当前 `data/` 绝对路径；提供 **打开数据目录**、**清空历史记录**、**恢复默认设置** 快捷运维按钮。
+3. **持久化机制：**
+   * 后端 `settings.rs` 定义 `AppSettings` 结构体（所有字段通过 `#[serde(default)]` 兜底，兼容版本升级），启动时从 `data/settings.json` 读取一次注入内存与前端，修改后异步落盘。
+
+## 6. 路径管理、系统权限与中文目录规范 (`paths.rs`)
+
+所有路径获取必须收口至 `src-tauri/src/paths.rs`，严格遵守以下规则：
+
+1. **全数据根目录集中：**
+   * Windows：获取主程序所在目录，所有数据存入同级 `data/`（含 `connections.json`、`snippets.json`、`settings.json`、`history/`）。
+   * **WebView2 缓存重定向：** 创建窗口时通过 `WebviewWindowBuilder::data_directory()` 将缓存强制重定向至 `<安装目录>/data/wv/`（短命名防超长路径），绝不向 `AppData` 遗留垃圾。
+   * **Linux `.AppImage` 适配：** 优先检测 `std::env::var("APPIMAGE")` 环境变量，若存在则取 `.AppImage` 文件所在父目录创建 `CueSQL_data/`，避开 `/tmp/.mount_*` 只读挂载点；否则回退至 `current_exe()` 父目录。
+2. **中文路径与超长路径免疫：**
+   * 使用 `dunce::canonicalize()` 剥离 Windows `\\?\` 路径前缀，防止 WebView2 初始化白屏。
+   * 后端文件操作全程使用原生 `PathBuf`，禁止随意 `.to_str().unwrap()`；Windows Manifest 开启 `longPathAware`。
+3. **启动写入权限探活：**
+   * 软件启动第一步尝试在 `data/` 下创建并删除 `.perm_check` 临时文件；若无写入权限，立即弹出原生中文提示框引导用户将文件夹移至可写目录，绝不静默闪退。
+
+## 7. 安装程序与零残留精准卸载方案
+
+* **Windows（NSIS 单文件 `CueSQL-Setup.exe`）：**
+  * `.cargo/config.toml` 配置 `target-feature=+crt-static` 静态链接，消除 `vcruntime140.dll` 缺失报错。
+  * `tauri.conf.json` 配置：`targets: ["nsis"]`、`webviewInstallMode: { type: "embedBootstrapper" }`（自动检测补齐 WebView2）、`installMode: "currentUser"`、`languages: ["SimpChinese"]`。
+  * **路径安全校验：** 安装路径自动追加 `\CueSQL` 子目录，禁止安装在磁盘根目录（如 `D:\`）与 `C:\Program Files` / `C:\Windows`。
+  * **精准白名单卸载（`hooks.nsh`，必须保存为 UTF-8 with BOM）：** 卸载确认页提示“卸载将清除所有 SQL 历史记录，请提前备份 `data` 文件夹”；严禁裸写 `RMDir /r "$INSTDIR"`，改为精准删除主程序、`uninstall.exe` 与 `RMDir /r "$INSTDIR\data"`，最后执行非递归 `RMDir "$INSTDIR"`（仅目录为空时移除），彻底杜绝误删用户其他文件。
+* **Linux：**
+  * 发布 `.AppImage` / `.tar.gz` 便携单文件，删除所在目录即 100% 零残留。
+
+## 8. 标准目录结构
+
+```text
+CueSQL/
+├── ARCHITECTURE.md               # 本架构与开发规范
+├── PROGRESS.md                   # 开发进度交接单（防断档）
+├── DEVELOPMENT_WORKFLOW.md       # 分阶段执行手册与救急指南
+├── .gitignore                    # Git 忽略清单
+├── .cargo/config.toml            # Windows 静态链接配置
+├── ui/                           # 纯原生前端目录
+│   ├── index.html                # 主页面（含报错/确认/设置原生 <dialog>）
+│   ├── css/style.css             # 极简双色样式与布局
+│   ├── js/
+│   │   ├── state.js              # 多标签、连接状态、三态模式、主题与缩放记忆
+│   │   ├── api.js                # Tauri invoke 通信封装
+│   │   ├── editor.js             # CodeMirror 6 与 Tab 补全封装
+│   │   ├── settings.js           # 设置中心 <dialog> 交互与实时生效逻辑
+│   │   └── ui.js                 # 表格渲染、排序过滤、弹窗与快捷键
+│   └── vendor/                   # 离线化 Tailwind CSS 与 CodeMirror 6
+└── src-tauri/
+    ├── Cargo.toml
+    ├── tauri.conf.json           # Tauri 2.0 与 NSIS 打包配置
+    ├── hooks.nsh                 # NSIS 零残留精准卸载钩子（UTF-8 BOM）
+    └── src/
+        ├── main.rs               # 窗口构建、WebView 缓存重定向、标题栏主题同步
+        ├── paths.rs              # 跨平台根目录、APPIMAGE、dunce、权限探活
+        ├── settings.rs           # AppSettings 结构体、serde 默认值与 settings.json 读写
+        ├── env_check.rs          # 环境自检（UTF-8、本地 3306 端口探活与分系统提示）
+        ├── crypto.rs             # aes-gcm 本地密码加解密
+        ├── db_manager.rs         # 连接管理、三态模式状态机、异步元数据、截断、强停、CSV导入
+        ├── error_doctor.rs       # 静态预检 + 15+错误码中文诊断 + 模糊猜词与一键修复
+        └── analyzer.rs           # sqlparser AST 分析、高频命令统计与教学字典
+```
+
+## 9. 分阶段功能清单
+
+### 阶段一（V1.0 核心骨架）
+* `paths.rs` 路径集中、缓存重定向与写入权限探活；`settings.rs` 后端配置结构体与 `data/settings.json` 默认值读写（暂不画设置界面）；`env_check.rs` 启动自检（`F5`）。
+* 连接管理（`aes-gcm` 本地加密 + 环境色标）与双退出（断开 MySQL `Ctrl+Shift+D` / 安全退出 `Ctrl+Q`）。
+* 异步元数据拉取 + CodeMirror 6 Tab 智能补全；侧边栏右键表名“预览前 100 行”与“查看建表语句”。
+* 多标签页与 `data/history/*.sql` 历史管理（`Ctrl+N` 新建 / `Ctrl+O` 打开历史，运行自动保存）。
+* `Ctrl+Enter` 选中/当前语句执行（截断保护 + 毫秒耗时）与独立短连接 `KILL QUERY` 强停慢查询。
+
+### 阶段二（V1.1 安全防呆与极速报错医生）
+* `error_doctor.rs`：执行前预检（中文标点、未闭合引号/括号、关键字拼写纠错）+ 执行后 15+ 高频错误码中文诊断 + 1054/1146 元数据模糊猜词生成 `fixed_sql`；终端纯文本打印 + 原生 `<dialog>` 弹窗（`Enter` 一键修复重跑，`Esc` 关闭）。
+* 基于 `sqlparser-rs` 实现**三态执行模式（正常 / 只读 / 沙盒）与完整切换状态机**：包含执行期锁定、色标智能联动（红库默认只读）、沙盒未提交脏数据切换/断开/退出拦截，以及断连重连告警。
+* 为 `error_doctor.rs` 与 `sqlparser-rs` 权限拦截/模式状态机编写完备的 `cargo test` 单元测试。
+
+### 阶段三（V1.2 设置中心、学习闭环、体验打磨与离线化）
+* **设置中心（`settings.js` + 原生 `<dialog>`）：** 实现 `Ctrl + ,` 唤起的左右分栏设置弹窗，完整接入外观、编辑器、安全、学习与数据存储 5 大分组配置项（含实时生效、打开数据目录、清空历史、恢复默认）。
+* `analyzer.rs`：Top 5 高频命令学习总结（`Ctrl+L`）与 Markdown 导出（退出达阈值自动提醒，受设置项控制）。
+* 按需 `EXPLAIN` 性能体检（`Ctrl+E`）、`F1` 离线速查、`Ctrl+K` 全局快捷搜索（含三态模式与设置入口）、一键创建学生/成绩练习库。
+* 拖拽 CSV（兼容 GBK/UTF-8 BOM）自动推断类型建表导入；结果表本地排序/过滤、双击单元格展开长文本、多格式一键复制（Markdown / `INSERT` / JSON / CSV）、SQL 一键格式化（`Ctrl+Shift+F`）。
+* 界面缩放（`Ctrl +/-/0`）、三态配色（同步原生标题栏）、布局记忆、前端资源彻底离线化及 NSIS 零残留安装包构建。
+
+## 10. Antigravity IDE 协作与省额度规则
+
+1. **先审计划再动工：** 每个阶段先输出 Implementation Plan，确认无重型框架、无异步死锁后再写代码。
+2. **人机分工防卡死：** Agent 仅负责在终端运行 `cargo check` 和 `cargo test`；**严禁** Agent 直接运行 `cargo tauri dev`（桌面窗口会阻塞终端），由开发者在独立终端手动启动验收。
+3. **防编译死循环：** 若同一个 Rust 借用/生命周期错误连续修复 2 次未通过，立即改用 `.clone()` 解决，禁止反复试错消耗额度。
+4. **防断档接力：** 每阶段验收通过后更新 `PROGRESS.md` 并执行 `git commit`，随后**新开对话窗口**进入下一阶段。
