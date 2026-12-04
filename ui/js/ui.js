@@ -25,6 +25,11 @@ import {
 import { CHEATSHEET_CATEGORIES, filterCheatsheet } from "./cheatsheet.js";
 import { initOnboarding, openOnboardingDialog } from "./onboarding.js";
 import { initFeedback, openFeedbackDialog } from "./feedback.js";
+import {
+  initUpdater,
+  checkForUpdatesInteractive,
+  scheduleStartupUpdateCheck,
+} from "./updater.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -41,7 +46,19 @@ let paletteIndex = 0;
 let filteredPaletteActions = [];
 let helpActiveCategory = "all";
 let sandboxSettleTimer = null;
+let sandboxTransitionToken = 0;
 let toastTimer = null;
+
+function ensureSandboxInnerWrapper() {
+  const sandboxBox = $("sandbox-actions");
+  if (!sandboxBox || sandboxBox.querySelector(":scope > .sandbox-actions-inner")) return;
+  const inner = document.createElement("div");
+  inner.className = "sandbox-actions-inner";
+  while (sandboxBox.firstChild) {
+    inner.appendChild(sandboxBox.firstChild);
+  }
+  sandboxBox.appendChild(inner);
+}
 
 function showFluentToast(text, kind = "info") {
   const el = $("fluent-toast");
@@ -129,22 +146,51 @@ function updateSafetyUI(safety) {
   const modeChip = $("status-mode-badge");
 
   const setSandboxExpanded = (open) => {
+    ensureSandboxInnerWrapper();
     if (sandboxSettleTimer) {
       clearTimeout(sandboxSettleTimer);
       sandboxSettleTimer = null;
     }
+    sandboxTransitionToken += 1;
+    const token = sandboxTransitionToken;
+
     if (open) {
-      sandboxBox.classList.add("is-open");
+      const alreadyOpen = sandboxBox.classList.contains("is-open");
+      if (!alreadyOpen) {
+        sandboxBox.classList.remove("is-settled");
+        void sandboxBox.offsetWidth;
+        sandboxBox.classList.add("is-open");
+      }
       sandboxBox.setAttribute("aria-hidden", "false");
       if (commitBtn) commitBtn.disabled = false;
       if (rollbackBtn) rollbackBtn.disabled = false;
-      sandboxSettleTimer = setTimeout(() => {
-        if (sandboxBox.classList.contains("is-open")) {
-          sandboxBox.classList.add("is-settled");
-        }
-      }, 190);
+
+      if (!alreadyOpen) {
+        const settleNow = () => {
+          if (token !== sandboxTransitionToken) return;
+          if (sandboxBox.classList.contains("is-open")) {
+            sandboxBox.classList.add("is-settled");
+          }
+        };
+        const onTransitionEnd = (ev) => {
+          if (ev.target === sandboxBox && ev.propertyName === "grid-template-columns") {
+            sandboxBox.removeEventListener("transitionend", onTransitionEnd);
+            settleNow();
+          }
+        };
+        sandboxBox.addEventListener("transitionend", onTransitionEnd);
+        sandboxSettleTimer = setTimeout(() => {
+          sandboxBox.removeEventListener("transitionend", onTransitionEnd);
+          settleNow();
+        }, 360);
+      } else {
+        sandboxBox.classList.add("is-settled");
+      }
     } else {
-      sandboxBox.classList.remove("is-settled", "is-open");
+      if (tooltipEl) tooltipEl.classList.add("hidden");
+      sandboxBox.classList.remove("is-settled");
+      void sandboxBox.offsetWidth;
+      sandboxBox.classList.remove("is-open");
       sandboxBox.setAttribute("aria-hidden", "true");
       if (commitBtn) commitBtn.disabled = true;
       if (rollbackBtn) rollbackBtn.disabled = true;
@@ -1028,13 +1074,16 @@ function getPaletteActions() {
     { label: "切换到：正常模式 (Normal)", hint: "autocommit=1", run: () => handleModeSwitch("Normal") },
     { label: "切换到：只读模式 (ReadOnly)", hint: "仅放行查询", run: () => handleModeSwitch("ReadOnly") },
     { label: "切换到：沙盒模式 (Sandbox)", hint: "autocommit=0 可回滚", run: () => handleModeSwitch("Sandbox") },
-    { label: "打开设置中心", hint: "Ctrl+,", run: openSettingsDialog },
+    { label: "打开设置中心", hint: "Ctrl+,", run: () => openSettingsDialog() },
+    { label: "存储空间管理", hint: "Storage", keywords: "存储空间管理 存储 空间 清理 缓存 数据 storage space clean ccgl qlhc", run: () => openSettingsDialog("storage") },
+    { label: "打开本地数据目录", hint: "Data Dir", keywords: "打开本地数据目录 数据目录 文件夹 data folder dksjml", run: () => api.openDataDir().catch((e) => showFluentToast(String(e), "warn")) },
     { label: "高频 SQL 命令学习总结", hint: "Ctrl+L", run: () => openLearningSummaryDialog(false) },
     { label: "EXPLAIN 性能体检", hint: "Ctrl+E", run: handleExplainSql },
     { label: "SQL 一键格式化", hint: "Ctrl+Shift+F", run: handleFormatSql },
     { label: "SQL 离线语法速查", hint: "F1", run: openHelpDialog },
     { label: "新手教程（5 页产品引导）", hint: "Onboarding", keywords: "新手教程 引导 入门 tutorial xsjc", run: () => openOnboardingDialog(0) },
     { label: "意见反馈（Bug / 建议 / 咨询）", hint: "Feedback", keywords: "意见反馈 反馈 bug 建议 咨询 问卷 github feedback yjfk fk", run: () => openFeedbackDialog() },
+    { label: "检查软件更新", hint: "Update", keywords: "检查更新 更新 软件更新 检查版本 update jcgx gx", run: () => checkForUpdatesInteractive() },
     { label: "环境与本地 3306 端口自检", hint: "F5", run: handleEnvCheck },
     { label: "新建 SQL 标签页", hint: "Ctrl+N", run: () => addNewTab() },
     { label: "打开 SQL 执行历史", hint: "Ctrl+O", run: openHistoryDialog },
@@ -1314,8 +1363,30 @@ async function handleSafeExitFlow(dirtyAction = null, skipSummaryCheck = false) 
     }
 
     await api.safeExit(dirtyAction);
+    await api.exitApp();
   } catch (e) {
     showMessageDialog("安全退出失败", String(e));
+  }
+}
+
+function openCloseActionDialog() {
+  const dlg = $("close-action-dialog");
+  if (!dlg || dlg.open) return;
+  const minRadio = dlg.querySelector('input[name="close-action-choice"][value="minimize"]');
+  if (minRadio) minRadio.checked = true;
+  const rememberChk = $("chk-remember-close-action");
+  if (rememberChk) rememberChk.checked = false;
+  dlg.showModal();
+}
+
+async function handleWindowCloseRequest(backendAction = "ask") {
+  const configured = appState.settings?.appearance?.close_action || backendAction || "ask";
+  if (configured === "minimize") {
+    await api.hideToTray();
+  } else if (configured === "exit") {
+    await handleSafeExitFlow(null, false);
+  } else {
+    openCloseActionDialog();
   }
 }
 
@@ -1654,6 +1725,7 @@ function initSplitResizers() {
 
 /* ---------------- 入口初始化 ---------------- */
 async function bootstrap() {
+  ensureSandboxInnerWrapper();
   initEditor($("cm-host"), getActiveTab().sql, {
     onRun: () => runOrStopSql(false, null),
     onRunAll: () => runOrStopSql(false, getAllSqlTarget()),
@@ -1681,8 +1753,39 @@ async function bootstrap() {
       showFluentToast(msg, kind);
     },
   });
+  initUpdater({
+    onStatus: setStatus,
+    onToast: showFluentToast,
+    onBeforeRestart: async (proceed) => {
+      if (appState.safetyState?.mode === "Sandbox" && appState.safetyState?.hasUncommitted) {
+        const dlgUpdate = $("dlg-update");
+        if (dlgUpdate?.open) dlgUpdate.close();
+        openDirtyDecisionDialog(
+          "重启更新前请处理沙盒未提交修改",
+          "沙盒模式中有尚未提交的数据修改！请先选择提交或回滚，再重启应用完成更新。",
+          async (action) => {
+            try {
+              if (action === "Commit") {
+                const next = await api.sandboxCommit();
+                updateModeUI(next);
+              } else if (action === "Rollback") {
+                const next = await api.sandboxRollback();
+                updateModeUI(next);
+              }
+              await proceed();
+            } catch (e) {
+              showMessageDialog("处理沙盒事务失败", String(e));
+            }
+          }
+        );
+        return;
+      }
+      await proceed();
+    },
+  });
   initSettingsCenter({
     onStatus: setStatus,
+    onToast: showFluentToast,
     onOpenOnboarding: openOnboardingDialog,
     onOpenFeedback: openFeedbackDialog,
   });
@@ -1714,6 +1817,51 @@ async function bootstrap() {
   });
 
   await api.onFilesDropped(handleDroppedFiles);
+
+  await api.onCloseRequested((closeAction) => {
+    handleWindowCloseRequest(closeAction);
+  });
+
+  await api.onTrayRequestExit(() => {
+    handleSafeExitFlow(null, false);
+  });
+
+  $("btn-close-action-cancel")?.addEventListener("click", () => {
+    $("close-action-dialog")?.close();
+  });
+
+  $("btn-close-action-ok")?.addEventListener("click", async () => {
+    const dlg = $("close-action-dialog");
+    const chosen =
+      dlg?.querySelector('input[name="close-action-choice"]:checked')?.value === "exit"
+        ? "exit"
+        : "minimize";
+    const remember = Boolean($("chk-remember-close-action")?.checked);
+    if (dlg?.open) dlg.close();
+
+    if (remember) {
+      try {
+        const next = appState.settings
+          ? JSON.parse(JSON.stringify(appState.settings))
+          : await api.getSettings();
+        next.appearance = next.appearance || {};
+        next.appearance.close_action = chosen;
+        const saved = await api.updateSettings(next);
+        appState.settings = saved;
+        if ($("set-close-action")) {
+          $("set-close-action").value = saved.appearance?.close_action || chosen;
+        }
+      } catch {
+        // 忽略保存异常，继续执行当前关闭选项
+      }
+    }
+
+    if (chosen === "minimize") {
+      await api.hideToTray();
+    } else {
+      await handleSafeExitFlow(null, false);
+    }
+  });
 
   $("btn-run-stop").addEventListener("click", () => runOrStopSql(false, null));
   $("btn-conn-manager").addEventListener("click", openConnectionsDialog);
@@ -1784,6 +1932,7 @@ async function bootstrap() {
     else if (act === "summary") await openLearningSummaryDialog(false);
     else if (act === "help") openHelpDialog();
     else if (act === "env-check") await handleEnvCheck();
+    else if (act === "check-update") await checkForUpdatesInteractive();
     else if (act === "feedback") await openFeedbackDialog();
     else if (act === "toggle-sidebar") {
       $("sidebar").classList.toggle("hidden");
@@ -2212,6 +2361,7 @@ async function bootstrap() {
 
   initSplitResizers();
   updateConnectionUI();
+  scheduleStartupUpdateCheck();
 }
 
 bootstrap();

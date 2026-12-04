@@ -1,6 +1,7 @@
 import { api } from "./api.js";
 import { appState } from "./state.js";
 import { updateEditorAppearance } from "./editor.js";
+import { initStoragePanel, refreshStorageOverview } from "./storage.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -8,6 +9,7 @@ let draftSettings = null;
 let backupSettings = null;
 let activeSection = "appearance";
 let onStatusCallback = null;
+let onToastCallback = null;
 let onOpenOnboardingCallback = null;
 let onOpenFeedbackCallback = null;
 
@@ -125,6 +127,10 @@ function bindControlValues(s) {
   $("set-scale-label").textContent = `${s.appearance.ui_scale}%`;
   $("set-font-size").value = String(s.appearance.editor_font_size);
   $("set-remember-layout").checked = Boolean(s.appearance.remember_layout);
+  if ($("set-close-action")) {
+    const ca = s.appearance?.close_action;
+    $("set-close-action").value = ["ask", "minimize", "exit"].includes(ca) ? ca : "ask";
+  }
 
   $("set-max-rows").value = String(s.editor.max_rows);
   $("set-tab-completion").checked = Boolean(s.editor.tab_completion);
@@ -140,6 +146,14 @@ function bindControlValues(s) {
   $("set-summary-exit").checked = Boolean(s.learning.show_summary_on_exit);
   $("set-summary-threshold").value = String(s.learning.summary_threshold);
   $("set-shortcut-tooltips").checked = Boolean(s.learning.show_shortcut_tooltips);
+  if ($("set-auto-check-update")) {
+    $("set-auto-check-update").checked = s.update?.auto_check_update !== false;
+  }
+  if ($("set-max-history-records")) {
+    const limitVal = String(s.editor?.max_history_records || 500);
+    const sel = $("set-max-history-records");
+    sel.value = Array.from(sel.options).some((o) => o.value === limitVal) ? limitVal : "500";
+  }
 }
 
 function switchSection(section) {
@@ -147,26 +161,43 @@ function switchSection(section) {
   document.querySelectorAll("#settings-nav button").forEach((btn) => {
     btn.classList.toggle("active", btn.dataset.section === section);
   });
+
+  const modalBody = document.querySelector("#dlg-settings .modal-body");
+  if (modalBody && modalBody.scrollTop > 0) {
+    modalBody.scrollTo({ top: 0, behavior: "smooth" });
+  }
+  const contentWrap = document.querySelector("#dlg-settings .settings-content");
+  if (contentWrap && contentWrap.scrollTop > 0) {
+    contentWrap.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
   document.querySelectorAll(".settings-panel").forEach((panel) => {
-    panel.classList.toggle("hidden", panel.dataset.panel !== section);
+    const isTarget = panel.dataset.panel === section;
+    panel.classList.remove("active");
+    panel.classList.toggle("hidden", !isTarget);
+    if (isTarget) {
+      void panel.offsetWidth;
+      panel.classList.add("active");
+    }
   });
+  if (section === "storage") {
+    refreshStorageOverview();
+  }
 }
 
-export async function openSettingsDialog() {
+export async function openSettingsDialog(targetSection = null) {
+  if (typeof targetSection === "string" && targetSection) {
+    activeSection = targetSection;
+  }
   const fresh = appState.settings ? cloneObj(appState.settings) : await api.getSettings();
   appState.settings = cloneObj(fresh);
   backupSettings = cloneObj(fresh);
   draftSettings = cloneObj(fresh);
 
   bindControlValues(draftSettings);
+  $("set-storage-feedback")?.classList.add("hidden");
+  $("about-update-status")?.classList.add("hidden");
   switchSection(activeSection);
-
-  try {
-    $("set-data-dir").value = await api.getDataDirPath();
-  } catch {
-    $("set-data-dir").value = "data/";
-  }
-  $("set-storage-feedback").classList.add("hidden");
   $("dlg-settings").showModal();
 }
 
@@ -175,8 +206,9 @@ function previewDraft() {
   applyVisualSettings(draftSettings);
 }
 
-export function initSettingsCenter({ onStatus, onOpenOnboarding, onOpenFeedback }) {
+export function initSettingsCenter({ onStatus, onToast, onOpenOnboarding, onOpenFeedback }) {
   onStatusCallback = onStatus;
+  onToastCallback = onToast;
   onOpenOnboardingCallback = onOpenOnboarding;
   onOpenFeedbackCallback = onOpenFeedback;
 
@@ -209,6 +241,9 @@ export function initSettingsCenter({ onStatus, onOpenOnboarding, onOpenFeedback 
   });
   $("set-remember-layout").addEventListener("change", (ev) => {
     draftSettings.appearance.remember_layout = ev.target.checked;
+  });
+  $("set-close-action")?.addEventListener("change", (ev) => {
+    draftSettings.appearance.close_action = ev.target.value;
   });
 
   $("set-max-rows").addEventListener("input", (ev) => {
@@ -253,6 +288,10 @@ export function initSettingsCenter({ onStatus, onOpenOnboarding, onOpenFeedback 
     draftSettings.learning.show_shortcut_tooltips = ev.target.checked;
     previewDraft();
   });
+  $("set-auto-check-update")?.addEventListener("change", (ev) => {
+    draftSettings.update = draftSettings.update || {};
+    draftSettings.update.auto_check_update = ev.target.checked;
+  });
   $("btn-reread-onboarding")?.addEventListener("click", () => {
     if (backupSettings) {
       applyVisualSettings(backupSettings);
@@ -271,29 +310,18 @@ export function initSettingsCenter({ onStatus, onOpenOnboarding, onOpenFeedback 
     api.openExternalUrl("https://github.com/HuJunRong1210/CueSQL").catch(() => {});
   });
 
-  // 数据与存储快捷运维按钮
-  $("btn-open-data-dir").addEventListener("click", async () => {
-    try {
-      await api.openDataDir();
-    } catch (e) {
-      const fb = $("set-storage-feedback");
-      fb.textContent = String(e);
-      fb.classList.remove("hidden");
-    }
-  });
-
-  $("btn-clear-history").addEventListener("click", async () => {
-    try {
-      const count = await api.clearHistoryFiles();
-      const fb = $("set-storage-feedback");
-      fb.textContent = `已清空 ${count} 个历史 SQL 文件。`;
-      fb.classList.remove("hidden");
-      if (onStatusCallback) onStatusCallback(`已清空 ${count} 条历史记录`);
-    } catch (e) {
-      const fb = $("set-storage-feedback");
-      fb.textContent = String(e);
-      fb.classList.remove("hidden");
-    }
+  initStoragePanel({
+    onNotify: (msg, kind = "info") => {
+      if (onStatusCallback) onStatusCallback(msg);
+      if (onToastCallback) onToastCallback(msg, kind);
+    },
+    onSettingsSynced: (saved) => {
+      appState.settings = cloneObj(saved);
+      backupSettings = cloneObj(saved);
+      draftSettings = cloneObj(saved);
+      bindControlValues(draftSettings);
+      applyVisualSettings(saved);
+    },
   });
 
   // 恢复默认设置
@@ -304,13 +332,13 @@ export function initSettingsCenter({ onStatus, onOpenOnboarding, onOpenFeedback 
     draftSettings = cloneObj(reset);
     bindControlValues(draftSettings);
     applyVisualSettings(reset);
+    refreshStorageOverview();
     const fb = $("set-storage-feedback");
     fb.textContent = "已恢复全部默认设置并保存至 data/settings.json。";
     fb.classList.remove("hidden");
     if (onStatusCallback) onStatusCallback("已恢复默认设置");
   };
   $("btn-settings-reset").addEventListener("click", handleReset);
-  $("btn-storage-reset").addEventListener("click", handleReset);
 
   // 确定保存
   $("btn-settings-save").addEventListener("click", async () => {

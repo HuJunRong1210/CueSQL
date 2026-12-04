@@ -8,6 +8,8 @@ mod error_doctor;
 mod feedback;
 mod paths;
 mod settings;
+mod storage;
+mod updater;
 
 use analyzer::LearningState;
 use crypto::LocalCrypto;
@@ -15,9 +17,32 @@ use db_manager::{DbManagerState, ExecutionMode};
 use paths::AppPaths;
 use settings::SettingsState;
 use std::sync::atomic::{AtomicBool, Ordering};
-use tauri::{DragDropEvent, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{
+    AppHandle, DragDropEvent, Emitter, Manager, State, WebviewUrl, WebviewWindow,
+    WebviewWindowBuilder,
+};
 
 struct ExitSummaryGuard(AtomicBool);
+
+fn restore_main_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
+
+#[tauri::command]
+fn hide_to_tray(window: WebviewWindow) {
+    let _ = window.hide();
+}
+
+#[tauri::command]
+fn exit_app(app: AppHandle) {
+    app.exit(0);
+}
 
 #[tauri::command]
 async fn check_exit_summary_needed(
@@ -61,6 +86,9 @@ fn main() {
         }
     };
 
+    // 1.5 启动前自动清理钩子：若存在预约缓存清理标记，在构建 WebView2 之前清空 wv 缓存
+    storage::run_pending_cache_clean_if_needed(&paths);
+
     // 2. 初始化本地 AES-GCM 密钥与默认配置（data/settings.json）
     let crypto = match LocalCrypto::load_or_create(&paths) {
         Ok(c) => c,
@@ -82,10 +110,13 @@ fn main() {
     let paths_for_setup = paths.clone();
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(paths)
         .manage(settings_state)
         .manage(db_state)
         .manage(learning_state)
+        .manage(updater::UpdaterState::default())
         .manage(ExitSummaryGuard(AtomicBool::new(false)))
         .setup(move |app| {
             // 3. 强制将 WebView2 缓存重定向至 <安装目录>/data/wv/，绝不污染 AppData
@@ -141,6 +172,76 @@ fn main() {
             }
 
             settings::apply_window_appearance(&window, &initial_appearance.theme, None, None);
+
+            // 5. 初始化系统托盘图标与右键菜单（支持后台运行与唤醒）
+            let tray_show = MenuItem::with_id(app, "tray_show", "显示主窗口", true, None::<&str>)?;
+            let tray_quit = MenuItem::with_id(app, "tray_quit", "退出 CueSQL", true, None::<&str>)?;
+            let tray_menu = Menu::with_items(app, &[&tray_show, &tray_quit])?;
+
+            let mut tray_builder = TrayIconBuilder::new()
+                .tooltip("CueSQL")
+                .menu(&tray_menu)
+                .show_menu_on_left_click(false)
+                .on_tray_icon_event(|tray, event| {
+                    match event {
+                        TrayIconEvent::Click {
+                            button: MouseButton::Left,
+                            button_state: MouseButtonState::Up,
+                            ..
+                        }
+                        | TrayIconEvent::DoubleClick {
+                            button: MouseButton::Left,
+                            ..
+                        } => {
+                            restore_main_window(tray.app_handle());
+                        }
+                        _ => {}
+                    }
+                })
+                .on_menu_event(|app, event| match event.id.as_ref() {
+                    "tray_show" => restore_main_window(app),
+                    "tray_quit" => {
+                        if let Some(win) = app.get_webview_window("main") {
+                            let is_dirty = app
+                                .try_state::<DbManagerState>()
+                                .map(|db| {
+                                    let s = db.safety_state.blocking_read();
+                                    s.mode == ExecutionMode::Sandbox && s.has_uncommitted
+                                })
+                                .unwrap_or(false);
+                            let need_summary = match (
+                                app.try_state::<SettingsState>(),
+                                app.try_state::<LearningState>(),
+                                app.try_state::<ExitSummaryGuard>(),
+                            ) {
+                                (Some(ss), Some(ls), Some(guard)) => {
+                                    if guard.0.load(Ordering::SeqCst) {
+                                        false
+                                    } else {
+                                        let cfg = ss.inner.blocking_read();
+                                        let total = ls.inner.blocking_read().total_valid_sql;
+                                        cfg.learning.show_summary_on_exit
+                                            && total >= cfg.learning.summary_threshold
+                                    }
+                                }
+                                _ => false,
+                            };
+                            if (is_dirty || need_summary) && !win.is_visible().unwrap_or(true) {
+                                restore_main_window(app);
+                            }
+                            let _ = win.emit("app://tray-request-exit", ());
+                        } else {
+                            app.exit(0);
+                        }
+                    }
+                    _ => {}
+                });
+
+            if let Some(icon) = app.default_window_icon().cloned() {
+                tray_builder = tray_builder.icon(icon);
+            }
+            tray_builder.build(app)?;
+
             let _ = window.show();
             Ok(())
         })
@@ -154,37 +255,9 @@ fn main() {
                     let _ = window.emit("app://files-dropped", path_strings);
                 }
                 tauri::WindowEvent::CloseRequested { api, .. } => {
-                    // 1. 优先拦截沙盒未提交脏数据
-                    if let Some(db_state) = window.try_state::<DbManagerState>() {
-                        let safety = db_state.safety_state.blocking_read().clone();
-                        if safety.mode == ExecutionMode::Sandbox && safety.has_uncommitted {
-                            api.prevent_close();
-                            let _ = window.emit("app://confirm-dirty-exit", ());
-                            return;
-                        }
-                    }
+                    api.prevent_close();
 
-                    // 2. 达到退出学习总结阈值且开启提醒时，弹出高频命令总结 <dialog>
-                    if let (Some(settings_state), Some(learning_state), Some(exit_guard)) = (
-                        window.try_state::<SettingsState>(),
-                        window.try_state::<LearningState>(),
-                        window.try_state::<ExitSummaryGuard>(),
-                    ) {
-                        if !exit_guard.0.load(Ordering::SeqCst) {
-                            let cfg = settings_state.inner.blocking_read().clone();
-                            let total_sql = learning_state.inner.blocking_read().total_valid_sql;
-                            if cfg.learning.show_summary_on_exit
-                                && total_sql >= cfg.learning.summary_threshold
-                            {
-                                exit_guard.0.store(true, Ordering::SeqCst);
-                                api.prevent_close();
-                                let _ = window.emit("app://confirm-summary-exit", ());
-                                return;
-                            }
-                        }
-                    }
-
-                    // 3. 静默记住逻辑像素尺寸与位置（忽略最小化/最大化时的异常坐标）
+                    let mut close_action = "ask".to_string();
                     if let Some(settings_state) = window.try_state::<SettingsState>() {
                         let is_min = window.is_minimized().unwrap_or(false);
                         let is_max = window.is_maximized().unwrap_or(false);
@@ -200,6 +273,7 @@ fn main() {
                                     )
                                 });
                                 let mut current = settings_state.inner.blocking_write();
+                                close_action = current.appearance.close_action.clone();
                                 if current.appearance.remember_layout {
                                     current.appearance.window_width = logical_w.max(820);
                                     current.appearance.window_height = logical_h.max(540);
@@ -212,9 +286,25 @@ fn main() {
                                         &current,
                                     );
                                 }
+                            } else {
+                                close_action = settings_state
+                                    .inner
+                                    .blocking_read()
+                                    .appearance
+                                    .close_action
+                                    .clone();
                             }
+                        } else {
+                            close_action = settings_state
+                                .inner
+                                .blocking_read()
+                                .appearance
+                                .close_action
+                                .clone();
                         }
                     }
+
+                    let _ = window.emit("app://close-requested", close_action);
                 }
                 _ => {}
             }
@@ -236,6 +326,8 @@ fn main() {
             analyzer::export_learning_markdown,
             analyzer::format_sql,
             check_exit_summary_needed,
+            hide_to_tray,
+            exit_app,
             db_manager::list_connections,
             db_manager::save_connection,
             db_manager::delete_connection,
@@ -263,6 +355,12 @@ fn main() {
             db_manager::read_history_file,
             feedback::get_diagnostic_info,
             feedback::open_external_url,
+            updater::get_app_version,
+            updater::check_for_update,
+            updater::download_and_install_update,
+            updater::restart_app,
+            storage::get_storage_overview,
+            storage::clean_storage_category,
         ])
         .run(tauri::generate_context!())
         .expect("启动 CueSQL Tauri 运行时失败");

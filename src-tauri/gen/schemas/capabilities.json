@@ -1,1 +1,1 @@
-{"default":{"identifier":"default","description":"Default capability for CueSQL main window","local":true,"windows":["main"],"permissions":["core:default","core:window:allow-close","core:window:allow-set-title","core:window:allow-set-theme","core:event:default"]}}
+{"default":{"identifier":"default","description":"Default capability for CueSQL main window","local":true,"windows":["main"],"permissions":["core:default","core:window:allow-close","core:window:allow-set-title","core:window:allow-set-theme","core:event:default","updater:default","process:default"]}}

@@ -2612,6 +2612,7 @@ pub fn convert_mysql_value_typed(val: Value, col_type: ColumnType, character_set
 #[tauri::command]
 pub async fn save_history_sql(
     state: State<'_, DbManagerState>,
+    settings_state: State<'_, crate::settings::SettingsState>,
     sql: String,
     label: Option<String>,
 ) -> Result<HistoryEntry, String> {
@@ -2632,6 +2633,13 @@ pub async fn save_history_sql(
     let filename = format!("{}_{}.sql", stamp, suffix);
     let target = state.paths.history_dir.join(&filename);
     fs::write(&target, &sql).map_err(|e| format!("保存历史文件失败：{}", e))?;
+
+    let max_records = settings_state
+        .get_snapshot()
+        .await
+        .editor
+        .max_history_records as usize;
+    crate::storage::prune_history_files(&state.paths.history_dir, max_records);
 
     let preview = sql
         .lines()

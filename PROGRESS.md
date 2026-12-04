@@ -1,6 +1,6 @@
 # CueSQL 开发进度交接单
 
-- 当前阶段：阶段四打包体积优化、中文 NSIS 零残留脚本与 GitHub Actions 双平台签名发版流水线已配置完成（待发版验收与按需接入端内 `updater.rs`）
+- 当前阶段：`v1.2.1` 全新品牌 Logo 换新、端内在线更新、本地存储管理、系统托盘与阶段四双平台签名发布流水线已全部就绪（29/29 单元测试通过）
 - 已完成：
   - 阶段一（V1.0 核心骨架）：`paths.rs`、`settings.rs`、`crypto.rs`、`env_check.rs`、`db_manager.rs` 基础连接/流式截断/强停、纯原生前端与离线 CodeMirror 6（`ui/vendor/codemirror-sql.bundle.mjs`）
   - 阶段二（V1.1 安全引擎与报错医生）：
@@ -18,12 +18,15 @@
     - **零运维多通道用户反馈系统（`src-tauri/src/feedback.rs` + `ui/js/feedback.js`）**：支持 `get_diagnostic_info` 脱敏环境诊断信息采集（严格隔离连接配置、密钥与表数据）与 `<details>` 折叠预览；支持零门槛免强制填写直达腾讯问卷（自动静默复制信息至剪贴板）、GitHub Issue 预填链接、联系邮箱纯展示与一键复制；打通报错医生「反馈此问题」联动入口、顶部 `··· 更多` / 设置「关于与更新」入口及 `Ctrl+K` 命令面板中文/拼音模糊检索入口
     - **彻底离线化与单元测试验证**：Tailwind 与 CodeMirror 6 已全部离线化至 `ui/vendor/`；`open_external_url` 协议白名单校验（仅放行 `https://` / `mailto:`）及脱敏诊断字段单测落地，`cargo check` 与 `cargo test`（24/24 单元测试）全部通过
   - 阶段四（V1.2 发布配置、零残留 NSIS 与双平台自动签名发布）：
-    - **Release 体积优化与版本统一**：`src-tauri/Cargo.toml` 与 `src-tauri/tauri.conf.json` 版本统一为 `1.2.0`；`Cargo.toml` 新增 `[profile.release]`（`opt-level = "s"`、`lto = true`、`codegen-units = 1`、`strip = true`、`panic = "abort"`）
+    - **Release 体积优化与版本统一**：`src-tauri/Cargo.toml` 与 `src-tauri/tauri.conf.json` 版本统一递增至 `1.2.1`；`Cargo.toml` 新增 `[profile.release]`（`opt-level = "s"`、`lto = true`、`codegen-units = 1`、`strip = true`、`panic = "abort"`）与 `tray-icon` 特性
     - **中文 NSIS 打包与零残留卸载钩子（`src-tauri/nsis/hooks.nsh` + `tauri.conf.json`）**：启用 `bundle.createUpdaterArtifacts = true`、配置 `targets: ["nsis", "appimage"]`、简体中文 `SimpChinese` / `currentUser` / `lzma` 压缩并接入 `plugins.updater.pubkey`；`hooks.nsh`（UTF-8 BOM）实现 `NSIS_HOOK_PREINSTALL` 根目录与 `Program Files`/`Windows` 受保护目录拦截，以及 `NSIS_HOOK_POSTUNINSTALL` 依据 `$UpdateMode` 在升级时保留 `data/`、仅主动卸载时精准删除 `data/` 与非递归 `RMDir "$INSTDIR"`
     - **GitHub Actions 双平台构建与自动签名发版（`.github/workflows/release.yml`）**：支持 `v*` 标签与 `workflow_dispatch` 触发，覆盖 `windows-latest`（`--bundles nsis`）与 `ubuntu-22.04`（`--bundles appimage`）双平台，集成 `tauri-apps/tauri-action@v0`（`includeUpdaterJson: true`、`tagName: v__VERSION__`、`releaseName: CueSQL v__VERSION__`）自动签名并生成 `latest.json`
     - **阶段四配置后编译单测验收**：`cargo check` 与 `cargo test`（24/24 单元测试）全部通过
+    - **端内在线更新闭环（`src-tauri/src/updater.rs` + `ui/js/updater.js`）**：引入 `tauri-plugin-updater` 与 `tauri-plugin-process` 并放行权限；实现 `get_app_version`、`check_for_update`、`download_and_install_update`（签名校验 + `updater://progress` 进度推送）与 `restart_app`；支持启动 3 秒后静默检查、右下角 Win11 毛玻璃推送卡片、状态栏更新胶囊、安全解析 `release_notes` 详情弹窗、重启前沙盒未提交拦截及设置中心 `auto_check_update` 开关
+    - **本地自动生成文件存储管理（`src-tauri/src/storage.rs` + `ui/js/storage.js`）**：提供 `get_storage_overview` 分类扫描与体积统计（WebView 缓存、SQL 历史、应用配置、临时与日志文件、受保护凭据 `connections.json` / `.master.key`）和 `clean_storage_category` 越界与受保护文件拦截清理；Windows WebView2 文件锁占用时自动写入 `data/.pending_cache_clean`，由 `main.rs` 在初始化 WebView 前自动完成清空；`settings.rs` 新增 `max_history_records`（默认 `500`）并在 `save_history_sql` 自动裁剪旧历史；前端「数据与存储」提供纯 CSS 堆叠占比进度条、图例、每页 2 项共 3 页的翻页明细列表（`180ms` 淡入、刷新保持当前页码）、一键打开/复制目录、分类清理确认及 `Ctrl+K`「存储空间管理 / 打开本地数据目录」入口
+    - **设置中心统一尺寸、动效打磨与系统托盘关闭策略（`main.rs` + `settings.rs` + `ui.js`）**：锁定设置中心 `<dialog>` 外框固定宽高（`min(820px, 92vw) × min(540px, 84vh)`）并优化切页淡入、导航指示条缩放与沙盒按钮组精确网格展开/收起动效（含 `prefers-reduced-motion` 降级）；启用 Tauri 2.0 系统托盘（左键恢复主窗口、右键「显示主窗口 / 退出 CueSQL」），拦截 `CloseRequested` 配合 `<dialog id="close-action-dialog">` 实现「最小化到后台 / 直接退出 / 记住选择（`close_action`）」及设置中心联动
+    - **全新「C 字环绕笑眼小猫」Logo 换新与全尺寸图标生成（`v1.2.1`）**：重绘纯矢量 [`assets/icon.svg`](assets/icon.svg) 并生成透明圆角 [`assets/icon.png`](assets/icon.png)、[`ui/assets/icon.png`](ui/assets/icon.png) 及 `src-tauri/icons/` 全套多帧 `.ico` / `.icns` / PNG 图标资源，`cargo check` 与 `cargo test`（29/29 单元测试）全部通过
 - 待确认 / 尚未落地项：
-  - 代码库中暂未创建 `src-tauri/src/updater.rs`，`Cargo.toml` 与 `capabilities/default.json` 亦尚未接入 `tauri-plugin-updater`（客户端端内静默检查更新功能按需补齐；CI/CD 侧 `latest.json` 与 `.sig` 签名产物流水线已就绪）。
-  - 在 GitHub 仓库 `Settings -> Secrets and variables -> Actions` 配置 `TAURI_SIGNING_PRIVATE_KEY` 后，推送 `v1.2.0` 标签即可触发首次双平台正式签名发布。
-- 当前卡点：无（24/24 单元测试全绿）
-- 下一步：配置 GitHub Secret `TAURI_SIGNING_PRIVATE_KEY` 并推送 `v1.2.0` 标签验证 GitHub Actions 双平台构建产物，完成 Windows NSIS 与 Linux AppImage 零残留真机验收
+  - 等待推送 `v1.2.1` 标签触发 GitHub Actions 双平台构建并完成产物（`.exe` + `.AppImage` + `latest.json`）真机零残留、系统托盘与在线更新验收。
+- 当前卡点：无（29/29 单元测试全绿）
+- 下一步：推送代码与 `v1.2.1` 标签至 GitHub，观察 GitHub Actions 双平台自动构建与签名发版结果并完成真机验收

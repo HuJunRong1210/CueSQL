@@ -26,6 +26,10 @@ fn is_valid_preferred_theme(t: &str) -> bool {
     )
 }
 
+fn is_valid_close_action(a: &str) -> bool {
+    matches!(a, "ask" | "minimize" | "exit")
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppearanceSettings {
@@ -34,6 +38,7 @@ pub struct AppearanceSettings {
     pub ui_scale: u16,
     pub editor_font_size: u16,
     pub remember_layout: bool,
+    pub close_action: String,
     pub window_width: u32,
     pub window_height: u32,
     pub window_x: Option<i32>,
@@ -50,6 +55,7 @@ impl Default for AppearanceSettings {
             ui_scale: 100,
             editor_font_size: 14,
             remember_layout: true,
+            close_action: "ask".to_string(),
             window_width: 1280,
             window_height: 820,
             window_x: None,
@@ -67,6 +73,7 @@ pub struct EditorSettings {
     pub tab_completion: bool,
     pub tab_size: u8,
     pub auto_save_history: bool,
+    pub max_history_records: u32,
 }
 
 impl Default for EditorSettings {
@@ -76,6 +83,7 @@ impl Default for EditorSettings {
             tab_completion: true,
             tab_size: 4,
             auto_save_history: true,
+            max_history_records: 500,
         }
     }
 }
@@ -140,6 +148,20 @@ impl Default for ConnectionSettings {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UpdateSettings {
+    pub auto_check_update: bool,
+}
+
+impl Default for UpdateSettings {
+    fn default() -> Self {
+        Self {
+            auto_check_update: true,
+        }
+    }
+}
+
 /// 全局应用配置（所有字段通过 #[serde(default)] 兜底，兼容平滑升级）
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
@@ -149,6 +171,7 @@ pub struct AppSettings {
     pub safety: SafetySettings,
     pub learning: LearningSettings,
     pub connection: ConnectionSettings,
+    pub update: UpdateSettings,
 }
 
 impl AppSettings {
@@ -156,6 +179,9 @@ impl AppSettings {
     pub fn sanitize(&mut self) {
         if !is_valid_theme(&self.appearance.theme) {
             self.appearance.theme = "light".to_string();
+        }
+        if !is_valid_close_action(&self.appearance.close_action) {
+            self.appearance.close_action = "ask".to_string();
         }
         if !is_valid_preferred_theme(&self.appearance.preferred_theme) {
             self.appearance.preferred_theme = if is_valid_preferred_theme(&self.appearance.theme) {
@@ -170,6 +196,7 @@ impl AppSettings {
             self.appearance.preferred_theme = self.appearance.theme.clone();
         }
         self.editor.max_rows = self.editor.max_rows.clamp(100, 2000);
+        self.editor.max_history_records = self.editor.max_history_records.clamp(50, 5000);
         self.appearance.ui_scale = self.appearance.ui_scale.clamp(80, 150);
         self.appearance.editor_font_size = self.appearance.editor_font_size.clamp(11, 28);
         self.appearance.sidebar_width = self.appearance.sidebar_width.clamp(160, 520);
@@ -597,6 +624,7 @@ mod tests {
         // 首次不存在时自动生成默认 settings.json
         let initial = load_settings_from_disk(&paths);
         assert_eq!(initial.editor.max_rows, 500);
+        assert_eq!(initial.editor.max_history_records, 500);
         assert!(paths.settings_file.exists());
 
         // 模拟旧版含已废弃字段 show_welcome_card 且缺少 onboarding_completed 的 JSON（serde 自动忽略未知字段）
@@ -607,11 +635,20 @@ mod tests {
         .unwrap();
         let upgraded = load_settings_from_disk(&paths);
         assert_eq!(upgraded.editor.max_rows, 2000);
+        assert_eq!(upgraded.editor.max_history_records, 500);
         assert_eq!(upgraded.editor.tab_size, 4);
         assert_eq!(upgraded.safety.red_db_default_mode, "ReadOnly");
         assert_eq!(upgraded.appearance.theme, "light");
         assert_eq!(upgraded.appearance.preferred_theme, "light");
+        assert_eq!(
+            upgraded.appearance.close_action, "ask",
+            "旧版配置缺少 close_action 时应默认为 ask"
+        );
         assert!(upgraded.connection.auto_reconnect_last);
+        assert!(
+            upgraded.update.auto_check_update,
+            "旧版配置缺少 update.auto_check_update 时应默认为 true"
+        );
         assert!(!upgraded.connection.was_connected);
         assert_eq!(upgraded.connection.last_connection_id, None);
         assert_eq!(upgraded.connection.last_database, None);
@@ -643,6 +680,8 @@ mod tests {
         modified.connection.last_connection_id = Some("conn_1".to_string());
         modified.connection.last_database = Some("shop".to_string());
         modified.connection.was_connected = true;
+        modified.update.auto_check_update = false;
+        modified.appearance.close_action = "minimize".to_string();
         save_settings_to_disk(&paths, &modified).unwrap();
         let persisted = load_settings_from_disk(&paths);
         assert_eq!(persisted.editor.max_rows, 1200);
@@ -650,6 +689,14 @@ mod tests {
         assert_eq!(persisted.connection.last_connection_id.as_deref(), Some("conn_1"));
         assert_eq!(persisted.connection.last_database.as_deref(), Some("shop"));
         assert!(persisted.connection.was_connected);
+        assert!(!persisted.update.auto_check_update);
+        assert_eq!(persisted.appearance.close_action, "minimize");
+
+        // 非法 close_action 应自动修正回 "ask"
+        let mut invalid_close = persisted.clone();
+        invalid_close.appearance.close_action = "unknown_mode".to_string();
+        invalid_close.sanitize();
+        assert_eq!(invalid_close.appearance.close_action, "ask");
 
         let reset = AppSettings::default();
         save_settings_to_disk(&paths, &reset).unwrap();

@@ -62,6 +62,29 @@ export const api = {
   readHistoryFile: (filename) => invoke("read_history_file", { filename }),
   getDiagnosticInfo: () => invoke("get_diagnostic_info"),
   openExternalUrl: (url) => invoke("open_external_url", { url }),
+  getAppVersion: () => invoke("get_app_version"),
+  checkForUpdate: () => invoke("check_for_update"),
+  downloadAndInstallUpdate: () => invoke("download_and_install_update"),
+  restartApp: () => invoke("restart_app"),
+  getStorageOverview: () => invoke("get_storage_overview"),
+  cleanStorageCategory: (categoryId) => invoke("clean_storage_category", { categoryId }),
+  hideToTray: () => invoke("hide_to_tray"),
+  exitApp: () => invoke("exit_app"),
+
+  onCloseRequested: (handler) => {
+    if (!tauriEvent?.listen) return Promise.resolve(() => {});
+    return tauriEvent.listen("app://close-requested", (event) => handler(event.payload));
+  },
+
+  onTrayRequestExit: (handler) => {
+    if (!tauriEvent?.listen) return Promise.resolve(() => {});
+    return tauriEvent.listen("app://tray-request-exit", () => handler());
+  },
+
+  onUpdateProgress: (handler) => {
+    if (!tauriEvent?.listen) return Promise.resolve(() => {});
+    return tauriEvent.listen("updater://progress", (event) => handler(event.payload));
+  },
 
   onMetadataReady: (handler) => {
     if (!tauriEvent?.listen) return Promise.resolve(() => {});
