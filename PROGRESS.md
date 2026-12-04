@@ -1,6 +1,6 @@
 # CueSQL 开发进度交接单
 
-- 当前阶段：`v1.2.1` 全新品牌 Logo 换新、端内在线更新、本地存储管理、系统托盘与阶段四双平台签名发布流水线已全部就绪（29/29 单元测试通过）
+- 当前阶段：`v1.2.2`（EXPLAIN 性能体检修复与 NSIS 安装包图标统一）已就绪并触发双平台签名发布（29/29 单元测试通过）
 - 已完成：
   - 阶段一（V1.0 核心骨架）：`paths.rs`、`settings.rs`、`crypto.rs`、`env_check.rs`、`db_manager.rs` 基础连接/流式截断/强停、纯原生前端与离线 CodeMirror 6（`ui/vendor/codemirror-sql.bundle.mjs`）
   - 阶段二（V1.1 安全引擎与报错医生）：
@@ -26,7 +26,8 @@
     - **本地自动生成文件存储管理（`src-tauri/src/storage.rs` + `ui/js/storage.js`）**：提供 `get_storage_overview` 分类扫描与体积统计（WebView 缓存、SQL 历史、应用配置、临时与日志文件、受保护凭据 `connections.json` / `.master.key`）和 `clean_storage_category` 越界与受保护文件拦截清理；Windows WebView2 文件锁占用时自动写入 `data/.pending_cache_clean`，由 `main.rs` 在初始化 WebView 前自动完成清空；`settings.rs` 新增 `max_history_records`（默认 `500`）并在 `save_history_sql` 自动裁剪旧历史；前端「数据与存储」提供纯 CSS 堆叠占比进度条、图例、每页 2 项共 3 页的翻页明细列表（`180ms` 淡入、刷新保持当前页码）、一键打开/复制目录、分类清理确认及 `Ctrl+K`「存储空间管理 / 打开本地数据目录」入口
     - **设置中心统一尺寸、动效打磨与系统托盘关闭策略（`main.rs` + `settings.rs` + `ui.js`）**：锁定设置中心 `<dialog>` 外框固定宽高（`min(820px, 92vw) × min(540px, 84vh)`）并优化切页淡入、导航指示条缩放与沙盒按钮组精确网格展开/收起动效（含 `prefers-reduced-motion` 降级）；启用 Tauri 2.0 系统托盘（左键恢复主窗口、右键「显示主窗口 / 退出 CueSQL」），拦截 `CloseRequested` 配合 `<dialog id="close-action-dialog">` 实现「最小化到后台 / 直接退出 / 记住选择（`close_action`）」及设置中心联动
     - **全新「C 字环绕笑眼小猫」Logo 换新与全尺寸图标生成（`v1.2.1`）**：重绘纯矢量 [`assets/icon.svg`](assets/icon.svg) 并生成透明圆角 [`assets/icon.png`](assets/icon.png)、[`ui/assets/icon.png`](ui/assets/icon.png) 及 `src-tauri/icons/` 全套多帧 `.ico` / `.icns` / PNG 图标资源，`cargo check` 与 `cargo test`（29/29 单元测试）全部通过
+    - **EXPLAIN 性能体检修复与 `v1.2.2` 在线更新发布**：补齐后端 `translate_explain_rows`（空字符串/NULL/大小写别名兜底 `未知`/`无`/`0`）、`prepare_explain_plan`（多语句 `USE db` 上下文与 `EXPLAIN` 去重）及前端 [`ui/js/explain.js`](ui/js/explain.js) 安全渲染；统一 `Cargo.toml` 与 `tauri.conf.json` 版本号至 `1.2.2` 并推送 `v1.2.2` 标签触发双平台自动更新清单（`latest.json`）发布
 - 待确认 / 尚未落地项：
-  - 等待推送 `v1.2.1` 标签触发 GitHub Actions 双平台构建并完成产物（`.exe` + `.AppImage` + `latest.json`）真机零残留、系统托盘与在线更新验收。
+  - 等待 `v1.2.2` GitHub Actions 构建完成后，在旧版本（`v1.2.1`）端内验证在线更新推送、签名安装与 EXPLAIN 性能体检效果。
 - 当前卡点：无（29/29 单元测试全绿）
-- 下一步：推送代码与 `v1.2.1` 标签至 GitHub，观察 GitHub Actions 双平台自动构建与签名发版结果并完成真机验收
+- 下一步：在 https://github.com/HuJunRong1210/CueSQL/actions 确认 `v1.2.2` 构建与 `latest.json` 发布成功，并在旧版客户端验收端内一键更新

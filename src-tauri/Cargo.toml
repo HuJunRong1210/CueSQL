@@ -1,6 +1,6 @@
 [package]
 name = "cuesql"
-version = "1.2.1"
+version = "1.2.2"
 description = "极致轻量、高颜值、跨平台、全中文学习型 MySQL 桌面客户端"
 authors = ["CueSQL"]
 edition = "2021"

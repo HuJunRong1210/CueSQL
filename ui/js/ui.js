@@ -25,6 +25,7 @@ import {
 import { CHEATSHEET_CATEGORIES, filterCheatsheet } from "./cheatsheet.js";
 import { initOnboarding, openOnboardingDialog } from "./onboarding.js";
 import { initFeedback, openFeedbackDialog } from "./feedback.js";
+import { renderExplainReport } from "./explain.js";
 import {
   initUpdater,
   checkForUpdatesInteractive,
@@ -785,19 +786,7 @@ async function handleExplainSql() {
   }
   try {
     const report = await api.explainSql(target.sql);
-    $("explain-summary").textContent = `${report.summary}（耗时 ${report.elapsedMs} ms）`;
-    const box = $("explain-steps");
-    box.innerHTML = "";
-    for (const step of report.steps) {
-      const card = document.createElement("div");
-      card.className = `explain-card sev-${step.severity}`;
-      card.innerHTML = `
-        <div class="font-semibold text-sm mb-2">表 ${escapeHtml(step.table)} · type=${escapeHtml(step.accessType)} · key=${escapeHtml(step.key)} · 预估扫描 ${escapeHtml(step.rows)} 行</div>
-        <div class="text-sm">${escapeHtml(step.explanation)}</div>
-        <div class="text-xs text-muted mt-2">Extra: ${escapeHtml(step.extra)}</div>
-      `;
-      box.appendChild(card);
-    }
+    renderExplainReport($("explain-summary"), $("explain-steps"), report);
     $("dlg-explain").showModal();
   } catch (e) {
     showMessageDialog("EXPLAIN 体检失败", String(e));

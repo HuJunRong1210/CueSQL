@@ -1617,21 +1617,40 @@ pub struct ExplainReport {
     pub summary: String,
 }
 
-pub fn translate_explain_rows(sql: &str, cols: &[QueryColumn], rows: &[Vec<CellValue>], elapsed_ms: u128) -> ExplainReport {
-    let col_idx = |target: &str| -> Option<usize> {
-        cols.iter().position(|c| c.name.eq_ignore_ascii_case(target))
-    };
-    let get_cell = |row: &[CellValue], name: &str| -> String {
-        col_idx(name)
-            .and_then(|i| row.get(i))
-            .map(|c| {
-                if c.kind == "null" {
-                    "NULL".to_string()
-                } else {
-                    c.value.clone()
-                }
-            })
-            .unwrap_or_else(|| "-".to_string())
+fn find_explain_col(cols: &[QueryColumn], aliases: &[&str]) -> Option<usize> {
+    cols.iter().position(|c| {
+        let cname = c.name.trim();
+        aliases.iter().any(|alias| cname.eq_ignore_ascii_case(alias))
+    })
+}
+
+fn normalize_explain_cell(cell: Option<&CellValue>, fallback: &str) -> String {
+    match cell {
+        None => fallback.to_string(),
+        Some(c) => {
+            let trimmed = c.value.trim();
+            if c.kind == "null"
+                || trimmed.is_empty()
+                || trimmed.eq_ignore_ascii_case("null")
+                || trimmed == "-"
+            {
+                fallback.to_string()
+            } else {
+                trimmed.to_string()
+            }
+        }
+    }
+}
+
+pub fn translate_explain_rows(
+    sql: &str,
+    cols: &[QueryColumn],
+    rows: &[Vec<CellValue>],
+    elapsed_ms: u128,
+) -> ExplainReport {
+    let get_cell = |row: &[CellValue], aliases: &[&str], fallback: &str| -> String {
+        let cell = find_explain_col(cols, aliases).and_then(|i| row.get(i));
+        normalize_explain_cell(cell, fallback)
     };
 
     let mut steps = Vec::with_capacity(rows.len());
@@ -1639,13 +1658,17 @@ pub fn translate_explain_rows(sql: &str, cols: &[QueryColumn], rows: &[Vec<CellV
     let mut has_filesort = false;
 
     for row in rows {
-        let id = get_cell(row, "id");
-        let select_type = get_cell(row, "select_type");
-        let table = get_cell(row, "table");
-        let access_type = get_cell(row, "type");
-        let key = get_cell(row, "key");
-        let est_rows = get_cell(row, "rows");
-        let extra = get_cell(row, "Extra");
+        let id = get_cell(row, &["id"], "1");
+        let select_type = get_cell(row, &["select_type", "selectType"], "SIMPLE");
+        let mut table = get_cell(row, &["table", "table_name", "tableName"], "未知");
+        let access_type = get_cell(row, &["type", "access_type", "accessType"], "未知");
+        let key = get_cell(row, &["key", "index", "index_name", "indexName"], "无");
+        let est_rows = get_cell(row, &["rows", "est_rows", "estRows", "scanned_rows"], "0");
+        let extra = get_cell(row, &["Extra", "extra"], "无");
+
+        if table == "未知" && extra.contains("No tables used") {
+            table = "无".to_string();
+        }
 
         let mut notes = Vec::new();
         let mut severity = "good";
@@ -1676,22 +1699,26 @@ pub fn translate_explain_rows(sql: &str, cols: &[QueryColumn], rows: &[Vec<CellV
                 ));
             }
             _ => {
-                notes.push(format!("访问类型 `{}`，预计扫描 {} 行。", access_type, est_rows));
+                if extra.contains("No tables used") {
+                    notes.push("当前查询未涉及具体数据表（No tables used），无需索引扫描。".to_string());
+                } else {
+                    notes.push(format!("访问类型 `{}`，预计扫描 {} 行。", access_type, est_rows));
+                }
             }
         }
 
-        if extra.contains("Using filesort") {
+        if extra != "无" && extra.contains("Using filesort") {
             if severity == "good" {
                 severity = "warn";
             }
             has_filesort = true;
             notes.push("出现 Using filesort：ORDER BY 未能直接利用索引排序，需额外内存/磁盘排序。".to_string());
         }
-        if extra.contains("Using temporary") {
+        if extra != "无" && extra.contains("Using temporary") {
             severity = "bad";
             notes.push("出现 Using temporary：MySQL 创建了临时表处理分组/去重，建议优化 GROUP BY 或索引。".to_string());
         }
-        if extra.contains("Using index") && !extra.contains("Using index condition") {
+        if extra != "无" && extra.contains("Using index") && !extra.contains("Using index condition") {
             notes.push("命中覆盖索引（Using index），无需回表查询，速度极快。".to_string());
         }
 
@@ -1726,32 +1753,78 @@ pub fn translate_explain_rows(sql: &str, cols: &[QueryColumn], rows: &[Vec<CellV
     }
 }
 
+pub fn prepare_explain_plan(sql: &str) -> Result<(String, Vec<(String, PolicyEffect, Option<u32>)>), String> {
+    let stmts = split_statements(sql)?;
+    if stmts.is_empty() {
+        return Err("请先输入或选中需要体检的 SQL 语句。".to_string());
+    }
+
+    let mut use_stmts = Vec::new();
+    let mut target_stmt: Option<String> = None;
+
+    for stmt in stmts {
+        if extract_use_database_name(&stmt).is_some() {
+            // 若尚未选定体检语句，收集前置 USE <db> 以便在目标库上下文下执行 EXPLAIN
+            if target_stmt.is_none() {
+                use_stmts.push(stmt);
+            }
+            continue;
+        }
+        let analyzed = analyze_statement(&stmt)?;
+        if matches!(analyzed.kind, StatementKind::ReadQuery | StatementKind::DmlWrite) {
+            target_stmt = Some(stmt);
+        } else if target_stmt.is_none() {
+            return Err("EXPLAIN 仅支持 SELECT / UPDATE / DELETE / INSERT 语句的性能体检。".to_string());
+        }
+    }
+
+    let target = target_stmt.ok_or_else(|| {
+        "EXPLAIN 仅支持 SELECT / UPDATE / DELETE / INSERT 语句的性能体检。".to_string()
+    })?;
+
+    let upper = target.trim_start().to_ascii_uppercase();
+    if upper.starts_with("EXPLAIN ANALYZE")
+        || upper.contains("FORMAT=JSON")
+        || upper.contains("FORMAT = JSON")
+        || upper.contains("FORMAT=TREE")
+        || upper.contains("FORMAT = TREE")
+    {
+        return Err("EXPLAIN 性能体检仅支持标准表格格式，请去掉 ANALYZE / FORMAT=JSON/TREE 或直接选中原查询语句。".to_string());
+    }
+
+    let already_explain = upper == "EXPLAIN"
+        || upper.starts_with("EXPLAIN ")
+        || upper.starts_with("EXPLAIN\t")
+        || upper.starts_with("EXPLAIN\n")
+        || upper.starts_with("EXPLAIN\r");
+    let explain_query = if already_explain {
+        target.clone()
+    } else {
+        format!("EXPLAIN {}", target)
+    };
+
+    let mut plan: Vec<(String, PolicyEffect, Option<u32>)> = use_stmts
+        .into_iter()
+        .map(|s| (s, PolicyEffect::None, None))
+        .collect();
+    plan.push((explain_query, PolicyEffect::None, None));
+    Ok((target, plan))
+}
+
 #[tauri::command]
 pub async fn explain_sql(
     state: State<'_, DbManagerState>,
     sql: String,
 ) -> Result<ExplainReport, String> {
-    let stmts = split_statements(&sql)?;
-    let target = stmts
-        .into_iter()
-        .next()
-        .ok_or_else(|| "请先输入或选中需要体检的 SQL 语句。".to_string())?;
-
-    let analyzed = analyze_statement(&target)?;
-    if !matches!(
-        analyzed.kind,
-        StatementKind::ReadQuery | StatementKind::DmlWrite
-    ) {
-        return Err("EXPLAIN 仅支持 SELECT / UPDATE / DELETE / INSERT 语句的性能体检。".to_string());
-    }
-
-    let explain_query = format!("EXPLAIN {}", target);
-    let plan = vec![(explain_query, PolicyEffect::None, None)];
+    let (target, plan) = prepare_explain_plan(&sql)?;
     let (res, _, err_opt) = run_plan_internal(&state, &plan, 200).await?;
     if let Some((_, exec_err)) = err_opt {
         return Err(exec_err.raw_error);
     }
     let r = res.ok_or_else(|| "EXPLAIN 未返回结果".to_string())?;
+    if r.kind != "rows" || r.columns.is_empty() {
+        return Err("MySQL 未返回可解析的 EXPLAIN 表格结果集。".to_string());
+    }
     Ok(translate_explain_rows(&target, &r.columns, &r.rows, r.elapsed_ms))
 }
 
@@ -3086,8 +3159,52 @@ mod tests {
         ]];
         let report = translate_explain_rows("SELECT * FROM students ORDER BY age", &cols, &rows, 4);
         assert_eq!(report.steps[0].severity, "bad");
+        assert_eq!(report.steps[0].key, "无");
+        assert_eq!(report.steps[0].extra, "Using filesort");
         assert!(report.steps[0].explanation.contains("全表扫描"));
         assert!(report.steps[0].explanation.contains("Using filesort"));
+
+        // 测试空字符串/NULL/大小写别名/无表查询的 EXPLAIN 兜底字段映射
+        let mixed_cols = vec![
+            QueryColumn { name: "ID".to_string(), type_name: "BIGINT".to_string() },
+            QueryColumn { name: "SelectType".to_string(), type_name: "VARCHAR".to_string() },
+            QueryColumn { name: "Table_Name".to_string(), type_name: "VARCHAR".to_string() },
+            QueryColumn { name: "access_type".to_string(), type_name: "VARCHAR".to_string() },
+            QueryColumn { name: "KEY".to_string(), type_name: "VARCHAR".to_string() },
+            QueryColumn { name: "EST_ROWS".to_string(), type_name: "BIGINT".to_string() },
+            QueryColumn { name: " extra ".to_string(), type_name: "VARCHAR".to_string() },
+        ];
+        let empty_rows = vec![vec![
+            CellValue { kind: "null".to_string(), value: "NULL".to_string() },
+            CellValue { kind: "text".to_string(), value: "".to_string() },
+            CellValue { kind: "null".to_string(), value: "NULL".to_string() },
+            CellValue { kind: "text".to_string(), value: "   ".to_string() },
+            CellValue { kind: "text".to_string(), value: "-".to_string() },
+            CellValue { kind: "null".to_string(), value: "NULL".to_string() },
+            CellValue { kind: "text".to_string(), value: "".to_string() },
+        ]];
+        let fallback_report = translate_explain_rows("SELECT 1", &mixed_cols, &empty_rows, 1);
+        assert_eq!(fallback_report.steps[0].table, "未知");
+        assert_eq!(fallback_report.steps[0].access_type, "未知");
+        assert_eq!(fallback_report.steps[0].key, "无");
+        assert_eq!(fallback_report.steps[0].rows, "0");
+        assert_eq!(fallback_report.steps[0].extra, "无");
+        assert!(!fallback_report.steps[0].explanation.contains("``"));
+
+        // 测试多语句 EXPLAIN 计划准备（USE db + 目标查询、去重 EXPLAIN 前缀、拦截非表格 FORMAT）
+        let (target1, plan1) = prepare_explain_plan("USE shop_db; SELECT * FROM orders WHERE id = 1;").unwrap();
+        assert_eq!(target1, "SELECT * FROM orders WHERE id = 1");
+        assert_eq!(plan1.len(), 2);
+        assert_eq!(plan1[0].0, "USE shop_db");
+        assert_eq!(plan1[1].0, "EXPLAIN SELECT * FROM orders WHERE id = 1");
+
+        let (target2, plan2) = prepare_explain_plan("EXPLAIN SELECT * FROM users;").unwrap();
+        assert_eq!(target2, "EXPLAIN SELECT * FROM users");
+        assert_eq!(plan2.len(), 1);
+        assert_eq!(plan2[0].0, "EXPLAIN SELECT * FROM users");
+
+        assert!(prepare_explain_plan("USE shop_db;").is_err());
+        assert!(prepare_explain_plan("EXPLAIN FORMAT=JSON SELECT * FROM users;").is_err());
 
         // 测试 GBK 流式解码器能正确处理跨行与特殊引号/反斜杠
         let (gbk_bytes, _, _) = GBK.encode("col1,col2\n\"a\\b'c\n换行\",123\n");

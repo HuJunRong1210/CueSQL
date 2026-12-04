@@ -53,7 +53,10 @@ jobs:
         with:
           tagName: v__VERSION__
           releaseName: CueSQL v__VERSION__
-          releaseBody: 'CueSQL 双平台签名安装包与便携版发布。下载后请根据系统选择 Windows (`*-setup.exe`) 或 Linux (`*.AppImage`)。'
+          releaseBody: |
+            ### 更新亮点
+            - **EXPLAIN 性能体检修复**：全面兼容字段映射并补齐空值兜底（`无` / `未知` / `0`），修复多语句选中（如前置 `USE db;`）与重复 `EXPLAIN` 前缀导致的异常或空白展示。
+            - **图标与发布一致性**：Windows NSIS 安装包已统一为「C 字环绕笑眼小猫」品牌图标，支持客户端一键签名更新。
           releaseDraft: false
           prerelease: false
           includeUpdaterJson: true
