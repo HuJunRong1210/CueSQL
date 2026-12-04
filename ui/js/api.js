@@ -18,15 +18,22 @@ export const api = {
   deleteConnection: (id) => invoke("delete_connection", { id }),
   testConnection: (input) => invoke("test_connection", { input }),
   connectDb: (id) => invoke("connect_db", { id }),
-  disconnectDb: () => invoke("disconnect_db"),
-  safeExit: () => invoke("safe_exit"),
+  disconnectDb: (dirtyAction = null) => invoke("disconnect_db", { dirtyAction }),
+  safeExit: (dirtyAction = null) => invoke("safe_exit", { dirtyAction }),
   useDatabase: (database) => invoke("use_database", { database }),
+
+  getSafetyState: () => invoke("get_safety_state"),
+  switchExecutionMode: (targetMode, confirmRed = false, dirtyAction = null) =>
+    invoke("switch_execution_mode", { targetMode, confirmRed, dirtyAction }),
+  sandboxCommit: () => invoke("sandbox_commit"),
+  sandboxRollback: () => invoke("sandbox_rollback"),
 
   getMetadata: () => invoke("get_metadata"),
   refreshMetadata: () => invoke("refresh_metadata"),
   fetchTableColumns: (database, table) => invoke("fetch_table_columns", { database, table }),
 
-  executeSql: (sql) => invoke("execute_sql", { sql }),
+  executeSql: (sql, confirmDangerous = false, startLine = null) =>
+    invoke("execute_sql", { sql, confirmDangerous, startLine }),
   stopActiveQuery: () => invoke("stop_active_query"),
   previewTable: (database, table) => invoke("preview_table", { database, table }),
   showCreateTable: (database, table) => invoke("show_create_table", { database, table }),
@@ -38,5 +45,10 @@ export const api = {
   onMetadataReady: (handler) => {
     if (!tauriEvent?.listen) return Promise.resolve(() => {});
     return tauriEvent.listen("db://metadata-ready", (event) => handler(event.payload));
+  },
+
+  onConfirmDirtyExit: (handler) => {
+    if (!tauriEvent?.listen) return Promise.resolve(() => {});
+    return tauriEvent.listen("app://confirm-dirty-exit", () => handler());
   },
 };

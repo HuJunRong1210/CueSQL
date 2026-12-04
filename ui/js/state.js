@@ -15,6 +15,14 @@ export const appState = {
   settings: null,
   connections: [],
   activeConnection: null,
+  safetyState: {
+    mode: "Normal",
+    hasUncommitted: false,
+    uncommittedCount: 0,
+    uncommittedOps: [],
+    isExecuting: false,
+    envTag: "",
+  },
   metadata: {
     databases: [],
     tables: {},

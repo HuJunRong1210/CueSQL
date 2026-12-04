@@ -1,4 +1,10 @@
+use crate::analyzer::{
+    analyze_statement, split_statements, AnalyzedStatement, DangerousOp, StatementKind,
+};
 use crate::crypto::LocalCrypto;
+use crate::error_doctor::{
+    diagnose_mysql_error_with_code, precheck_sql, print_terminal_diagnosis, ErrorDiagnosis,
+};
 use crate::paths::AppPaths;
 use crate::settings::SettingsState;
 use chrono::Local;
@@ -14,15 +20,81 @@ use std::time::Instant;
 use tauri::{AppHandle, Emitter, State};
 use tokio::sync::{Mutex, RwLock};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ExecutionMode {
+    Normal,
+    ReadOnly,
+    Sandbox,
+}
+
+impl Default for ExecutionMode {
+    fn default() -> Self {
+        Self::Normal
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct UncommittedOp {
+    pub line: Option<u32>,
+    pub sql_preview: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionSafetyState {
+    pub mode: ExecutionMode,
+    pub has_uncommitted: bool,
+    pub uncommitted_count: usize,
+    pub uncommitted_ops: Vec<UncommittedOp>,
+    pub is_executing: bool,
+    pub env_tag: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub enum DirtyAction {
+    Commit,
+    Rollback,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModeSwitchOutcome {
+    pub status: String, // "switched" | "needs_red_confirm" | "needs_dirty_decision"
+    pub safety_state: SessionSafetyState,
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DirtyActionOutcome {
+    pub status: String, // "done" | "needs_dirty_decision"
+    pub safety_state: SessionSafetyState,
+    pub message: Option<String>,
+}
+
+fn default_mysql_port() -> u16 {
+    3306
+}
+
+fn default_env_tag() -> String {
+    "neutral".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct StoredConnection {
     pub id: String,
     pub name: String,
     pub host: String,
+    #[serde(default = "default_mysql_port")]
     pub port: u16,
     pub user: String,
+    #[serde(default, alias = "encryptedPassword")]
     pub encrypted_password: String,
+    #[serde(default)]
     pub database: Option<String>,
+    #[serde(default = "default_env_tag", alias = "envTag")]
     pub env_tag: String,
 }
 
@@ -40,7 +112,7 @@ pub struct ConnectionSummary {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct ConnectionInput {
     pub id: Option<String>,
     pub name: String,
@@ -51,6 +123,22 @@ pub struct ConnectionInput {
     pub keep_existing_password: bool,
     pub database: Option<String>,
     pub env_tag: String,
+}
+
+impl Default for ConnectionInput {
+    fn default() -> Self {
+        Self {
+            id: None,
+            name: String::new(),
+            host: "127.0.0.1".to_string(),
+            port: 3306,
+            user: "root".to_string(),
+            password: String::new(),
+            keep_existing_password: false,
+            database: None,
+            env_tag: "neutral".to_string(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -65,6 +153,7 @@ pub struct ActiveConnectionInfo {
     pub env_tag: String,
     pub connection_id: u64,
     pub server_version: String,
+    pub safety_state: SessionSafetyState,
 }
 
 #[derive(Debug, Clone)]
@@ -117,6 +206,19 @@ pub struct QueryExecutionResult {
     pub max_rows: usize,
     pub elapsed_ms: u128,
     pub message: String,
+    pub sandbox_reconnected: bool,
+    pub safety_state: SessionSafetyState,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExecuteOutcome {
+    pub status: String, // "ok" | "diagnosis" | "needs_danger_confirm"
+    pub result: Option<QueryExecutionResult>,
+    pub diagnosis: Option<ErrorDiagnosis>,
+    pub dangerous_warnings: Vec<DangerousOp>,
+    pub safety_state: SessionSafetyState,
+    pub sandbox_reconnected: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -127,21 +229,111 @@ pub struct HistoryEntry {
     pub preview: String,
 }
 
-/// 全局数据库管理状态：严禁将 connection_id / opts 与 query_conn 合用同一把锁，防止强停死锁
+/// 全局数据库管理状态：
+/// - query_conn 仅在执行 SQL / 切模式发 SET autocommit / 提交回滚时持有
+/// - runtime_meta 与 safety_state 独立抽离，绝不与 query_conn 共用同一把锁，防止强停与状态读取死锁
 pub struct DbManagerState {
     pub paths: AppPaths,
     pub crypto: LocalCrypto,
     pub query_conn: Arc<Mutex<Option<Conn>>>,
     pub runtime_meta: Arc<RwLock<Option<ActiveSessionMeta>>>,
+    pub safety_state: Arc<RwLock<SessionSafetyState>>,
     pub is_executing: Arc<AtomicBool>,
     pub schema_cache: Arc<RwLock<SchemaMetadata>>,
 }
 
-struct ExecFlagGuard(Arc<AtomicBool>);
+struct ExecFlagGuard(Arc<AtomicBool>, Arc<RwLock<SessionSafetyState>>);
 
 impl Drop for ExecFlagGuard {
     fn drop(&mut self) {
         self.0.store(false, Ordering::SeqCst);
+        if let Ok(mut guard) = self.1.try_write() {
+            guard.is_executing = false;
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PolicyEffect {
+    None,
+    MarkDirty,
+    ClearDirty,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PolicyCheckResult {
+    Allow(PolicyEffect),
+    NeedsDangerConfirm(Vec<DangerousOp>),
+    Block(String),
+}
+
+/// 纯函数：根据环境色标与设置项确定连接后的初始执行模式
+pub fn resolve_initial_mode(
+    env_tag: &str,
+    green_default: &str,
+    red_default: &str,
+) -> ExecutionMode {
+    let raw = match env_tag {
+        "red" => red_default,
+        "green" => green_default,
+        _ => "Normal",
+    };
+    parse_mode_str(raw)
+}
+
+pub fn parse_mode_str(s: &str) -> ExecutionMode {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "readonly" | "read_only" => ExecutionMode::ReadOnly,
+        "sandbox" => ExecutionMode::Sandbox,
+        _ => ExecutionMode::Normal,
+    }
+}
+
+/// 纯函数：三态执行模式 AST 权限与高危操作判定策略（便于单元测试 100% 覆盖）
+pub fn evaluate_statement_policy(
+    mode: ExecutionMode,
+    stmt: &AnalyzedStatement,
+    confirm_dangerous_enabled: bool,
+    already_confirmed_dangerous: bool,
+) -> PolicyCheckResult {
+    match mode {
+        ExecutionMode::Normal => {
+            if !stmt.dangerous_ops.is_empty()
+                && confirm_dangerous_enabled
+                && !already_confirmed_dangerous
+            {
+                PolicyCheckResult::NeedsDangerConfirm(stmt.dangerous_ops.clone())
+            } else {
+                PolicyCheckResult::Allow(PolicyEffect::None)
+            }
+        }
+        ExecutionMode::ReadOnly => match stmt.kind {
+            StatementKind::ReadQuery => PolicyCheckResult::Allow(PolicyEffect::None),
+            _ => PolicyCheckResult::Block(format!(
+                "只读模式保护已拦截 `{}` 语句：当前仅允许执行 SELECT / SHOW / DESC / EXPLAIN / USE 查询操作。",
+                stmt.command_tag
+            )),
+        },
+        ExecutionMode::Sandbox => match &stmt.kind {
+            StatementKind::ReadQuery => PolicyCheckResult::Allow(PolicyEffect::None),
+            StatementKind::DmlWrite => PolicyCheckResult::Allow(PolicyEffect::MarkDirty),
+            StatementKind::TransactionCommit | StatementKind::TransactionRollback => {
+                PolicyCheckResult::Allow(PolicyEffect::ClearDirty)
+            }
+            StatementKind::IrreversibleDdl => PolicyCheckResult::Block(format!(
+                "沙盒模式已拦截不可逆 DDL 语句（{}）：该操作会触发 MySQL 隐式提交导致无法回滚！请提交或回滚当前事务并切至正常模式后执行。",
+                stmt.command_tag
+            )),
+            StatementKind::TransactionBegin => PolicyCheckResult::Block(
+                "沙盒模式已自动开启事务（autocommit = 0），禁止手动执行 BEGIN / START TRANSACTION，以防触发 MySQL 隐式提交。".to_string(),
+            ),
+            StatementKind::SetAutocommit { enabled: true } => PolicyCheckResult::Block(
+                "当前处于沙盒模式，禁止手动执行 SET autocommit = 1，请通过顶部模式开关或提交/回滚按钮退出沙盒。".to_string(),
+            ),
+            StatementKind::SetAutocommit { enabled: false } | StatementKind::Other => {
+                PolicyCheckResult::Allow(PolicyEffect::None)
+            }
+        },
     }
 }
 
@@ -152,8 +344,39 @@ impl DbManagerState {
             crypto,
             query_conn: Arc::new(Mutex::new(None)),
             runtime_meta: Arc::new(RwLock::new(None)),
+            safety_state: Arc::new(RwLock::new(SessionSafetyState::default())),
             is_executing: Arc::new(AtomicBool::new(false)),
             schema_cache: Arc::new(RwLock::new(SchemaMetadata::default())),
+        }
+    }
+
+    pub async fn snapshot_safety(&self) -> SessionSafetyState {
+        let mut snap = self.safety_state.read().await.clone();
+        snap.is_executing = self.is_executing.load(Ordering::SeqCst);
+        snap
+    }
+
+    /// 根据执行成功的语句策略效果更新沙盒未提交状态（DmlWrite 无论影响行数是否为空均置脏并记录明细）
+    pub async fn apply_policy_effect(
+        &self,
+        effect: PolicyEffect,
+        line: Option<u32>,
+        sql_stmt: &str,
+    ) {
+        let mut ws = self.safety_state.write().await;
+        match effect {
+            PolicyEffect::MarkDirty => {
+                ws.has_uncommitted = true;
+                ws.uncommitted_ops.push(UncommittedOp {
+                    line,
+                    sql_preview: make_sql_preview(sql_stmt),
+                });
+                ws.uncommitted_count = ws.uncommitted_ops.len();
+            }
+            PolicyEffect::ClearDirty => {
+                clear_uncommitted_fields(&mut ws);
+            }
+            PolicyEffect::None => {}
         }
     }
 
@@ -163,6 +386,7 @@ impl DbManagerState {
             let _ = conn.disconnect().await;
         }
         *self.runtime_meta.write().await = None;
+        *self.safety_state.write().await = SessionSafetyState::default();
         *self.schema_cache.write().await = SchemaMetadata::default();
     }
 }
@@ -337,6 +561,7 @@ pub async fn test_connection(
 pub async fn connect_db(
     app: AppHandle,
     state: State<'_, DbManagerState>,
+    settings_state: State<'_, SettingsState>,
     id: String,
 ) -> Result<ActiveConnectionInfo, String> {
     let list = load_stored_connections(&state.paths)?;
@@ -359,7 +584,6 @@ pub async fn connect_db(
         profile.database.as_deref(),
     );
 
-    // 断开旧连接并建立新主连接
     state.disconnect_gracefully().await;
 
     let mut conn = Conn::new(opts.clone())
@@ -372,6 +596,31 @@ pub async fn connect_db(
         .map_err(|e| format!("获取连接会话信息失败：{}", e))?;
     let (connection_id, server_version) = conn_info.unwrap_or((0, "未知".to_string()));
 
+    // 色标智能联动：读取设置项确定初始执行模式
+    let safety_cfg = settings_state.get_snapshot().await.safety;
+    let initial_mode = resolve_initial_mode(
+        &profile.env_tag,
+        &safety_cfg.green_db_default_mode,
+        &safety_cfg.red_db_default_mode,
+    );
+
+    if initial_mode == ExecutionMode::Sandbox {
+        conn.query_drop("SET autocommit = 0")
+            .await
+            .map_err(|e| format!("初始化沙盒模式事务失败：{}", e))?;
+    } else {
+        let _ = conn.query_drop("SET autocommit = 1").await;
+    }
+
+    let safety_state = SessionSafetyState {
+        mode: initial_mode,
+        has_uncommitted: false,
+        uncommitted_count: 0,
+        uncommitted_ops: Vec::new(),
+        is_executing: false,
+        env_tag: profile.env_tag.clone(),
+    };
+
     let info = ActiveConnectionInfo {
         id: profile.id,
         name: profile.name,
@@ -382,6 +631,7 @@ pub async fn connect_db(
         env_tag: profile.env_tag,
         connection_id,
         server_version,
+        safety_state: safety_state.clone(),
     };
 
     *state.query_conn.lock().await = Some(conn);
@@ -389,11 +639,162 @@ pub async fn connect_db(
         info: info.clone(),
         opts: opts.clone(),
     });
+    *state.safety_state.write().await = safety_state;
 
-    // 异步拉取 information_schema 元数据，绝不阻塞主界面
     spawn_metadata_fetch(app, opts, state.schema_cache.clone());
 
     Ok(info)
+}
+
+#[tauri::command]
+pub async fn get_safety_state(
+    state: State<'_, DbManagerState>,
+) -> Result<SessionSafetyState, String> {
+    Ok(state.snapshot_safety().await)
+}
+
+async fn resolve_dirty_sandbox_on_conn(
+    state: &DbManagerState,
+    action: DirtyAction,
+) -> Result<(), String> {
+    let mut conn_guard = state.query_conn.lock().await;
+    if let Some(conn) = conn_guard.as_mut() {
+        let sql = match action {
+            DirtyAction::Commit => "COMMIT",
+            DirtyAction::Rollback => "ROLLBACK",
+        };
+        conn.query_drop(sql)
+            .await
+            .map_err(|e| format!("执行 {} 失败：{}", sql, e))?;
+    }
+    let mut ws = state.safety_state.write().await;
+    clear_uncommitted_fields(&mut ws);
+    Ok(())
+}
+
+fn clear_uncommitted_fields(ws: &mut SessionSafetyState) {
+    ws.has_uncommitted = false;
+    ws.uncommitted_count = 0;
+    ws.uncommitted_ops.clear();
+}
+
+fn make_sql_preview(sql: &str) -> String {
+    let normalized = sql.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut chars = normalized.chars();
+    let prefix: String = chars.by_ref().take(52).collect();
+    if chars.next().is_some() {
+        format!("{} ...", prefix)
+    } else {
+        prefix
+    }
+}
+
+#[tauri::command]
+pub async fn switch_execution_mode(
+    state: State<'_, DbManagerState>,
+    target_mode: ExecutionMode,
+    confirm_red: Option<bool>,
+    dirty_action: Option<DirtyAction>,
+) -> Result<ModeSwitchOutcome, String> {
+    if state.is_executing.load(Ordering::SeqCst) {
+        return Err("当前有 SQL 正在执行，已锁定模式切换以防止事务竞态。".to_string());
+    }
+
+    let current = state.snapshot_safety().await;
+    if current.mode == target_mode {
+        return Ok(ModeSwitchOutcome {
+            status: "switched".to_string(),
+            safety_state: current,
+            message: None,
+        });
+    }
+
+    // 红色重要库从只读切向正常/沙盒，需轻确认框
+    if current.env_tag == "red"
+        && current.mode == ExecutionMode::ReadOnly
+        && target_mode != ExecutionMode::ReadOnly
+        && !confirm_red.unwrap_or(false)
+    {
+        return Ok(ModeSwitchOutcome {
+            status: "needs_red_confirm".to_string(),
+            safety_state: current,
+            message: Some(
+                "当前连接标记为「红色重要/生产库」，确定要解除只读保护吗？".to_string(),
+            ),
+        });
+    }
+
+    // 从沙盒切向正常/只读时，若有未提交脏数据，弹出三选一决策
+    if current.mode == ExecutionMode::Sandbox
+        && target_mode != ExecutionMode::Sandbox
+        && current.has_uncommitted
+    {
+        match dirty_action {
+            None => {
+                return Ok(ModeSwitchOutcome {
+                    status: "needs_dirty_decision".to_string(),
+                    safety_state: current,
+                    message: Some(
+                        "沙盒模式中有尚未提交的修改！请选择提交或回滚后再切换模式。".to_string(),
+                    ),
+                });
+            }
+            Some(action) => {
+                resolve_dirty_sandbox_on_conn(&state, action).await?;
+            }
+        }
+    }
+
+    // 向后端连接下发 autocommit 状态同步
+    {
+        let mut conn_guard = state.query_conn.lock().await;
+        if let Some(conn) = conn_guard.as_mut() {
+            if target_mode == ExecutionMode::Sandbox {
+                conn.query_drop("SET autocommit = 0")
+                    .await
+                    .map_err(|e| format!("开启沙盒事务失败：{}", e))?;
+            } else {
+                conn.query_drop("SET autocommit = 1")
+                    .await
+                    .map_err(|e| format!("恢复 autocommit = 1 失败：{}", e))?;
+            }
+        }
+    }
+
+    {
+        let mut ws = state.safety_state.write().await;
+        ws.mode = target_mode;
+        if target_mode != ExecutionMode::Sandbox {
+            clear_uncommitted_fields(&mut ws);
+        }
+    }
+
+    let next = state.snapshot_safety().await;
+    Ok(ModeSwitchOutcome {
+        status: "switched".to_string(),
+        safety_state: next,
+        message: None,
+    })
+}
+
+#[tauri::command]
+pub async fn sandbox_commit(state: State<'_, DbManagerState>) -> Result<SessionSafetyState, String> {
+    if state.is_executing.load(Ordering::SeqCst) {
+        return Err("SQL 正在执行中，请稍后再提交。".to_string());
+    }
+    resolve_dirty_sandbox_on_conn(&state, DirtyAction::Commit).await?;
+    Ok(state.snapshot_safety().await)
+}
+
+#[tauri::command]
+pub async fn sandbox_rollback(
+    state: State<'_, DbManagerState>,
+) -> Result<SessionSafetyState, String> {
+    if state.is_executing.load(Ordering::SeqCst) {
+        return Err("SQL 正在执行中，请稍后再回滚。".to_string());
+    }
+    resolve_dirty_sandbox_on_conn(&state, DirtyAction::Rollback).await?;
+    Ok(state.snapshot_safety().await)
 }
 
 fn spawn_metadata_fetch(
@@ -539,16 +940,67 @@ pub async fn fetch_table_columns(
 }
 
 #[tauri::command]
-pub async fn disconnect_db(state: State<'_, DbManagerState>) -> Result<(), String> {
+pub async fn disconnect_db(
+    state: State<'_, DbManagerState>,
+    dirty_action: Option<DirtyAction>,
+) -> Result<DirtyActionOutcome, String> {
+    let current = state.snapshot_safety().await;
+    if current.mode == ExecutionMode::Sandbox && current.has_uncommitted {
+        match dirty_action {
+            None => {
+                return Ok(DirtyActionOutcome {
+                    status: "needs_dirty_decision".to_string(),
+                    safety_state: current,
+                    message: Some(
+                        "沙盒模式中有未提交的修改！断开连接前请决定提交或回滚。".to_string(),
+                    ),
+                });
+            }
+            Some(action) => {
+                resolve_dirty_sandbox_on_conn(&state, action).await?;
+            }
+        }
+    }
+
     state.disconnect_gracefully().await;
-    Ok(())
+    Ok(DirtyActionOutcome {
+        status: "done".to_string(),
+        safety_state: state.snapshot_safety().await,
+        message: None,
+    })
 }
 
 #[tauri::command]
-pub async fn safe_exit(app: AppHandle, state: State<'_, DbManagerState>) -> Result<(), String> {
+pub async fn safe_exit(
+    app: AppHandle,
+    state: State<'_, DbManagerState>,
+    dirty_action: Option<DirtyAction>,
+) -> Result<DirtyActionOutcome, String> {
+    let current = state.snapshot_safety().await;
+    if current.mode == ExecutionMode::Sandbox && current.has_uncommitted {
+        match dirty_action {
+            None => {
+                return Ok(DirtyActionOutcome {
+                    status: "needs_dirty_decision".to_string(),
+                    safety_state: current,
+                    message: Some(
+                        "沙盒模式中有未提交的修改！退出程序前请决定提交或回滚。".to_string(),
+                    ),
+                });
+            }
+            Some(action) => {
+                resolve_dirty_sandbox_on_conn(&state, action).await?;
+            }
+        }
+    }
+
     state.disconnect_gracefully().await;
     app.exit(0);
-    Ok(())
+    Ok(DirtyActionOutcome {
+        status: "done".to_string(),
+        safety_state: SessionSafetyState::default(),
+        message: None,
+    })
 }
 
 #[tauri::command]
@@ -600,14 +1052,316 @@ pub async fn stop_active_query(state: State<'_, DbManagerState>) -> Result<Strin
     Ok(format!("已发送中断信号 KILL QUERY {}", meta.info.connection_id))
 }
 
+fn first_keyword_upper(sql: &str) -> String {
+    sql.split_whitespace()
+        .next()
+        .unwrap_or("")
+        .trim_start_matches('(')
+        .to_ascii_uppercase()
+}
+
+#[derive(Debug, Clone)]
+struct MysqlExecError {
+    code: Option<u16>,
+    raw_error: String,
+}
+
+fn map_mysql_error(err: mysql_async::Error) -> MysqlExecError {
+    let raw_error = err.to_string();
+    match err {
+        mysql_async::Error::Server(server_err) => MysqlExecError {
+            code: Some(server_err.code),
+            raw_error,
+        },
+        _ => MysqlExecError {
+            code: None,
+            raw_error,
+        },
+    }
+}
+
+fn compute_statement_lines(full_sql: &str, statements: &[String], base_line: Option<u32>) -> Vec<Option<u32>> {
+    let Some(base) = base_line else {
+        return vec![None; statements.len()];
+    };
+    let mut search_from = 0usize;
+    let mut lines = Vec::with_capacity(statements.len());
+    for stmt in statements {
+        let offset = full_sql[search_from..]
+            .find(stmt.as_str())
+            .map(|rel| search_from + rel)
+            .unwrap_or(search_from);
+        let newlines_before = full_sql[..offset].bytes().filter(|&b| b == b'\n').count() as u32;
+        lines.push(Some(base + newlines_before));
+        search_from = (offset + stmt.len()).min(full_sql.len());
+    }
+    lines
+}
+
+/// 执行流水线：
+/// 1. precheck_sql 静态预检
+/// 2. split_statements 多语句切分
+/// 3. 对切分出的每一条语句做 AST 模式与高危校验
+/// 4. 执行（含断连静默重连状态全同步）
+/// 5. 失败时交由 diagnose_mysql_error_with_code 生成中文诊断与 fixed_sql
 #[tauri::command]
 pub async fn execute_sql(
     state: State<'_, DbManagerState>,
     settings_state: State<'_, SettingsState>,
     sql: String,
-) -> Result<QueryExecutionResult, String> {
-    let max_rows = settings_state.get_snapshot().await.editor.max_rows.clamp(100, 2000);
-    run_sql_internal(&state, &sql, max_rows).await
+    confirm_dangerous: Option<bool>,
+    start_line: Option<u32>,
+) -> Result<ExecuteOutcome, String> {
+    let cfg = settings_state.get_snapshot().await;
+    let max_rows = cfg.editor.max_rows.clamp(100, 2000);
+    let current_safety = state.snapshot_safety().await;
+
+    // 1. 静态预检
+    if let Some(diag) = precheck_sql(&sql, cfg.safety.enable_static_precheck) {
+        print_terminal_diagnosis(&diag);
+        return Ok(ExecuteOutcome {
+            status: "diagnosis".to_string(),
+            result: None,
+            diagnosis: Some(diag),
+            dangerous_warnings: Vec::new(),
+            safety_state: current_safety,
+            sandbox_reconnected: false,
+        });
+    }
+
+    // 2. 多语句安全切分
+    let statements = match split_statements(&sql) {
+        Ok(list) => list,
+        Err(err) => {
+            let diag = ErrorDiagnosis {
+                source: "precheck".to_string(),
+                code: None,
+                title: "SQL 词法切分失败".to_string(),
+                explanation: err.clone(),
+                suggestion: "请检查 SQL 中的引号或注释是否完整。".to_string(),
+                fixed_sql: None,
+                raw_error: err,
+            };
+            print_terminal_diagnosis(&diag);
+            return Ok(ExecuteOutcome {
+                status: "diagnosis".to_string(),
+                result: None,
+                diagnosis: Some(diag),
+                dangerous_warnings: Vec::new(),
+                safety_state: current_safety,
+                sandbox_reconnected: false,
+            });
+        }
+    };
+
+    if statements.is_empty() {
+        return Err("没有可执行的有效 SQL 语句。".to_string());
+    }
+
+    // 3. 逐条 AST 解析与三态策略 / 高危校验（全量通过后才允许落库执行）
+    let stmt_lines = compute_statement_lines(&sql, &statements, start_line);
+    let mut plan: Vec<(String, PolicyEffect, Option<u32>)> = Vec::with_capacity(statements.len());
+    let mut all_dangerous: Vec<DangerousOp> = Vec::new();
+    let confirmed_danger = confirm_dangerous.unwrap_or(false);
+
+    for (stmt_sql, stmt_line) in statements.iter().zip(stmt_lines.into_iter()) {
+        match analyze_statement(stmt_sql) {
+            Ok(analyzed) => {
+                match evaluate_statement_policy(
+                    current_safety.mode,
+                    &analyzed,
+                    cfg.safety.confirm_dangerous_sql,
+                    confirmed_danger,
+                ) {
+                    PolicyCheckResult::Allow(eff) => plan.push((stmt_sql.clone(), eff, stmt_line)),
+                    PolicyCheckResult::NeedsDangerConfirm(ops) => {
+                        all_dangerous.extend(ops);
+                        plan.push((stmt_sql.clone(), PolicyEffect::None, stmt_line));
+                    }
+                    PolicyCheckResult::Block(reason) => {
+                        let diag = ErrorDiagnosis {
+                            source: "policy".to_string(),
+                            code: None,
+                            title: format!("执行模式安全拦截（{:?}）", current_safety.mode),
+                            explanation: reason.clone(),
+                            suggestion: "请根据顶部环境色标确认需要执行的操作，再切换至合适的执行模式。".to_string(),
+                            fixed_sql: None,
+                            raw_error: reason,
+                        };
+                        print_terminal_diagnosis(&diag);
+                        return Ok(ExecuteOutcome {
+                            status: "diagnosis".to_string(),
+                            result: None,
+                            diagnosis: Some(diag),
+                            dangerous_warnings: Vec::new(),
+                            safety_state: current_safety,
+                            sandbox_reconnected: false,
+                        });
+                    }
+                }
+            }
+            Err(_) => {
+                // AST 未能完整解析时，仍按首关键字拦截非只读/高危前缀；其余交由 MySQL 报错并由 error_doctor 诊断
+                let kw = first_keyword_upper(stmt_sql);
+                let is_write_or_ddl_kw = matches!(
+                    kw.as_str(),
+                    "INSERT"
+                        | "UPDATE"
+                        | "DELETE"
+                        | "REPLACE"
+                        | "DROP"
+                        | "TRUNCATE"
+                        | "ALTER"
+                        | "CREATE"
+                        | "RENAME"
+                        | "GRANT"
+                        | "REVOKE"
+                );
+                if current_safety.mode == ExecutionMode::ReadOnly && is_write_or_ddl_kw {
+                    let reason = format!(
+                        "只读模式保护已拦截 `{}` 语句：当前仅允许查询操作。",
+                        kw
+                    );
+                    let diag = ErrorDiagnosis {
+                        source: "policy".to_string(),
+                        code: None,
+                        title: "执行模式安全拦截（只读模式）".to_string(),
+                        explanation: reason.clone(),
+                        suggestion: "如需修改数据，请切换至正常或沙盒模式。".to_string(),
+                        fixed_sql: None,
+                        raw_error: reason,
+                    };
+                    print_terminal_diagnosis(&diag);
+                    return Ok(ExecuteOutcome {
+                        status: "diagnosis".to_string(),
+                        result: None,
+                        diagnosis: Some(diag),
+                        dangerous_warnings: Vec::new(),
+                        safety_state: current_safety,
+                        sandbox_reconnected: false,
+                    });
+                }
+                if current_safety.mode == ExecutionMode::Sandbox
+                    && matches!(
+                        kw.as_str(),
+                        "DROP" | "TRUNCATE" | "ALTER" | "CREATE" | "RENAME" | "BEGIN" | "START"
+                    )
+                {
+                    let reason = format!(
+                        "沙盒模式已拦截 `{}` 语句，以防触发 MySQL 隐式提交。",
+                        kw
+                    );
+                    let diag = ErrorDiagnosis {
+                        source: "policy".to_string(),
+                        code: None,
+                        title: "执行模式安全拦截（沙盒模式）".to_string(),
+                        explanation: reason.clone(),
+                        suggestion: "请退出沙盒模式后再执行 DDL 或手动开启事务。".to_string(),
+                        fixed_sql: None,
+                        raw_error: reason,
+                    };
+                    print_terminal_diagnosis(&diag);
+                    return Ok(ExecuteOutcome {
+                        status: "diagnosis".to_string(),
+                        result: None,
+                        diagnosis: Some(diag),
+                        dangerous_warnings: Vec::new(),
+                        safety_state: current_safety,
+                        sandbox_reconnected: false,
+                    });
+                }
+                let fallback_effect = if current_safety.mode == ExecutionMode::Sandbox {
+                    if matches!(
+                        kw.as_str(),
+                        "INSERT" | "UPDATE" | "DELETE" | "REPLACE"
+                    ) {
+                        PolicyEffect::MarkDirty
+                    } else if matches!(kw.as_str(), "COMMIT" | "ROLLBACK") {
+                        PolicyEffect::ClearDirty
+                    } else {
+                        PolicyEffect::None
+                    }
+                } else {
+                    PolicyEffect::None
+                };
+                plan.push((stmt_sql.clone(), fallback_effect, stmt_line));
+            }
+        }
+    }
+
+    if !all_dangerous.is_empty() {
+        return Ok(ExecuteOutcome {
+            status: "needs_danger_confirm".to_string(),
+            result: None,
+            diagnosis: None,
+            dangerous_warnings: all_dangerous,
+            safety_state: current_safety,
+            sandbox_reconnected: false,
+        });
+    }
+
+    // 4. 按顺序在主连接上流式执行每一条已通过校验的语句
+    let total_started = Instant::now();
+    let (mut last_result, mut sandbox_reconnected, failing_idx_and_err) =
+        run_plan_internal(&state, &plan, max_rows).await?;
+
+    if let Some((fail_idx, exec_err)) = failing_idx_and_err {
+        let failing_stmt = &plan[fail_idx].0;
+        let active_db = state
+            .runtime_meta
+            .read()
+            .await
+            .as_ref()
+            .and_then(|m| m.info.database.clone());
+        let meta_snapshot = state.schema_cache.read().await.clone();
+        let mut diag = diagnose_mysql_error_with_code(
+            exec_err.code,
+            &exec_err.raw_error,
+            failing_stmt,
+            &meta_snapshot,
+            active_db.as_deref(),
+        );
+
+        // 若多语句中某条出错且生成了局部修复，拼回本次执行的完整语句组，保障前端局部区间精准替换
+        if plan.len() > 1 {
+            if let Some(fixed_part) = diag.fixed_sql.take() {
+                let mut rebuilt = Vec::with_capacity(plan.len());
+                for (i, (orig, _, _)) in plan.iter().enumerate() {
+                    if i == fail_idx {
+                        rebuilt.push(fixed_part.clone());
+                    } else {
+                        rebuilt.push(orig.clone());
+                    }
+                }
+                diag.fixed_sql = Some(rebuilt.join(";\n"));
+            }
+        }
+
+        print_terminal_diagnosis(&diag);
+        return Ok(ExecuteOutcome {
+            status: "diagnosis".to_string(),
+            result: None,
+            diagnosis: Some(diag),
+            dangerous_warnings: Vec::new(),
+            safety_state: state.snapshot_safety().await,
+            sandbox_reconnected,
+        });
+    }
+
+    if let Some(ref mut res) = last_result {
+        res.elapsed_ms = total_started.elapsed().as_millis();
+        res.sandbox_reconnected = sandbox_reconnected;
+        res.safety_state = state.snapshot_safety().await;
+    }
+
+    Ok(ExecuteOutcome {
+        status: "ok".to_string(),
+        result: last_result,
+        diagnosis: None,
+        dangerous_warnings: Vec::new(),
+        safety_state: state.snapshot_safety().await,
+        sandbox_reconnected: std::mem::take(&mut sandbox_reconnected),
+    })
 }
 
 #[tauri::command]
@@ -619,7 +1373,15 @@ pub async fn preview_table(
     let db = database.replace('`', "``");
     let tbl = table.replace('`', "``");
     let sql = format!("SELECT * FROM `{}`.`{}` LIMIT 100", db, tbl);
-    run_sql_internal(&state, &sql, 100).await
+    let plan = vec![(sql, PolicyEffect::None, None)];
+    let (res, reconnected, err_opt) = run_plan_internal(&state, &plan, 100).await?;
+    if let Some((_, exec_err)) = err_opt {
+        return Err(exec_err.raw_error);
+    }
+    let mut r = res.ok_or_else(|| "未返回结果".to_string())?;
+    r.sandbox_reconnected = reconnected;
+    r.safety_state = state.snapshot_safety().await;
+    Ok(r)
 }
 
 #[tauri::command]
@@ -631,20 +1393,26 @@ pub async fn show_create_table(
     let db = database.replace('`', "``");
     let tbl = table.replace('`', "``");
     let sql = format!("SHOW CREATE TABLE `{}`.`{}`", db, tbl);
-    let res = run_sql_internal(&state, &sql, 10).await?;
-    if let Some(first_row) = res.rows.first() {
-        if let Some(ddl_cell) = first_row.get(1) {
-            return Ok(ddl_cell.value.clone());
+    let plan = vec![(sql, PolicyEffect::None, None)];
+    let (res, _, err_opt) = run_plan_internal(&state, &plan, 10).await?;
+    if let Some((_, exec_err)) = err_opt {
+        return Err(exec_err.raw_error);
+    }
+    if let Some(r) = res {
+        if let Some(first_row) = r.rows.first() {
+            if let Some(ddl_cell) = first_row.get(1) {
+                return Ok(ddl_cell.value.clone());
+            }
         }
     }
     Err("未能获取建表语句".to_string())
 }
 
-async fn run_sql_internal(
+async fn run_plan_internal(
     state: &DbManagerState,
-    sql: &str,
+    plan: &[(String, PolicyEffect, Option<u32>)],
     max_rows: usize,
-) -> Result<QueryExecutionResult, String> {
+) -> Result<(Option<QueryExecutionResult>, bool, Option<(usize, MysqlExecError)>), String> {
     if state
         .is_executing
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
@@ -652,20 +1420,31 @@ async fn run_sql_internal(
     {
         return Err("当前已有 SQL 正在执行，请等待完成或点击“停止”。".to_string());
     }
-    let _exec_guard = ExecFlagGuard(state.is_executing.clone());
+    state.safety_state.write().await.is_executing = true;
+    let _exec_guard = ExecFlagGuard(state.is_executing.clone(), state.safety_state.clone());
 
     let mut conn_guard = state.query_conn.lock().await;
     if conn_guard.is_none() {
         return Err("尚未连接 MySQL 数据库".to_string());
     }
 
-    // 断连保护：若空闲超时断开，尝试静默重连并更新 connection_id
+    // 断连保护与静默重连状态全同步：
+    // 1. 重新获取 SELECT CONNECTION_ID() 更新 runtime_meta（确保 KILL QUERY 有效）
+    // 2. 恢复当前选中数据库 (USE <db>)
+    // 3. 若当前处于沙盒模式，重置 has_uncommitted = false、重发 SET autocommit = 0 并标记 sandbox_reconnected = true
+    let mut sandbox_reconnected = false;
     if let Some(conn) = conn_guard.as_mut() {
         if conn.ping().await.is_err() {
             if let Some(meta) = state.runtime_meta.read().await.clone() {
                 let mut new_conn = Conn::new(meta.opts)
                     .await
                     .map_err(|e| format!("数据库连接已断开且重连失败：{}", e))?;
+
+                if let Some(db) = meta.info.database.as_deref().filter(|s| !s.is_empty()) {
+                    let escaped = db.replace('`', "``");
+                    let _ = new_conn.query_drop(format!("USE `{}`", escaped)).await;
+                }
+
                 let new_id: u64 = new_conn
                     .query_first("SELECT CONNECTION_ID()")
                     .await
@@ -675,27 +1454,59 @@ async fn run_sql_internal(
                 if let Some(wmeta) = state.runtime_meta.write().await.as_mut() {
                     wmeta.info.connection_id = new_id;
                 }
+
+                let cur_mode = state.safety_state.read().await.mode;
+                if cur_mode == ExecutionMode::Sandbox {
+                    new_conn
+                        .query_drop("SET autocommit = 0")
+                        .await
+                        .map_err(|e| format!("重连后恢复沙盒事务失败：{}", e))?;
+                    let mut ws = state.safety_state.write().await;
+                    clear_uncommitted_fields(&mut ws);
+                    sandbox_reconnected = true;
+                } else {
+                    let _ = new_conn.query_drop("SET autocommit = 1").await;
+                }
+
                 *conn_guard = Some(new_conn);
             }
         }
     }
 
     let conn = conn_guard.as_mut().unwrap();
+    let mut last_result: Option<QueryExecutionResult> = None;
+
+    for (idx, (stmt_sql, effect, stmt_line)) in plan.iter().enumerate() {
+        match execute_single_streaming(conn, stmt_sql, max_rows).await {
+            Ok(res) => {
+                state
+                    .apply_policy_effect(*effect, *stmt_line, stmt_sql)
+                    .await;
+                last_result = Some(res);
+            }
+            Err(exec_err) => {
+                return Ok((None, sandbox_reconnected, Some((idx, exec_err))));
+            }
+        }
+    }
+
+    Ok((last_result, sandbox_reconnected, None))
+}
+
+async fn execute_single_streaming(
+    conn: &mut Conn,
+    sql: &str,
+    max_rows: usize,
+) -> Result<QueryExecutionResult, MysqlExecError> {
     let started = Instant::now();
 
     // 核心硬要求：使用 mysql_async::Conn::query_iter 流式迭代，只读取前 max_rows + 1 行即停止消费
-    let mut result = conn
-        .query_iter(sql)
-        .await
-        .map_err(|e| format!("{}", e))?;
+    let mut result = conn.query_iter(sql).await.map_err(map_mysql_error)?;
 
     let cols_meta: Vec<Column> = result.columns_ref().to_vec();
     if cols_meta.is_empty() {
         let affected_rows = result.affected_rows();
-        result
-            .drop_result()
-            .await
-            .map_err(|e| format!("清理查询状态失败：{}", e))?;
+        result.drop_result().await.map_err(map_mysql_error)?;
         let elapsed_ms = started.elapsed().as_millis();
         return Ok(QueryExecutionResult {
             kind: "affected".to_string(),
@@ -707,6 +1518,8 @@ async fn run_sql_internal(
             max_rows,
             elapsed_ms,
             message: format!("执行成功，影响 {} 行（耗时 {} ms）", affected_rows, elapsed_ms),
+            sandbox_reconnected: false,
+            safety_state: SessionSafetyState::default(),
         });
     }
 
@@ -721,7 +1534,7 @@ async fn run_sql_internal(
     let mut rows: Vec<Vec<CellValue>> = Vec::with_capacity(max_rows.min(512));
     let mut truncated = false;
 
-    while let Some(row) = result.next().await.map_err(|e| format!("{}", e))? {
+    while let Some(row) = result.next().await.map_err(map_mysql_error)? {
         if rows.len() >= max_rows {
             truncated = true;
             break;
@@ -729,11 +1542,7 @@ async fn run_sql_internal(
         rows.push(decode_row(row, &cols_meta));
     }
 
-    // 停止消费并安全释放剩余流状态，不把后续行拉入内存集合
-    result
-        .drop_result()
-        .await
-        .map_err(|e| format!("结束流式查询状态失败：{}", e))?;
+    result.drop_result().await.map_err(map_mysql_error)?;
 
     let elapsed_ms = started.elapsed().as_millis();
     let row_count = rows.len();
@@ -756,6 +1565,8 @@ async fn run_sql_internal(
         max_rows,
         elapsed_ms,
         message,
+        sandbox_reconnected: false,
+        safety_state: SessionSafetyState::default(),
     })
 }
 
@@ -837,10 +1648,6 @@ fn decode_row(mut row: Row, cols: &[Column]) -> Vec<CellValue> {
     cells
 }
 
-/// 将 MySQL Value 精确转换为前端安全类型：
-/// - NULL 与 "" 严格区分
-/// - BIGINT / DECIMAL 一律序列化为字符串，杜绝 JS Number 精度丢失
-/// - BLOB / 二进制列返回体积占位符 `<BLOB 12.4 KB>`，不尝试 UTF-8 解码
 pub fn convert_mysql_value(val: Value, col: &Column) -> CellValue {
     convert_mysql_value_typed(val, col.column_type(), col.character_set())
 }
@@ -858,7 +1665,6 @@ pub fn convert_mysql_value_typed(val: Value, col_type: ColumnType, character_set
                     value: format_blob_size(bytes.len()),
                 }
             } else {
-                // TextProtocol 下 BIGINT / DECIMAL 也以 ASCII 字节返回，直接转 String 保持完整精度
                 CellValue {
                     kind: "text".to_string(),
                     value: String::from_utf8_lossy(&bytes).into_owned(),
@@ -1046,7 +1852,6 @@ mod tests {
             }
         );
 
-        // 超出 JS Number.MAX_SAFE_INTEGER (9007199254740991) 的 BIGINT 保持字符串精度
         let big_val = convert_mysql_value_typed(
             Value::Int(9_007_199_254_740_995),
             ColumnType::MYSQL_TYPE_LONGLONG,
@@ -1063,7 +1868,6 @@ mod tests {
         assert_eq!(dec_val.kind, "text");
         assert_eq!(dec_val.value, "123456789012345678.901234");
 
-        // 二进制 BLOB（charset = 63）返回体积占位符
         let blob_val = convert_mysql_value_typed(
             Value::Bytes(vec![0xff, 0x00, 0xfe, 0x10]),
             ColumnType::MYSQL_TYPE_BLOB,
@@ -1072,7 +1876,6 @@ mod tests {
         assert_eq!(blob_val.kind, "blob");
         assert_eq!(blob_val.value, "<BLOB 4 B>");
 
-        // TEXT 列虽使用 MYSQL_TYPE_BLOB 协议类型但字符集非 63，应按文本解码
         let text_val = convert_mysql_value_typed(
             Value::Bytes("中文文本".as_bytes().to_vec()),
             ColumnType::MYSQL_TYPE_BLOB,
@@ -1080,5 +1883,245 @@ mod tests {
         );
         assert_eq!(text_val.kind, "text");
         assert_eq!(text_val.value, "中文文本");
+    }
+
+    #[test]
+    fn test_env_tag_initial_mode_mapping() {
+        assert_eq!(
+            resolve_initial_mode("green", "Normal", "ReadOnly"),
+            ExecutionMode::Normal
+        );
+        assert_eq!(
+            resolve_initial_mode("red", "Normal", "ReadOnly"),
+            ExecutionMode::ReadOnly
+        );
+        assert_eq!(
+            resolve_initial_mode("neutral", "Sandbox", "ReadOnly"),
+            ExecutionMode::Normal
+        );
+    }
+
+    #[test]
+    fn test_three_mode_ast_policy_state_machine() {
+        let sel = analyze_statement("SELECT * FROM users").unwrap();
+        let show = analyze_statement("SHOW TABLES").unwrap();
+        let ins = analyze_statement("INSERT INTO users (name) VALUES ('a')").unwrap();
+        let del_where = analyze_statement("DELETE FROM users WHERE id = 1").unwrap();
+        let del_all = analyze_statement("DELETE FROM users").unwrap();
+        let upd_all = analyze_statement("UPDATE users SET a = 1").unwrap();
+        let drop_tbl = analyze_statement("DROP TABLE users").unwrap();
+        let trunc_tbl = analyze_statement("TRUNCATE TABLE users").unwrap();
+        let alter_tbl = analyze_statement("ALTER TABLE users ADD COLUMN c INT").unwrap();
+        let create_tbl = analyze_statement("CREATE TABLE t (id INT)").unwrap();
+        let begin_tx = analyze_statement("BEGIN").unwrap();
+        let start_tx = analyze_statement("START TRANSACTION").unwrap();
+        let commit_tx = analyze_statement("COMMIT").unwrap();
+        let rollback_tx = analyze_statement("ROLLBACK").unwrap();
+        let auto_on = analyze_statement("SET autocommit = 1").unwrap();
+
+        // 1. 只读模式：仅放行查询类语句，强拦截一切写入和 DDL
+        assert_eq!(
+            evaluate_statement_policy(ExecutionMode::ReadOnly, &sel, true, false),
+            PolicyCheckResult::Allow(PolicyEffect::None)
+        );
+        assert_eq!(
+            evaluate_statement_policy(ExecutionMode::ReadOnly, &show, true, false),
+            PolicyCheckResult::Allow(PolicyEffect::None)
+        );
+        assert!(matches!(
+            evaluate_statement_policy(ExecutionMode::ReadOnly, &ins, true, false),
+            PolicyCheckResult::Block(_)
+        ));
+        assert!(matches!(
+            evaluate_statement_policy(ExecutionMode::ReadOnly, &del_where, true, false),
+            PolicyCheckResult::Block(_)
+        ));
+        assert!(matches!(
+            evaluate_statement_policy(ExecutionMode::ReadOnly, &drop_tbl, true, false),
+            PolicyCheckResult::Block(_)
+        ));
+
+        // 2. 正常模式：放行安全语句，高危操作弹出二次确认，确认后放行
+        assert_eq!(
+            evaluate_statement_policy(ExecutionMode::Normal, &del_where, true, false),
+            PolicyCheckResult::Allow(PolicyEffect::None)
+        );
+        assert!(matches!(
+            evaluate_statement_policy(ExecutionMode::Normal, &del_all, true, false),
+            PolicyCheckResult::NeedsDangerConfirm(_)
+        ));
+        assert!(matches!(
+            evaluate_statement_policy(ExecutionMode::Normal, &upd_all, true, false),
+            PolicyCheckResult::NeedsDangerConfirm(_)
+        ));
+        assert!(matches!(
+            evaluate_statement_policy(ExecutionMode::Normal, &drop_tbl, true, false),
+            PolicyCheckResult::NeedsDangerConfirm(_)
+        ));
+        assert_eq!(
+            evaluate_statement_policy(ExecutionMode::Normal, &drop_tbl, true, true),
+            PolicyCheckResult::Allow(PolicyEffect::None)
+        );
+
+        // 3. 沙盒模式：DML 置脏、COMMIT/ROLLBACK 清脏、强拦截不可逆 DDL + BEGIN/START + autocommit=1
+        assert_eq!(
+            evaluate_statement_policy(ExecutionMode::Sandbox, &sel, true, false),
+            PolicyCheckResult::Allow(PolicyEffect::None)
+        );
+        assert_eq!(
+            evaluate_statement_policy(ExecutionMode::Sandbox, &ins, true, false),
+            PolicyCheckResult::Allow(PolicyEffect::MarkDirty)
+        );
+        assert_eq!(
+            evaluate_statement_policy(ExecutionMode::Sandbox, &del_where, true, false),
+            PolicyCheckResult::Allow(PolicyEffect::MarkDirty)
+        );
+        assert_eq!(
+            evaluate_statement_policy(ExecutionMode::Sandbox, &commit_tx, true, false),
+            PolicyCheckResult::Allow(PolicyEffect::ClearDirty)
+        );
+        assert_eq!(
+            evaluate_statement_policy(ExecutionMode::Sandbox, &rollback_tx, true, false),
+            PolicyCheckResult::Allow(PolicyEffect::ClearDirty)
+        );
+        for blocked in [
+            &drop_tbl,
+            &trunc_tbl,
+            &alter_tbl,
+            &create_tbl,
+            &begin_tx,
+            &start_tx,
+            &auto_on,
+        ] {
+            assert!(
+                matches!(
+                    evaluate_statement_policy(ExecutionMode::Sandbox, blocked, true, false),
+                    PolicyCheckResult::Block(_)
+                ),
+                "沙盒模式应拦截 {:?}",
+                blocked.command_tag
+            );
+        }
+    }
+
+    #[test]
+    fn test_stored_connection_deserialize_compat_and_empty_password() {
+        // 1. 缺少 encrypted_password / database / env_tag / port 的旧版 JSON 能正常反序列化
+        let legacy_missing_pwd = r#"[
+          {
+            "id": "conn_1",
+            "name": "旧版无密码配置",
+            "host": "127.0.0.1",
+            "user": "root"
+          }
+        ]"#;
+        let parsed: Vec<StoredConnection> = serde_json::from_str(legacy_missing_pwd).unwrap();
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].encrypted_password, "");
+        assert_eq!(parsed[0].port, 3306);
+        assert_eq!(parsed[0].env_tag, "neutral");
+        assert_eq!(parsed[0].database, None);
+
+        // 2. 阶段一/二曾写入 camelCase 字段名（encryptedPassword / envTag）的 JSON 也能兼容读取
+        let camel_json = r#"[
+          {
+            "id": "conn_1796366533044",
+            "name": "本地 MySQL",
+            "host": "127.0.0.1",
+            "port": 3306,
+            "user": "root",
+            "encryptedPassword": "v1:hSgHl1GfJSuNZ5uI:FYK7nwOLxlbtDDUgsqJJRa/KSiJhig==",
+            "database": null,
+            "envTag": "green"
+          }
+        ]"#;
+        let parsed_camel: Vec<StoredConnection> = serde_json::from_str(camel_json).unwrap();
+        assert_eq!(parsed_camel[0].env_tag, "green");
+        assert_eq!(
+            parsed_camel[0].encrypted_password,
+            "v1:hSgHl1GfJSuNZ5uI:FYK7nwOLxlbtDDUgsqJJRa/KSiJhig=="
+        );
+
+        // 3. 空密码序列化后再反序列化，确保不会省略字段或解析失败
+        let empty_pwd_conn = vec![StoredConnection {
+            id: "conn_empty".to_string(),
+            name: "空密码测试".to_string(),
+            host: "127.0.0.1".to_string(),
+            port: 3306,
+            user: "root".to_string(),
+            encrypted_password: String::new(),
+            database: None,
+            env_tag: "green".to_string(),
+        }];
+        let json = serde_json::to_string_pretty(&empty_pwd_conn).unwrap();
+        assert!(json.contains("\"encrypted_password\": \"\""));
+        let roundtrip: Vec<StoredConnection> = serde_json::from_str(&json).unwrap();
+        assert_eq!(roundtrip[0].encrypted_password, "");
+        assert_eq!(roundtrip[0].env_tag, "green");
+    }
+
+    #[tokio::test]
+    async fn test_sandbox_update_marks_has_uncommitted_true() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("cuesql_sandbox_dirty_{}", nanos));
+        let paths = AppPaths::build_from_root(root.clone(), "data").unwrap();
+        paths.ensure_writable().unwrap();
+        let crypto = LocalCrypto::load_or_create(&paths).unwrap();
+        let state = DbManagerState::new(paths, crypto);
+
+        // 模拟进入沙盒模式
+        {
+            let mut ws = state.safety_state.write().await;
+            ws.mode = ExecutionMode::Sandbox;
+            ws.has_uncommitted = false;
+            ws.env_tag = "green".to_string();
+        }
+
+        // 分析一条 UPDATE 语句并应用成功执行后的策略效果（无论 affected_rows 是否为 0）
+        let upd_sql = "UPDATE students SET score = 95 WHERE id = 999";
+        let upd = analyze_statement(upd_sql).unwrap();
+        let check = evaluate_statement_policy(ExecutionMode::Sandbox, &upd, true, false);
+        assert_eq!(check, PolicyCheckResult::Allow(PolicyEffect::MarkDirty));
+
+        if let PolicyCheckResult::Allow(effect) = check {
+            state.apply_policy_effect(effect, Some(13), upd_sql).await;
+        }
+
+        let snap = state.snapshot_safety().await;
+        assert_eq!(snap.mode, ExecutionMode::Sandbox);
+        assert!(snap.has_uncommitted, "沙盒模式下执行 UPDATE 成功后 has_uncommitted 必须为 true");
+        assert_eq!(snap.uncommitted_count, 1);
+        assert_eq!(snap.uncommitted_ops[0].line, Some(13));
+
+        // 再执行第 2 条 DML（INSERT），累计 uncommitted_count 应为 2 并记录各自起始行号
+        let ins_sql = "INSERT INTO students (name) VALUES ('沙盒测试')";
+        let ins = analyze_statement(ins_sql).unwrap();
+        if let PolicyCheckResult::Allow(effect) =
+            evaluate_statement_policy(ExecutionMode::Sandbox, &ins, true, false)
+        {
+            state.apply_policy_effect(effect, Some(18), ins_sql).await;
+        }
+        let snap2 = state.snapshot_safety().await;
+        assert_eq!(snap2.uncommitted_count, 2);
+        assert_eq!(snap2.uncommitted_ops[0].line, Some(13));
+        assert_eq!(snap2.uncommitted_ops[1].line, Some(18));
+        assert!(snap2.uncommitted_ops[1].sql_preview.contains("INSERT INTO students"));
+
+        // 执行 ROLLBACK 后应彻底清零计数与未提交明细
+        let rb_stmt = analyze_statement("ROLLBACK").unwrap();
+        if let PolicyCheckResult::Allow(effect) =
+            evaluate_statement_policy(ExecutionMode::Sandbox, &rb_stmt, true, false)
+        {
+            state.apply_policy_effect(effect, None, "ROLLBACK").await;
+        }
+        let snap_after = state.snapshot_safety().await;
+        assert!(!snap_after.has_uncommitted);
+        assert_eq!(snap_after.uncommitted_count, 0);
+        assert!(snap_after.uncommitted_ops.is_empty());
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

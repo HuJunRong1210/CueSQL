@@ -921,6 +921,7 @@ dependencies = [
  "rfd",
  "serde",
  "serde_json",
+ "sqlparser",
  "tauri",
  "tauri-build",
  "tokio",
@@ -4128,6 +4129,15 @@ dependencies = [
  "gobject-sys",
  "libc",
  "system-deps 7.0.8",
+]
+
+[[package]]
+name = "sqlparser"
+version = "0.52.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9a875d8cd437cc8a97e9aeaeea352ec9a19aea99c23e9effb17757291de80b08"
+dependencies = [
+ "log",
 ]
 
 [[package]]

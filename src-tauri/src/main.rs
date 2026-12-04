@@ -1,16 +1,18 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod analyzer;
 mod crypto;
 mod db_manager;
 mod env_check;
+mod error_doctor;
 mod paths;
 mod settings;
 
 use crypto::LocalCrypto;
-use db_manager::DbManagerState;
+use db_manager::{DbManagerState, ExecutionMode};
 use paths::AppPaths;
 use settings::SettingsState;
-use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::{Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
 fn show_fatal_startup_dialog(title: &str, message: &str) {
     eprintln!("[CueSQL 启动错误] {}: {}", title, message);
@@ -70,7 +72,17 @@ fn main() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            if let tauri::WindowEvent::CloseRequested { .. } = event {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                // 拦截窗口右上角关闭按钮：若处于沙盒模式且存在未提交脏数据，阻止关闭并通知前端弹出决策 <dialog>
+                if let Some(db_state) = window.try_state::<DbManagerState>() {
+                    let safety = db_state.safety_state.blocking_read().clone();
+                    if safety.mode == ExecutionMode::Sandbox && safety.has_uncommitted {
+                        api.prevent_close();
+                        let _ = window.emit("app://confirm-dirty-exit", ());
+                        return;
+                    }
+                }
+
                 if let Some(settings_state) = window.try_state::<SettingsState>() {
                     if let Ok(size) = window.inner_size() {
                         let scale = window.scale_factor().unwrap_or(1.0);
@@ -101,6 +113,10 @@ fn main() {
             db_manager::disconnect_db,
             db_manager::safe_exit,
             db_manager::use_database,
+            db_manager::get_safety_state,
+            db_manager::switch_execution_mode,
+            db_manager::sandbox_commit,
+            db_manager::sandbox_rollback,
             db_manager::get_metadata,
             db_manager::refresh_metadata,
             db_manager::fetch_table_columns,

@@ -34,12 +34,20 @@
       </button>
     </div>
 
-    <!-- 3. 执行模式指示（阶段二接入完整三态状态机） -->
+    <!-- 3. 执行模式三态分段开关（沙盒下动态展开 提交/回滚 与未提交红点） -->
     <div class="toolbar-group">
-      <div class="segmented" title="执行安全模式（阶段一默认正常模式，阶段二启用只读/沙盒状态机）">
-        <button class="seg-item active" data-mode="Normal">正常</button>
-        <button class="seg-item disabled" data-mode="ReadOnly" disabled title="只读保护将在阶段二启用">只读</button>
-        <button class="seg-item disabled" data-mode="Sandbox" disabled title="沙盒事务将在阶段二启用">沙盒</button>
+      <div id="mode-segmented" class="segmented" title="切换 SQL 执行安全模式">
+        <button class="seg-item active" data-mode="Normal" title="正常模式：autocommit=1，高危操作二次确认">正常</button>
+        <button class="seg-item" data-mode="ReadOnly" title="只读模式：仅放行查询类 SQL，本地拦截一切写入与 DDL">只读</button>
+        <button class="seg-item" data-mode="Sandbox" title="沙盒模式：自动关闭 autocommit，拦截不可逆 DDL，支持随时回滚">沙盒</button>
+      </div>
+      <div id="sandbox-actions" class="sandbox-actions hidden">
+        <div id="sandbox-badge-wrap" class="sandbox-badge-wrap">
+          <span id="sandbox-dirty-badge" class="dirty-badge hidden">0</span>
+          <div id="sandbox-tooltip" class="sandbox-tooltip hidden"></div>
+        </div>
+        <button id="btn-sandbox-commit" class="btn btn-sm btn-primary" title="提交沙盒事务 (COMMIT)">提交</button>
+        <button id="btn-sandbox-rollback" class="btn btn-sm btn-ghost" title="回滚沙盒事务 (ROLLBACK)">回滚</button>
       </div>
     </div>
 
@@ -104,6 +112,7 @@
   <!-- 底部状态栏 -->
   <footer class="statusbar">
     <div class="status-left">
+      <span id="status-mode-badge" class="status-chip hidden"></span>
       <span id="status-message">就绪</span>
     </div>
     <div class="status-right">
@@ -116,9 +125,43 @@
 
   <!-- 右键菜单：库表树操作 -->
   <div id="tree-context-menu" class="context-menu hidden">
-    <button data-action="preview">预览前 100 行</button>
-    <button data-action="ddl">查看建表语句</button>
-    <button data-action="insert-name">插入表名到编辑器</button>
+    <button class="ctx-item" data-action="preview">预览前 100 行</button>
+    <button class="ctx-item" data-action="ddl">查看建表语句</button>
+    <button class="ctx-item" data-action="insert-name">插入表名到编辑器</button>
+  </div>
+
+  <!-- 右键菜单：SQL 编辑器操作 -->
+  <div id="editor-context-menu" class="context-menu hidden">
+    <button class="ctx-item" data-action="run-current">
+      <span id="ctx-run-label">运行当前语句</span>
+      <span class="ctx-shortcut">Ctrl+Enter</span>
+    </button>
+    <button class="ctx-item" data-action="run-all">
+      <span>运行全部 SQL</span>
+      <span class="ctx-shortcut">Ctrl+Shift+Enter</span>
+    </button>
+    <div class="ctx-divider"></div>
+    <button class="ctx-item" data-action="toggle-comment">
+      <span>切换行注释</span>
+      <span class="ctx-shortcut">Ctrl+/</span>
+    </button>
+    <div class="ctx-divider"></div>
+    <button class="ctx-item" data-action="cut">
+      <span>剪切</span>
+      <span class="ctx-shortcut">Ctrl+X</span>
+    </button>
+    <button class="ctx-item" data-action="copy">
+      <span>复制</span>
+      <span class="ctx-shortcut">Ctrl+C</span>
+    </button>
+    <button class="ctx-item" data-action="paste">
+      <span>粘贴</span>
+      <span class="ctx-shortcut">Ctrl+V</span>
+    </button>
+    <button class="ctx-item" data-action="select-all">
+      <span>全选</span>
+      <span class="ctx-shortcut">Ctrl+A</span>
+    </button>
   </div>
 
   <!-- 原生 <dialog>：连接管理器 -->
@@ -200,7 +243,76 @@
     </div>
   </dialog>
 
-  <!-- 原生 <dialog>：报错 / 自检 / 建表 DDL 极速纯文本弹窗 -->
+  <!-- 原生 <dialog>：极速报错医生诊断框（支持 Enter 一键局部修复重跑） -->
+  <dialog id="dlg-error-doctor" class="modal modal-md">
+    <div class="modal-header">
+      <h3 id="ed-title">报错诊断</h3>
+      <button type="button" class="btn-icon" data-close="dlg-error-doctor">✕</button>
+    </div>
+    <div class="modal-body">
+      <pre id="ed-pre" class="msg-pre"></pre>
+      <div id="ed-fix-wrap" class="fix-wrap hidden">
+        <div class="fix-label">建议局部修复 SQL：</div>
+        <pre id="ed-fix-pre" class="msg-pre info"></pre>
+      </div>
+    </div>
+    <div class="modal-footer">
+      <button type="button" class="btn btn-ghost" data-close="dlg-error-doctor">关闭 (Esc)</button>
+      <span class="spacer"></span>
+      <button id="btn-ed-fix-rerun" type="button" class="btn btn-primary hidden">一键修复并重跑 (Enter)</button>
+    </div>
+  </dialog>
+
+  <!-- 原生 <dialog>：高危操作二次确认 -->
+  <dialog id="dlg-danger-confirm" class="modal modal-md">
+    <div class="modal-header">
+      <h3>高危操作二次确认</h3>
+      <button type="button" class="btn-icon" data-close="dlg-danger-confirm">✕</button>
+    </div>
+    <div class="modal-body">
+      <pre id="danger-pre" class="msg-pre"></pre>
+    </div>
+    <div class="modal-footer">
+      <button id="btn-danger-cancel" type="button" class="btn btn-ghost">取消 (Esc)</button>
+      <span class="spacer"></span>
+      <button id="btn-danger-confirm" type="button" class="btn btn-danger">确认执行</button>
+    </div>
+  </dialog>
+
+  <!-- 原生 <dialog>：沙盒未提交脏数据决策（切模式 / 断开 / 退出复用） -->
+  <dialog id="dlg-dirty-decision" class="modal modal-md">
+    <div class="modal-header">
+      <h3 id="dirty-title">沙盒中有未提交修改</h3>
+      <button type="button" class="btn-icon" data-close="dlg-dirty-decision">✕</button>
+    </div>
+    <div class="modal-body">
+      <pre id="dirty-pre" class="msg-pre info"></pre>
+    </div>
+    <div class="modal-footer">
+      <button id="btn-dirty-cancel" type="button" class="btn btn-ghost">取消 (Esc)</button>
+      <span class="spacer"></span>
+      <button id="btn-dirty-rollback" type="button" class="btn btn-danger">回滚并继续</button>
+      <button id="btn-dirty-commit" type="button" class="btn btn-primary">提交并继续</button>
+    </div>
+  </dialog>
+
+  <!-- 原生 <dialog>：红色重要库解除只读轻确认 -->
+  <dialog id="dlg-red-confirm" class="modal modal-md">
+    <div class="modal-header">
+      <h3>重要数据库安全确认</h3>
+      <button type="button" class="btn-icon" data-close="dlg-red-confirm">✕</button>
+    </div>
+    <div class="modal-body">
+      <pre id="red-pre" class="msg-pre"></pre>
+    </div>
+    <div class="modal-footer">
+      <button id="btn-red-cancel" type="button" class="btn btn-ghost">保持只读 (Esc)</button>
+      <span class="spacer"></span>
+      <button id="btn-red-confirm" type="button" class="btn btn-danger">确认切换</button>
+    </div>
+  </dialog>
+
+  <!-- 原生 <dialog>：自检 / 建表 DDL / 沙盒重连提醒 -->
   <dialog id="dlg-message" class="modal modal-md">
     <div class="modal-header">
       <h3 id="msg-title">提示</h3>
