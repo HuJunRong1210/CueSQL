@@ -32,7 +32,7 @@ export const appState = {
     columns: {},
   },
   isExecuting: false,
-  tabs: [createTab("查询 1", "-- 欢迎使用 CueSQL\nSELECT 1 AS hello;\n")],
+  tabs: [createTab("查询 1", "")],
   activeTabId: "tab_1",
 };
 

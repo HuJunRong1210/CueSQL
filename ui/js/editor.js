@@ -111,8 +111,12 @@ export function initEditor(hostEl, initialDoc, { onRun, onRunAll, onFormat, onCh
       keymap.of([indentWithTab]),
       sqlCompartment.of(buildSqlExtension(null, null)),
       EditorView.updateListener.of((update) => {
-        if (update.docChanged && onDocChangeHandler) {
-          onDocChangeHandler(update.state.doc.toString());
+        if (update.docChanged) {
+          const text = update.state.doc.toString();
+          update.view.contentDOM.dataset.empty = text.length === 0 ? "true" : "false";
+          if (onDocChangeHandler) {
+            onDocChangeHandler(text);
+          }
         }
       }),
     ],
@@ -122,6 +126,7 @@ export function initEditor(hostEl, initialDoc, { onRun, onRunAll, onFormat, onCh
     state,
     parent: hostEl,
   });
+  editorView.contentDOM.dataset.empty = initialDoc.length === 0 ? "true" : "false";
 
   return editorView;
 }
@@ -155,6 +160,7 @@ export function setEditorContent(text) {
   editorView.dispatch({
     changes: { from: 0, to: current.length, insert: text },
   });
+  editorView.contentDOM.dataset.empty = text.length === 0 ? "true" : "false";
 }
 
 export function insertTextAtCursor(text) {

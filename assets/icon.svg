@@ -1,0 +1,44 @@
+<svg width="1024" height="1024" viewBox="0 0 1024 1024" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="bgGrad" x1="110" y1="80" x2="914" y2="944" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#005FB8" />
+      <stop offset="55%" stop-color="#2B88D8" />
+      <stop offset="100%" stop-color="#60CDFF" />
+    </linearGradient>
+    <linearGradient id="rimGrad" x1="512" y1="48" x2="512" y2="540" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.48" />
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0" />
+    </linearGradient>
+    <linearGradient id="shineGrad" x1="140" y1="60" x2="660" y2="560" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.2" />
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0" />
+    </linearGradient>
+  </defs>
+
+  <!-- Win11 Fluent 大圆角 Squircle 渐变底板 + 顶部内高光 -->
+  <rect x="48" y="48" width="928" height="928" rx="224" fill="url(#bgGrad)" />
+  <rect x="48" y="48" width="928" height="928" rx="224" fill="url(#shineGrad)" />
+  <rect x="54" y="54" width="916" height="916" rx="218" stroke="url(#rimGrad)" stroke-width="12" />
+
+  <!-- 左侧三层圆润数据库圆柱轮廓（饱满几何比例，16px 下依然清晰） -->
+  <!-- 顶层椭圆盘 -->
+  <ellipse cx="394" cy="316" rx="172" ry="64" fill="#FFFFFF" />
+
+  <!-- 中层弧带 -->
+  <path
+    d="M222 414V496C222 536 299 568 394 568C489 568 566 536 566 496V414C522 444 461 460 394 460C327 460 266 444 222 414Z"
+    fill="#FFFFFF"
+  />
+
+  <!-- 底层弧带 -->
+  <path
+    d="M222 584V666C222 706 299 738 394 738C489 738 566 706 566 666V584C522 614 461 630 394 630C327 630 266 614 222 584Z"
+    fill="#FFFFFF"
+  />
+
+  <!-- 右侧高对比度锐利 Cue 提示符角标 (>)，留出干净呼吸间隙 -->
+  <path
+    d="M666 376L812 496C829 510 829 538 812 552L666 672C644 690 612 674 612 645V588C612 577 617 567 626 560L679 524L626 488C617 481 612 471 612 460V403C612 374 644 358 666 376Z"
+    fill="#FFFFFF"
+  />
+</svg>

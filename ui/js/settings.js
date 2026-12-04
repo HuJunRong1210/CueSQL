@@ -9,6 +9,7 @@ let backupSettings = null;
 let activeSection = "appearance";
 let onStatusCallback = null;
 let onOpenOnboardingCallback = null;
+let onOpenFeedbackCallback = null;
 
 function cloneObj(o) {
   return JSON.parse(JSON.stringify(o));
@@ -17,6 +18,7 @@ function cloneObj(o) {
 const VALID_THEMES = new Set([
   "light",
   "dark",
+  "pure-black",
   "warm-paper",
   "ocean-blue",
   "mint-forest",
@@ -25,30 +27,50 @@ const VALID_THEMES = new Set([
 
 export const THEME_LABELS = {
   light: "默认纯白",
-  dark: "深邃暗黑",
+  dark: "深邃灰黑",
+  "pure-black": "纯黑暗夜",
   "warm-paper": "护眼暖纸",
   "ocean-blue": "海洋蔚蓝",
   "mint-forest": "薄荷青翠",
   "lavender-mist": "薄雾淡紫",
 };
 
+export const THEME_CAPTION_COLORS = {
+  light: { caption: "#f9f9f9", text: "#1a1a1a" },
+  dark: { caption: "#2c2c2c", text: "#f5f5f5" },
+  "pure-black": { caption: "#000000", text: "#ffffff" },
+  "warm-paper": { caption: "#f6f1e7", text: "#2e241b" },
+  "ocean-blue": { caption: "#eff6fc", text: "#12263a" },
+  "mint-forest": { caption: "#eff8f2", text: "#152b20" },
+  "lavender-mist": { caption: "#f4f1fb", text: "#221a38" },
+};
+
+export function syncWindowAppearance(theme) {
+  const effective = VALID_THEMES.has(theme) ? theme : "light";
+  const pair = THEME_CAPTION_COLORS[effective] || THEME_CAPTION_COLORS.light;
+  api.setWindowAppearance(effective, pair.caption, pair.text).catch(() => {});
+}
+
 const ICON_SUN = `<circle cx="10" cy="10" r="3.5" stroke="currentColor" stroke-width="1.5"/><path d="M10 2.6V4.3M10 15.7V17.4M2.6 10H4.3M15.7 10H17.4M4.8 4.8L6 6M14 14L15.2 15.2M15.2 4.8L14 6M6 14L4.8 15.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>`;
 const ICON_MOON = `<path d="M15.7 12.1A6.2 6.2 0 0 1 7.9 4.3A6.2 6.2 0 1 0 15.7 12.1Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>`;
 
 export function resolveIsDark(theme) {
-  return theme === "dark";
+  return theme === "dark" || theme === "pure-black";
 }
 
 function syncThemeToggleVisual(effectiveTheme, preferredTheme) {
   const btn = $("btn-theme-toggle");
   const svg = $("theme-toggle-svg");
   if (!btn || !svg) return;
-  const isDark = effectiveTheme === "dark";
+  const isDark = resolveIsDark(effectiveTheme);
   svg.innerHTML = isDark ? ICON_SUN : ICON_MOON;
-  const pref = VALID_THEMES.has(preferredTheme) && preferredTheme !== "dark" ? preferredTheme : "light";
+  const pref =
+    VALID_THEMES.has(preferredTheme) && !resolveIsDark(preferredTheme)
+      ? preferredTheme
+      : "light";
   btn.dataset.tip = isDark
     ? `切换回偏好主题 (${THEME_LABELS[pref] || "默认纯白"})`
-    : "一键切换暗黑模式";
+    : "一键切换纯黑暗夜模式";
   if (appState.settings?.learning?.show_shortcut_tooltips !== false) {
     btn.title = btn.dataset.tip;
   }
@@ -64,9 +86,11 @@ export function applyVisualSettings(settings) {
   const isDark = resolveIsDark(effectiveTheme);
   document.documentElement.setAttribute("data-theme", effectiveTheme);
   syncThemeToggleVisual(effectiveTheme, ap.preferred_theme);
+  syncWindowAppearance(effectiveTheme);
 
   const scale = Math.min(150, Math.max(80, Number(ap.ui_scale || 100)));
-  document.documentElement.style.zoom = `${scale}%`;
+  document.documentElement.style.zoom = "";
+  document.documentElement.style.setProperty("--ui-scale", String(scale / 100));
 
   const fontSize = Math.min(28, Math.max(11, Number(ap.editor_font_size || 14)));
   document.documentElement.style.setProperty("--editor-font-size", `${fontSize}px`);
@@ -149,25 +173,25 @@ export async function openSettingsDialog() {
 function previewDraft() {
   if (!draftSettings) return;
   applyVisualSettings(draftSettings);
-  api.setWindowTheme(draftSettings.appearance.theme).catch(() => {});
 }
 
-export function initSettingsCenter({ onStatus, onOpenOnboarding }) {
+export function initSettingsCenter({ onStatus, onOpenOnboarding, onOpenFeedback }) {
   onStatusCallback = onStatus;
   onOpenOnboardingCallback = onOpenOnboarding;
+  onOpenFeedbackCallback = onOpenFeedback;
 
   // 左侧 5 组导航
   document.querySelectorAll("#settings-nav button").forEach((btn) => {
     btn.addEventListener("click", () => switchSection(btn.dataset.section));
   });
 
-  // 实时预览控件绑定（6 套 Fluent 主题卡片）
+  // 实时预览控件绑定（7 套 Fluent 主题卡片）
   $("set-theme-grid")?.addEventListener("click", (ev) => {
     const card = ev.target.closest(".theme-card[data-theme-opt]");
     if (!card || !draftSettings) return;
     const chosen = card.dataset.themeOpt;
     draftSettings.appearance.theme = chosen;
-    if (chosen !== "dark") {
+    if (!resolveIsDark(chosen)) {
       draftSettings.appearance.preferred_theme = chosen;
     }
     syncThemeCardSelection(chosen);
@@ -232,10 +256,19 @@ export function initSettingsCenter({ onStatus, onOpenOnboarding }) {
   $("btn-reread-onboarding")?.addEventListener("click", () => {
     if (backupSettings) {
       applyVisualSettings(backupSettings);
-      api.setWindowTheme(backupSettings.appearance.theme).catch(() => {});
     }
     $("dlg-settings").close();
     if (onOpenOnboardingCallback) onOpenOnboardingCallback(0);
+  });
+  $("btn-about-feedback")?.addEventListener("click", () => {
+    if (backupSettings) {
+      applyVisualSettings(backupSettings);
+    }
+    $("dlg-settings").close();
+    if (onOpenFeedbackCallback) onOpenFeedbackCallback({ type: "bug" });
+  });
+  $("btn-about-repo")?.addEventListener("click", () => {
+    api.openExternalUrl("https://github.com/HuJunRong1210/CueSQL").catch(() => {});
   });
 
   // 数据与存储快捷运维按钮
@@ -292,7 +325,6 @@ export function initSettingsCenter({ onStatus, onOpenOnboarding }) {
   const rollbackAndClose = () => {
     if (backupSettings) {
       applyVisualSettings(backupSettings);
-      api.setWindowTheme(backupSettings.appearance.theme).catch(() => {});
     }
     $("dlg-settings").close();
   };

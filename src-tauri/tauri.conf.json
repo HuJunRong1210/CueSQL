@@ -19,7 +19,16 @@
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
-      "icons/icon.ico"
+      "icons/128x128@2x.png",
+      "icons/icon.ico",
+      "icons/icon.png"
     ]
+  },
+  "plugins": {
+    "updater": {
+      "endpoints": [
+        "https://github.com/HuJunRong1210/CueSQL/releases/latest/download/latest.json"
+      ]
+    }
   }
 }

@@ -1,19 +1,23 @@
 # CueSQL 开发进度交接单
 
-- 当前阶段：阶段三已完成（V1.2 设置中心、学习效率、Win11 Fluent 体验重构与全面离线化）
+- 当前阶段：阶段三核心功能、图标重绘、高分屏适配、交互打磨与用户反馈系统已完成（待补齐：在线更新 `updater.rs` / `tauri-plugin-updater` 尚未接入代码库）
 - 已完成：
   - 阶段一（V1.0 核心骨架）：`paths.rs`、`settings.rs`、`crypto.rs`、`env_check.rs`、`db_manager.rs` 基础连接/流式截断/强停、纯原生前端与离线 CodeMirror 6（`ui/vendor/codemirror-sql.bundle.mjs`）
   - 阶段二（V1.1 安全引擎与报错医生）：
     - `analyzer.rs`：引入 `sqlparser` (`MySqlDialect`) 实现多语句安全切分（忽略引号与注释）、语句分类与高危操作检测
     - `db_manager.rs`：实现 `Normal` / `ReadOnly` / `Sandbox` 三态执行模式唯一状态机（色标联动、执行期锁定、沙盒 `autocommit=0` 与 DDL/`BEGIN`/`SET autocommit=1` 拦截、脏数据切模式/断开/退出/`CloseRequested` 决策拦截、断连静默重连全同步、沙盒未提交计数徽章与行号明细 `uncommitted_ops`、兼容 `connections.json` `#[serde(default)]` 与 `alias`）
     - `error_doctor.rs`：执行前静态预检 + `ServerError.code` 精准提取与防 SQLSTATE 误判兜底 + 18 个高频 MySQL 错误码动态中文翻译 + `1054`/`1146`/`1049` 模糊猜词与 `fixed_sql` 生成 + 前端 `Enter` 局部一键修复重跑、`Ctrl+Enter` 智能识别当前语句与自定义右键菜单
-  - 阶段三（V1.2 设置中心、学习闭环、离线化与体验全面优化）：
+  - 阶段三（V1.2 设置中心、学习闭环、视觉与高分屏交互打磨）：
     - **设置中心（`settings.rs` + `settings.js` + `<dialog>`）**：支持 `Ctrl+,`、`Ctrl+K` 与右上角更多菜单唤起，左右分栏接入外观、编辑器、安全、学习、数据存储 5 大分组，实时预览并持久化至 `data/settings.json`
-    - **Win11 Fluent Design 视觉与克制毛玻璃 / 微动效**：Light/Dark Mica 质感、`Segoe UI Variable` 字体栈、6px~12px 圆角、输入焦距底线、左侧 3px 蓝色指示条；仅对原生弹窗、右键菜单、悬停提示与 CodeMirror 6 命令联想选择框（`.cm-tooltip-autocomplete`）启用克制 Acrylic（`backdrop-filter`）与 120~180ms 微动效，编辑器与结果表格画布保持零毛玻璃以保障流畅度
-    - **6 套 Win11 Fluent 主题与“暗黑 ↔ 偏好主题”一键切换**：默认主题设为 `light`，新增 `preferred_theme` 字段，支持 `light` / `dark` / `warm-paper` / `ocean-blue` / `mint-forest` / `lavender-mist` 6 套纯 CSS 变量配色卡片并同步原生窗口标题栏；顶部工具栏右侧（`Ctrl+K` 附近）新增「命令手册」按钮（`F1`）与带旋转微动效的「主题快捷切换」按钮，实现“非暗黑 → 暗黑、暗黑 → `preferred_theme`”静默无弹窗切换
-    - **首次启动 5 页翻页式新手教程（`onboarding.js`）**：已彻底移除旧版练习库与底部常驻欢迎卡片；仅首次启动（`onboarding_completed == false`）居中弹出 Win11 毛玻璃翻页介绍卡片，支持圆点跳转、←/→/Enter/Esc 键盘操作与 `180ms` 轻滑入动效，并可在设置中心「学习与辅助」或 `Ctrl+K` 中点击“再次阅读新手教程”重开
-    - **`F1` 离线语法速查库与学习效率工具**：新增 `ui/js/cheatsheet.js`（82 条 MySQL 8.0 & CueSQL 语法/快捷键卡片，覆盖 9 大分类，支持中英文模糊搜索、关键词 `<mark>` 高亮、一键复制与插入编辑器）；完整落地 `Ctrl+L` Top 5 高频命令学习总结与 Markdown 导出（含退出阈值提醒）、`Ctrl+E` 人话 `EXPLAIN` 性能体检、`Ctrl+K` 全局命令面板、`Ctrl+Shift+F` SQL 格式化、拖拽 `.csv`（GBK/UTF-8 BOM 自动识别、采样推断与反引号流式批量导入）、结果表排序/过滤/双击长文本弹窗/多格式一键复制、`Ctrl +/-/0` 缩放与 `Ctrl+B` 折叠侧栏
-    - **连接记忆、非阻塞自动重连与全链路连接报错中文翻译**：`settings.rs` 新增 `auto_reconnect_last`、`last_connection_id`、`last_database`、`was_connected`，连接成功/切库/`USE <db>` 时静默落盘，手动断开置 `was_connected = false`；启动渲染完主窗口后异步非阻塞恢复连接并严格沿用红/绿默认安全模式；`error_doctor::translate_connection_error` 接入全部连接路径，连接弹窗与状态栏温和展示完整中文原因
-    - **彻底离线化与验证**：Tailwind 与 CodeMirror 6 已全部离线化至 `ui/vendor/`，前端 0 外网依赖；`cargo check` 与 `cargo test`（20/20 单元测试）全部通过
-- 当前卡点：无
-- 下一步：阶段四（打包、零残留测试与双平台发布）
+    - **Win11 Fluent Design 与克制毛玻璃 / 微动效**：Light/Dark Mica 质感、`Segoe UI Variable` 字体栈、6px~12px 圆角、输入焦距底线、左侧 3px 蓝色指示条；仅对原生弹窗、右键菜单、悬停提示、Toast、历史 Popover 与 CodeMirror 6 命令联想选择框（`.cm-tooltip-autocomplete`）启用克制 Acrylic（`backdrop-filter`）与 120~180ms 微动效，编辑器与结果表格画布保持零毛玻璃
+    - **7 套 Win11 Fluent 主题与快捷切换**：默认主题为 `light`，新增 `preferred_theme` 与 **`pure-black`（纯黑暗夜，主背景 `#000000`、工具栏 `#0A0A0A`、编辑器覆写纯黑融入）**，保留 `dark`、`warm-paper`、`ocean-blue`、`mint-forest`、`lavender-mist`；顶部「主题快捷切换」按钮实现“非暗色主题 → `pure-black`、暗色主题（`pure-black`/`dark`）→ `preferred_theme`”无弹窗静默切换
+    - **视觉与高分屏适配**：移除默认欢迎 SQL（改为空白编辑器 + CSS placeholder）与顶部通栏绿线（环境色标保留于连接胶囊圆点与红库胶囊微提示）；Windows 11 原生标题栏通过 `DwmSetWindowAttribute`（`DWMWA_CAPTION_COLOR = 35`、`DWMWA_TEXT_COLOR = 36`）随主题精准染色并同步 `window.set_theme`；重绘矢量应用图标（`assets/icon.svg`）并生成全尺寸多帧 `src-tauri/icons/icon.ico`（16/24/32/48/64/128/256）及 PNG 图标资产；完成多分辨率与高 DPI 逻辑像素记忆（`LogicalSize`/`LogicalPosition`）、防出屏钳位（`clamp_window_to_work_area`）、根 `html` `rem` 缩放（零 CSS `zoom`）及响应式工具栏适配
+    - **交互体验打磨**：首次启动 5 页翻页式新手教程（`onboarding.js`，支持设置中心重读，已移除旧版练习库与常驻欢迎卡片）；`F1` 离线语法速查库（`cheatsheet.js`，82 条模板/9 大分类与中英文模糊检索）；`Ctrl+E` 无语句/未连接时弹出 Win11 毛玻璃中文引导轻提示并回焦编辑器；`Ctrl+K` 命令面板补充 `×` 关闭按钮；「历史」按钮改为轻量悬浮快速列表 Popover +「完整打开」入口；沙盒「提交/回滚」按钮组加入 `180ms` 平滑展开/收起动画与防悬停提示裁切处理
+    - **连接记忆、非阻塞自动重连与全链路连接报错中文翻译**：`settings.rs` 新增 `auto_reconnect_last`、`last_connection_id`、`last_database`、`was_connected` 并随连接/切库/`USE <db>`/手动断开同步落盘；启动异步非阻塞重连并严格沿用红/绿安全模式；`error_doctor::translate_connection_error` 接入全链路连接路径
+    - **补齐在线更新仓库地址**：`src-tauri/tauri.conf.json` 中 `plugins.updater.endpoints` 已更新为 `https://github.com/HuJunRong1210/CueSQL/releases/latest/download/latest.json`
+    - **零运维多通道用户反馈系统（`src-tauri/src/feedback.rs` + `ui/js/feedback.js`）**：支持 `get_diagnostic_info` 脱敏环境诊断信息采集（严格隔离连接配置、密钥与表数据）与 `<details>` 折叠预览；支持零门槛免强制填写直达腾讯问卷（自动静默复制信息至剪贴板）、GitHub Issue 预填链接、联系邮箱纯展示与一键复制；打通报错医生「反馈此问题」联动入口、顶部 `··· 更多` / 设置「关于与更新」入口及 `Ctrl+K` 命令面板中文/拼音模糊检索入口
+    - **彻底离线化与单元测试验证**：Tailwind 与 CodeMirror 6 已全部离线化至 `ui/vendor/`；`open_external_url` 协议白名单校验（仅放行 `https://` / `mailto:`）及脱敏诊断字段单测落地，`cargo check` 与 `cargo test`（24/24 单元测试）全部通过
+- 待确认 / 尚未落地项：
+  - 代码库中暂未创建 `src-tauri/src/updater.rs`，`Cargo.toml` 与 `capabilities/default.json` 亦尚未接入 `tauri-plugin-updater`（若需启用在线自动更新，需先补齐对应后端模块、插件依赖与权限配置）。
+- 当前卡点：无（现有 24 项后端单元测试全绿；在线更新模块待补齐）
+- 下一步：阶段四（`.cargo/config.toml`、`hooks.nsh` 中文零残留卸载打包脚本、GitHub Actions 自动签名发版与双平台验收；按需补齐 `tauri-plugin-updater` + `updater.rs` 在线更新）

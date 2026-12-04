@@ -5,6 +5,7 @@ mod crypto;
 mod db_manager;
 mod env_check;
 mod error_doctor;
+mod feedback;
 mod paths;
 mod settings;
 
@@ -88,17 +89,59 @@ fn main() {
         .manage(ExitSummaryGuard(AtomicBool::new(false)))
         .setup(move |app| {
             // 3. 强制将 WebView2 缓存重定向至 <安装目录>/data/wv/，绝不污染 AppData
-            let win_w = initial_appearance.window_width.max(900) as f64;
-            let win_h = initial_appearance.window_height.max(600) as f64;
+            let win_w = initial_appearance.window_width.max(820) as f64;
+            let win_h = initial_appearance.window_height.max(540) as f64;
 
             let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title("CueSQL")
                 .inner_size(win_w, win_h)
-                .min_inner_size(900.0, 600.0)
+                .min_inner_size(820.0, 540.0)
+                .visible(false)
                 .data_directory(paths_for_setup.wv_dir().to_path_buf())
                 .build()?;
 
-            settings::apply_theme_to_window(&window, &initial_appearance.theme);
+            // 4. 按显示器逻辑工作区钳位窗口尺寸与位置，防止高 DPI 切屏后标题栏跑出屏幕
+            let monitor_opt = window
+                .current_monitor()
+                .ok()
+                .flatten()
+                .or_else(|| window.primary_monitor().ok().flatten());
+            if let Some(monitor) = monitor_opt {
+                let scale = monitor.scale_factor();
+                let area = monitor.work_area();
+                let work_x = (area.position.x as f64 / scale).round() as i32;
+                let work_y = (area.position.y as f64 / scale).round() as i32;
+                let work_w = (area.size.width as f64 / scale).round().max(320.0) as u32;
+                let work_h = (area.size.height as f64 / scale).round().max(240.0) as u32;
+
+                let bounds = settings::clamp_window_to_work_area(
+                    initial_appearance.window_width,
+                    initial_appearance.window_height,
+                    initial_appearance.window_x,
+                    initial_appearance.window_y,
+                    work_x,
+                    work_y,
+                    work_w,
+                    work_h,
+                );
+
+                let _ = window.set_size(tauri::Size::Logical(tauri::LogicalSize::new(
+                    bounds.width as f64,
+                    bounds.height as f64,
+                )));
+                if let (Some(lx), Some(ly)) = (bounds.x, bounds.y) {
+                    let _ = window.set_position(tauri::Position::Logical(
+                        tauri::LogicalPosition::new(lx as f64, ly as f64),
+                    ));
+                } else {
+                    let _ = window.center();
+                }
+            } else {
+                let _ = window.center();
+            }
+
+            settings::apply_window_appearance(&window, &initial_appearance.theme, None, None);
+            let _ = window.show();
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -141,20 +184,34 @@ fn main() {
                         }
                     }
 
-                    // 3. 静默记住窗口尺寸
+                    // 3. 静默记住逻辑像素尺寸与位置（忽略最小化/最大化时的异常坐标）
                     if let Some(settings_state) = window.try_state::<SettingsState>() {
-                        if let Ok(size) = window.inner_size() {
-                            let scale = window.scale_factor().unwrap_or(1.0);
-                            let logical_w = (size.width as f64 / scale).round() as u32;
-                            let logical_h = (size.height as f64 / scale).round() as u32;
-                            let mut current = settings_state.inner.blocking_write();
-                            if current.appearance.remember_layout {
-                                current.appearance.window_width = logical_w.max(900);
-                                current.appearance.window_height = logical_h.max(600);
-                                let _ = settings::save_settings_to_disk(
-                                    &settings_state.paths,
-                                    &current,
-                                );
+                        let is_min = window.is_minimized().unwrap_or(false);
+                        let is_max = window.is_maximized().unwrap_or(false);
+                        if !is_min && !is_max {
+                            if let Ok(size) = window.inner_size() {
+                                let scale = window.scale_factor().unwrap_or(1.0);
+                                let logical_w = (size.width as f64 / scale).round() as u32;
+                                let logical_h = (size.height as f64 / scale).round() as u32;
+                                let logical_pos = window.outer_position().ok().map(|p| {
+                                    (
+                                        (p.x as f64 / scale).round() as i32,
+                                        (p.y as f64 / scale).round() as i32,
+                                    )
+                                });
+                                let mut current = settings_state.inner.blocking_write();
+                                if current.appearance.remember_layout {
+                                    current.appearance.window_width = logical_w.max(820);
+                                    current.appearance.window_height = logical_h.max(540);
+                                    if let Some((lx, ly)) = logical_pos {
+                                        current.appearance.window_x = Some(lx);
+                                        current.appearance.window_y = Some(ly);
+                                    }
+                                    let _ = settings::save_settings_to_disk(
+                                        &settings_state.paths,
+                                        &current,
+                                    );
+                                }
                             }
                         }
                     }
@@ -169,6 +226,7 @@ fn main() {
             settings::set_show_summary_on_exit,
             settings::set_onboarding_completed,
             settings::set_window_theme,
+            settings::set_window_appearance,
             settings::get_data_dir_path,
             settings::open_data_dir,
             settings::clear_history_files,
@@ -203,6 +261,8 @@ fn main() {
             db_manager::save_history_sql,
             db_manager::list_history_files,
             db_manager::read_history_file,
+            feedback::get_diagnostic_info,
+            feedback::open_external_url,
         ])
         .run(tauri::generate_context!())
         .expect("启动 CueSQL Tauri 运行时失败");

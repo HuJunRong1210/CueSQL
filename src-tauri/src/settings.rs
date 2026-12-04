@@ -9,7 +9,13 @@ use tokio::sync::RwLock;
 fn is_valid_theme(t: &str) -> bool {
     matches!(
         t,
-        "light" | "dark" | "warm-paper" | "ocean-blue" | "mint-forest" | "lavender-mist"
+        "light"
+            | "dark"
+            | "pure-black"
+            | "warm-paper"
+            | "ocean-blue"
+            | "mint-forest"
+            | "lavender-mist"
     )
 }
 
@@ -30,6 +36,8 @@ pub struct AppearanceSettings {
     pub remember_layout: bool,
     pub window_width: u32,
     pub window_height: u32,
+    pub window_x: Option<i32>,
+    pub window_y: Option<i32>,
     pub sidebar_width: u32,
     pub editor_height_ratio: u16,
 }
@@ -44,6 +52,8 @@ impl Default for AppearanceSettings {
             remember_layout: true,
             window_width: 1280,
             window_height: 820,
+            window_x: None,
+            window_y: None,
             sidebar_width: 260,
             editor_height_ratio: 56,
         }
@@ -153,13 +163,16 @@ impl AppSettings {
             } else {
                 "light".to_string()
             };
-        } else if self.appearance.theme != "dark" && is_valid_preferred_theme(&self.appearance.theme) {
+        } else if self.appearance.theme != "dark"
+            && self.appearance.theme != "pure-black"
+            && is_valid_preferred_theme(&self.appearance.theme)
+        {
             self.appearance.preferred_theme = self.appearance.theme.clone();
         }
         self.editor.max_rows = self.editor.max_rows.clamp(100, 2000);
         self.appearance.ui_scale = self.appearance.ui_scale.clamp(80, 150);
         self.appearance.editor_font_size = self.appearance.editor_font_size.clamp(11, 28);
-        self.appearance.sidebar_width = self.appearance.sidebar_width.clamp(180, 520);
+        self.appearance.sidebar_width = self.appearance.sidebar_width.clamp(160, 520);
         self.appearance.editor_height_ratio = self.appearance.editor_height_ratio.clamp(20, 80);
         if self.editor.tab_size != 2 && self.editor.tab_size != 4 {
             self.editor.tab_size = 4;
@@ -260,11 +273,181 @@ pub async fn get_settings(state: State<'_, SettingsState>) -> Result<AppSettings
 
 pub fn apply_theme_to_window(window: &WebviewWindow, theme: &str) {
     let target = match theme.trim().to_ascii_lowercase().as_str() {
-        "dark" => Some(Theme::Dark),
+        "dark" | "pure-black" => Some(Theme::Dark),
         "system" => None,
         _ => Some(Theme::Light),
     };
     let _ = window.set_theme(target);
+}
+
+/// 解析 #RRGGBB 或 RRGGBB 为 Windows COLORREF (0x00BBGGRR)
+pub fn parse_hex_to_colorref(hex: &str) -> Result<u32, String> {
+    let cleaned = hex.trim().trim_start_matches('#');
+    if cleaned.len() != 6 || !cleaned.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(format!("无效的十六进制颜色值: {}", hex));
+    }
+    let r = u32::from_str_radix(&cleaned[0..2], 16)
+        .map_err(|e| format!("解析红色分量失败: {}", e))?;
+    let g = u32::from_str_radix(&cleaned[2..4], 16)
+        .map_err(|e| format!("解析绿色分量失败: {}", e))?;
+    let b = u32::from_str_radix(&cleaned[4..6], 16)
+        .map_err(|e| format!("解析蓝色分量失败: {}", e))?;
+    Ok((b << 16) | (g << 8) | r)
+}
+
+/// 返回 6 套 Win11 主题对应的原生标题栏底色与文字色
+pub fn theme_caption_colors(theme: &str) -> (&'static str, &'static str) {
+    match theme.trim().to_ascii_lowercase().as_str() {
+        "dark" => ("#2c2c2c", "#f5f5f5"),
+        "pure-black" => ("#000000", "#ffffff"),
+        "warm-paper" => ("#f6f1e7", "#2e241b"),
+        "ocean-blue" => ("#eff6fc", "#12263a"),
+        "mint-forest" => ("#eff8f2", "#152b20"),
+        "lavender-mist" => ("#f4f1fb", "#221a38"),
+        _ => ("#f9f9f9", "#1a1a1a"),
+    }
+}
+
+#[cfg(target_os = "windows")]
+mod win_dwm {
+    use std::ffi::c_void;
+
+    const DWMWA_CAPTION_COLOR: u32 = 35;
+    const DWMWA_TEXT_COLOR: u32 = 36;
+
+    #[link(name = "dwmapi")]
+    extern "system" {
+        fn DwmSetWindowAttribute(
+            hwnd: isize,
+            dw_attribute: u32,
+            pv_attribute: *const c_void,
+            cb_attribute: u32,
+        ) -> i32;
+    }
+
+    pub fn apply_caption_colors(hwnd: isize, caption_colorref: u32, text_colorref: u32) {
+        unsafe {
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_CAPTION_COLOR,
+                &caption_colorref as *const u32 as *const c_void,
+                std::mem::size_of::<u32>() as u32,
+            );
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_TEXT_COLOR,
+                &text_colorref as *const u32 as *const c_void,
+                std::mem::size_of::<u32>() as u32,
+            );
+        }
+    }
+}
+
+pub fn apply_window_appearance(
+    window: &WebviewWindow,
+    theme: &str,
+    caption_hex: Option<&str>,
+    text_hex: Option<&str>,
+) {
+    apply_theme_to_window(window, theme);
+
+    #[cfg(target_os = "windows")]
+    {
+        let (default_cap, default_txt) = theme_caption_colors(theme);
+        let cap_ref = caption_hex
+            .and_then(|h| parse_hex_to_colorref(h).ok())
+            .or_else(|| parse_hex_to_colorref(default_cap).ok());
+        let txt_ref = text_hex
+            .and_then(|h| parse_hex_to_colorref(h).ok())
+            .or_else(|| parse_hex_to_colorref(default_txt).ok());
+
+        if let (Some(cap), Some(txt), Ok(hwnd)) = (cap_ref, txt_ref, window.hwnd()) {
+            win_dwm::apply_caption_colors(hwnd.0 as isize, cap, txt);
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (caption_hex, text_hex);
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WindowBounds {
+    pub width: u32,
+    pub height: u32,
+    pub x: Option<i32>,
+    pub y: Option<i32>,
+}
+
+/// 将记忆的窗口逻辑尺寸与位置钳位到显示器可用工作区范围内（超出屏幕则缩至 <= 90% 并居中）
+pub fn clamp_window_to_work_area(
+    saved_w: u32,
+    saved_h: u32,
+    saved_x: Option<i32>,
+    saved_y: Option<i32>,
+    work_x: i32,
+    work_y: i32,
+    work_w: u32,
+    work_h: u32,
+) -> WindowBounds {
+    let safe_work_w = work_w.max(320);
+    let safe_work_h = work_h.max(240);
+    let min_w = 820u32.min(safe_work_w);
+    let min_h = 540u32.min(safe_work_h);
+
+    let max_90_w = ((safe_work_w as f64) * 0.90).floor() as u32;
+    let max_90_h = ((safe_work_h as f64) * 0.90).floor() as u32;
+
+    let oversized_w = saved_w == 0 || saved_w > safe_work_w;
+    let oversized_h = saved_h == 0 || saved_h > safe_work_h;
+
+    let width = if oversized_w {
+        max_90_w.max(min_w).min(safe_work_w)
+    } else {
+        saved_w.clamp(min_w, safe_work_w)
+    };
+    let height = if oversized_h {
+        max_90_h.max(min_h).min(safe_work_h)
+    } else {
+        saved_h.clamp(min_h, safe_work_h)
+    };
+
+    let (x, y) = if oversized_w || oversized_h {
+        (None, None)
+    } else if let (Some(sx), Some(sy)) = (saved_x, saved_y) {
+        let max_x = work_x + safe_work_w.saturating_sub(width) as i32;
+        let max_y = work_y + safe_work_h.saturating_sub(height) as i32;
+        let offscreen = sx < work_x - 20
+            || sx > work_x + safe_work_w as i32 - 120
+            || sy < work_y
+            || sy > work_y + safe_work_h as i32 - 80;
+        if offscreen {
+            (None, None)
+        } else {
+            (Some(sx.clamp(work_x, max_x)), Some(sy.clamp(work_y, max_y)))
+        }
+    } else {
+        (None, None)
+    };
+
+    WindowBounds {
+        width,
+        height,
+        x,
+        y,
+    }
+}
+
+#[tauri::command]
+pub async fn set_window_appearance(
+    window: WebviewWindow,
+    theme: String,
+    caption_hex: String,
+    text_hex: String,
+) -> Result<(), String> {
+    apply_window_appearance(&window, &theme, Some(&caption_hex), Some(&text_hex));
+    Ok(())
 }
 
 #[tauri::command]
@@ -278,7 +461,7 @@ pub async fn update_settings(
     settings.connection.last_database = existing.connection.last_database;
     settings.connection.was_connected = existing.connection.was_connected;
     let saved = state.update_and_save(settings).await?;
-    apply_theme_to_window(&window, &saved.appearance.theme);
+    apply_window_appearance(&window, &saved.appearance.theme, None, None);
     Ok(saved)
 }
 
@@ -288,7 +471,7 @@ pub async fn reset_default_settings(
     state: State<'_, SettingsState>,
 ) -> Result<AppSettings, String> {
     let saved = state.update_and_save(AppSettings::default()).await?;
-    apply_theme_to_window(&window, &saved.appearance.theme);
+    apply_window_appearance(&window, &saved.appearance.theme, None, None);
     Ok(saved)
 }
 
@@ -314,7 +497,7 @@ pub async fn set_onboarding_completed(
 
 #[tauri::command]
 pub async fn set_window_theme(window: WebviewWindow, theme: String) -> Result<(), String> {
-    apply_theme_to_window(&window, &theme);
+    apply_window_appearance(&window, &theme, None, None);
     Ok(())
 }
 
@@ -447,6 +630,10 @@ mod tests {
         theme_cfg.sanitize();
         assert_eq!(theme_cfg.appearance.theme, "dark");
         assert_eq!(theme_cfg.appearance.preferred_theme, "ocean-blue");
+        theme_cfg.appearance.theme = "pure-black".to_string();
+        theme_cfg.sanitize();
+        assert_eq!(theme_cfg.appearance.theme, "pure-black");
+        assert_eq!(theme_cfg.appearance.preferred_theme, "ocean-blue");
 
         // 重置默认后应恢复 max_rows = 500
         let mut modified = upgraded.clone();
@@ -483,5 +670,45 @@ mod tests {
         assert_eq!(cleared, 2);
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_hex_to_colorref_conversion() {
+        assert_eq!(parse_hex_to_colorref("#005FB8").unwrap(), 0x00B8_5F00);
+        assert_eq!(parse_hex_to_colorref("60cdff").unwrap(), 0x00FF_CD60);
+        assert_eq!(parse_hex_to_colorref("#1a1a1a").unwrap(), 0x001A_1A1A);
+        assert_eq!(parse_hex_to_colorref("#f9f9f9").unwrap(), 0x00F9_F9F9);
+        assert!(parse_hex_to_colorref("#12345").is_err());
+        assert!(parse_hex_to_colorref("zzzzzz").is_err());
+    }
+
+    #[test]
+    fn test_clamp_window_to_work_area_multi_dpi() {
+        // 1. 1080p@150% DPI（逻辑工作区 1280x680），上次记忆 1280x820 超高 → 钳位至 90% 内并居中
+        let b1 = clamp_window_to_work_area(1280, 820, Some(50), Some(40), 0, 0, 1280, 680);
+        assert_eq!(b1.width, 1280);
+        assert_eq!(b1.height, (680.0_f64 * 0.90).floor() as u32);
+        assert_eq!(b1.x, None);
+        assert_eq!(b1.y, None);
+
+        // 2. 1366x768 小屏（工作区 1366x728），记忆超大 1920x1080 → 宽高均缩至 90% 内并居中
+        let b2 = clamp_window_to_work_area(1920, 1080, Some(0), Some(0), 0, 0, 1366, 728);
+        assert_eq!(b2.width, (1366.0_f64 * 0.90).floor() as u32);
+        assert_eq!(b2.height, (728.0_f64 * 0.90).floor() as u32);
+        assert_eq!(b2.x, None);
+
+        // 3. 标题栏跑出屏幕上方或副屏拔掉导致负坐标 → 重置居中
+        let b3 = clamp_window_to_work_area(1100, 700, Some(-1500), Some(-30), 0, 0, 1920, 1040);
+        assert_eq!(b3.width, 1100);
+        assert_eq!(b3.height, 700);
+        assert_eq!(b3.x, None);
+        assert_eq!(b3.y, None);
+
+        // 4. 正常范围内记忆位置与尺寸保留，轻微越右边则向右回拉贴边
+        let b4 = clamp_window_to_work_area(1000, 640, Some(1050), Some(120), 0, 0, 1920, 1040);
+        assert_eq!(b4.width, 1000);
+        assert_eq!(b4.height, 640);
+        assert_eq!(b4.x, Some(920));
+        assert_eq!(b4.y, Some(120));
     }
 }

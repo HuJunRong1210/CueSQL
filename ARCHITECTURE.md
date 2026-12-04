@@ -11,7 +11,7 @@
 
 * **后端与桌面壳：** Rust + **Tauri 2.0**
   * 核心依赖：`tokio`、`mysql_async`、`sqlparser`（sqlparser-rs）、`aes-gcm`、`dunce`、`encoding_rs`、`csv`、`serde`、`serde_json`
-* **前端界面：** 纯原生 `HTML5` + 原生 ES Modules (`state.js`, `api.js`, `editor.js`, `settings.js`, `cheatsheet.js`, `onboarding.js`, `ui.js`) + 本地离线化 `Tailwind CSS` + `CodeMirror 6` (`@codemirror/lang-sql`)
+* **前端界面：** 纯原生 `HTML5` + 原生 ES Modules (`state.js`, `api.js`, `editor.js`, `settings.js`, `cheatsheet.js`, `onboarding.js`, `feedback.js`, `ui.js`) + 本地离线化 `Tailwind CSS` + `CodeMirror 6` (`@codemirror/lang-sql`)
 * **绝对禁止：** 严禁引入 React、Vue、Angular、Electron 或重型前端运行时框架；前端静态资源在构建阶段离线化打包进 `ui/vendor/`，确保彻底断网秒开。
 
 ## 3. 性能与极简高颜值 UI 铁律
@@ -20,10 +20,11 @@
 2. **单连接与硬截断：** 仅维护 1 个活跃数据库主连接；所有 `SELECT` 查询强制截断返回行数（默认 **500 行**，可在设置中于 `100 ~ 2000` 间调整），防止大表撑爆前端内存；使用 `Instant::now()` 精确记录毫秒级执行耗时。
 3. **异步与按需触发：** 连接后异步拉取 `information_schema` 元数据用于 Tab 补全，绝不阻塞主界面；`EXPLAIN`、CSV 导入、命令总结均由用户主动触发，无后台常驻轮询。
 4. **克制布局与 Win11 Fluent 视觉美学：**
-   * **顶部工具栏呼吸感：** 保留运行/停止、连接状态、`正常 | 只读 | 沙盒` 三态分段开关（沙盒下动态展开“提交/回滚”按钮及未提交红点计数徽章）、标签/历史区，右侧（`Ctrl + K` 附近）配「命令手册（`F1`）」与「主题快捷切换」图标按钮，低频功能收入「··· 更多」菜单或 `Ctrl + K` 命令面板。
-   * **6 套 Win11 Fluent 配色与标题栏同步：** 默认使用纯白（`light`）主题，支持 `light`（默认纯白）、`dark`（深邃暗黑）、`warm-paper`（护眼暖纸）、`ocean-blue`（海洋蔚蓝）、`mint-forest`（薄荷青翠）、`lavender-mist`（薄雾淡紫）6 套纯 CSS 变量主题；通过 `preferred_theme` 记住非暗黑偏好主题，顶部快捷按钮一键实现「非暗黑 ↔ `dark`」静默切换并同步操作系统原生窗口标题栏。
-   * **界面缩放与连接/布局记忆：** 支持 `Ctrl +` / `Ctrl -` / `Ctrl 0` 缩放（与设置中心双向同步）；静默记住窗口尺寸、分栏宽度与上次数据库连接状态（`auto_reconnect_last`、`last_connection_id`、`last_database`、`was_connected`），下次启动后异步非阻塞自动重连（仍沿用红/绿安全模式，失败仅在状态栏温和提示中文原因，绝不弹窗阻塞）。
-   * **首次启动新手教程与离线速查：** 首次启动（`onboarding_completed == false`）弹出 5 页翻页式 Win11 毛玻璃新手教程（支持 `←`/`→`/`Enter`/`Esc`、圆点跳转及设置中心内“再次阅读新手教程”重开），底部结果空状态保持极简留白；`F1` 唤起由 `cheatsheet.js` 驱动的 60+ 条中英文模糊检索离线语法手册；支持 `Ctrl + B` 折叠侧栏与悬停快捷键提示。
+   * **顶部工具栏呼吸感：** 保留运行/停止、连接状态、`正常 | 只读 | 沙盒` 三态分段开关（沙盒下通过平滑 `180ms` 展开动画显示“提交/回滚”按钮及未提交红点计数徽章，仅收起与过渡态裁切溢出，展开后保留 `overflow: visible` 避免悬停预览框被裁切）、新标签/历史快速悬浮列表 Popover（支持一键「完整打开」全历史弹窗）、右侧（`Ctrl + K` 附近）配「命令手册（`F1`）」与「主题快捷切换」图标按钮，低频功能收入「··· 更多」菜单或 `Ctrl + K` 命令面板（含显式 `×` 关闭按钮）。
+   * **7 套 Win11 Fluent 配色与原生标题栏 DWM 染色：** 默认使用纯白（`light`）主题，支持 `light`（默认纯白）、`dark`（深邃灰黑）、`pure-black`（纯黑暗夜 `#000000`，编辑器与行号区同步覆写融入纯黑）、`warm-paper`（护眼暖纸）、`ocean-blue`（海洋蔚蓝）、`mint-forest`（薄荷青翠）、`lavender-mist`（薄雾淡紫）7 套纯 CSS 变量主题；通过 `preferred_theme` 记住非暗黑偏好主题，顶部快捷按钮一键实现「非暗色 ↔ `pure-black`（暗色时切回 `preferred_theme`）」静默切换。Windows 11 下通过 `DwmSetWindowAttribute`（`DWMWA_CAPTION_COLOR = 35`、`DWMWA_TEXT_COLOR = 36`）精确同步原生标题栏背景色与文字色，并调用 `window.set_theme(...)` 保证控制按钮对比度，Linux / Win10 平滑回退。
+   * **高 DPI 逻辑像素记忆与根 `rem` 缩放：** 应用内缩放（`80% ~ 150%`）统一通过根 `html` `font-size`（`rem`）与 `--ui-scale` 变量驱动，**严禁对 CodeMirror 6 施加 CSS `zoom`**；窗口位置与大小统一按 `LogicalSize` / `LogicalPosition` 读写并依 `current_monitor().work_area()` 自动钳位至工作区 `90%` 内防出屏（最小 `820×540`）；窄屏（`< 1080px`）自动折叠工具栏次要按钮文字仅留矢量 SVG；所有 `<dialog>` 限高 `88vh` 并保持头尾固定、主体滚动。
+   * **首次启动新手教程、`Ctrl+E` 引导与离线速查：** 初始标签页默认保持纯空白编辑器（仅保留 CSS placeholder）；顶部移除通栏绿线，环境色标收敛于连接胶囊圆点与红库微提示；首次启动（`onboarding_completed == false`）弹出 5 页翻页式 Win11 毛玻璃新手教程（支持 `←`/`→`/`Enter`/`Esc`、圆点跳转及设置中心重开）；`Ctrl+E` 在未连库或无有效 SQL 时弹出 Win11 毛玻璃中文轻提示并将焦点回退编辑器；`F1` 唤起 `cheatsheet.js` 离线语法速查库；支持连接记忆（`auto_reconnect_last`、`last_connection_id`、`last_database`、`was_connected`）与异步非阻塞自动重连。
+5. **用户反馈数据流（多入口零门槛）：** 支持从「··· 更多」、设置「关于与更新」、`Ctrl+K` 命令面板及报错医生「反馈此问题」触发 `feedback.js`；通过 `get_diagnostic_info` 采集脱敏环境信息并结合当前报错上下文折叠预览于 `<details>` 中；用户无需强制填写即可直达腾讯问卷（点击时自动静默复制信息到剪贴板）、预填 GitHub Issue 链接，或展示/一键复制联系邮箱；外链均经 `open_external_url` 校验（仅放行 `https://` 与 `mailto:`）。
 
 ## 4. 核心工程规范与避坑清单
 
@@ -57,12 +58,13 @@
    * 支持右上角 **`··· 更多` → `设置`**、快捷键 **`Ctrl + ,`** 以及 **`Ctrl + K`** 命令面板唤起。
    * 采用原生 `<dialog>` 左右分栏弹窗（左侧 5 组导航，右侧控件），修改即刻生效，按 `Esc` 关闭；底部提供 **恢复默认**、**确定**、**取消** 按钮。
 2. **五大核心设置分组与连接记忆字段：**
-   * **外观与界面：** 6 套 Win11 Fluent 主题配色卡片（默认 `light` + `preferred_theme` 偏好记忆，同步原生标题栏）、界面缩放比例（`80% ~ 150%`，与 `Ctrl +/-/0` 双向同步）、编辑器与表格等宽字号（默认 `14px`）、记忆窗口与布局开关。
+   * **外观与界面：** 7 套 Win11 Fluent 主题配色卡片（含 `pure-black` 纯黑暗夜，默认 `light` + `preferred_theme` 偏好记忆，DWM 同步原生标题栏）、界面缩放比例（`80% ~ 150%`，根 `rem` 缩放与 `Ctrl +/-/0` 双向同步）、编辑器与表格等宽字号（默认 `14px`）、记忆窗口逻辑尺寸/坐标与布局开关。
    * **编辑器与查询：** 查询行数硬截断上限（`100 ~ 2000`，默认 `500`）、Tab 补全开关与缩进宽度（`2` / `4` 空格）、执行时自动保存历史 SQL 开关。
    * **安全与执行：** 红色重要库默认模式（默认 `ReadOnly`）、绿色练习库默认模式（默认 `Normal`）、高危操作二次确认开关、报错医生静态预检开关、启动自动重连上次数据库开关（`auto_reconnect_last`，默认 `true`）。
    * **学习与辅助：** 退出自动弹出高频命令总结开关、总结触发阈值（默认 `5` 条有效 SQL）、工具栏按钮悬停快捷键提示开关、「再次阅读新手教程」入口按钮。
    * **数据与存储：** 只读展示当前 `data/` 绝对路径；提供 **打开数据目录**、**清空历史记录**、**恢复默认设置** 快捷运维按钮。
    * **连接状态记忆（`connection` 分组）：** 包含 `auto_reconnect_last`（默认 `true`）、`last_connection_id`、`last_database`、`was_connected`（默认 `false`），连接成功或通过 `USE <db>` / 下拉框切库时更新并静默落盘，手动点击「断开连接」时将 `was_connected` 置为 `false` 落盘；学习配置中记录 `onboarding_completed`（默认 `false`）。
+   * **关于与更新（`about` 分组）：** 展示当前应用版本号、GitHub 仓库外链及「意见反馈」快速入口。
 3. **持久化机制：**
    * 后端 `settings.rs` 定义 `AppSettings` 结构体（所有字段通过 `#[serde(default)]` 兜底，兼容版本升级），启动时从 `data/settings.json` 读取一次注入内存与前端，修改后异步落盘。
 
@@ -97,33 +99,40 @@ CueSQL/
 ├── ARCHITECTURE.md               # 本架构与开发规范
 ├── PROGRESS.md                   # 开发进度交接单（防断档）
 ├── DEVELOPMENT_WORKFLOW.md       # 分阶段执行手册与救急指南
-├── .gitignore                    # Git 忽略清单
-├── .cargo/config.toml            # Windows 静态链接配置
+├── .gitignore                    # Git 忽略清单（含 target/、data/、CueSQL_data/、*.log、*.key）
+├── .cargo/config.toml            # Windows 静态链接配置（阶段四引入）
+├── assets/
+│   └── icon.svg                  # Win11 Fluent 应用矢量图标源文件
 ├── ui/                           # 纯原生前端目录
-│   ├── index.html                # 主页面（含报错/确认/设置原生 <dialog>）
-│   ├── css/style.css             # Win11 Fluent Design 6 套主题与布局样式
+│   ├── index.html                # 主页面（含报错/确认/设置/快速历史 Popover/Toast/原生 <dialog>）
+│   ├── css/style.css             # Win11 Fluent Design 7 套主题（含 pure-black）与响应式布局样式
 │   ├── js/
-│   │   ├── state.js              # 多标签、连接状态、三态模式、主题与缩放记忆
+│   │   ├── state.js              # 多标签（默认空白编辑器）、连接状态、三态模式、主题与缩放记忆
 │   │   ├── api.js                # Tauri invoke 通信封装
 │   │   ├── editor.js             # CodeMirror 6 与 Tab 补全封装
 │   │   ├── settings.js           # 设置中心 <dialog> 交互与实时生效逻辑
-│   │   ├── cheatsheet.js         # F1 离线语法速查库（60+ 条目与模糊检索）
+│   │   ├── cheatsheet.js         # F1 离线语法速查库（82 条目与模糊检索）
 │   │   ├── onboarding.js         # 首次启动 5 页翻页式新手教程卡片
-│   │   └── ui.js                 # 表格渲染、排序过滤、弹窗、自动重连与快捷键
+│   │   ├── feedback.js           # 多通道用户反馈弹窗、脱敏诊断折叠预览与剪贴板静默复制
+│   │   └── ui.js                 # 表格渲染、排序过滤、弹窗、快速历史 Popover、自动重连与快捷键
 │   └── vendor/                   # 离线化 Tailwind CSS 与 CodeMirror 6
 └── src-tauri/
     ├── Cargo.toml
-    ├── tauri.conf.json           # Tauri 2.0 与 NSIS 打包配置
-    ├── hooks.nsh                 # NSIS 零残留精准卸载钩子（UTF-8 BOM）
+    ├── tauri.conf.json           # Tauri 2.0、应用图标/打包配置与 updater 端点配置（HuJunRong1210/CueSQL）
+    ├── capabilities/default.json # Tauri 2.0 窗口/事件权限配置（待接入在线更新时补充 updater 权限）
+    ├── icons/                    # 多帧 icon.ico (16~256)、PNG 与 Store 图标资源包
+    ├── hooks.nsh                 # NSIS 零残留精准卸载钩子（UTF-8 BOM，阶段四引入）
     └── src/
-        ├── main.rs               # 窗口构建、WebView 缓存重定向、标题栏主题同步
+        ├── main.rs               # 窗口构建、WebView 缓存重定向、逻辑坐标/尺寸钳位、标题栏外观同步
         ├── paths.rs              # 跨平台根目录、APPIMAGE、dunce、权限探活
-        ├── settings.rs           # AppSettings 结构体、serde 默认值与 settings.json 读写
+        ├── settings.rs           # AppSettings 结构体、DWM COLORREF 转换、工作区钳位与 settings.json 读写
         ├── env_check.rs          # 环境自检（UTF-8、本地 3306 端口探活与分系统提示）
         ├── crypto.rs             # aes-gcm 本地密码加解密
         ├── db_manager.rs         # 连接管理、三态模式状态机、异步元数据、截断、强停、CSV导入
-        ├── error_doctor.rs       # 静态预检 + 15+错误码中文诊断 + 模糊猜词与一键修复
-        └── analyzer.rs           # sqlparser AST 分析、高频命令统计与教学字典
+        ├── error_doctor.rs       # 静态预检 + 18+错误码中文诊断 + 连接错误中文翻译 + 模糊猜词与一键修复
+        ├── analyzer.rs           # sqlparser AST 分析、高频命令统计与教学字典
+        ├── feedback.rs           # 脱敏环境诊断采集（get_diagnostic_info）与外链协议白名单校验（open_external_url）
+        └── (规划) updater.rs     # [尚未实现] Tauri 2.0 在线更新（tauri-plugin-updater + Ed25519 校验）
 ```
 
 ## 9. 分阶段功能清单
@@ -145,10 +154,11 @@ CueSQL/
 * `analyzer.rs`：Top 5 高频命令学习总结（`Ctrl+L`）与 Markdown 导出（退出达阈值自动提醒，受设置项控制）。
 * 按需 `EXPLAIN` 性能体检（`Ctrl+E`）、`F1` 离线模糊搜索语法速查（`cheatsheet.js` 60+ 实用条目）、`Ctrl+K` 全局快捷搜索、首次启动 5 页翻页式新手教程（`onboarding.js`）。
 * 拖拽 CSV（兼容 GBK/UTF-8 BOM）自动推断类型建表导入；结果表本地排序/过滤、双击单元格展开长文本、多格式一键复制（Markdown / `INSERT` / JSON / CSV）、SQL 一键格式化（`Ctrl+Shift+F`）。
-* Win11 Fluent 视觉与 6 套主题配色（默认 `light` + `preferred_theme` 快捷切换，同步原生标题栏）、连接状态记忆与非阻塞自动重连、连接报错全链路中文翻译、界面缩放（`Ctrl +/-/0`）、布局记忆与前端资源彻底离线化（`ui/vendor/`）。
+* Win11 Fluent 视觉与 7 套主题配色（默认 `light`，新增 `pure-black` 纯黑暗夜快捷切换，DWM 染色同步原生标题栏）、连接状态记忆与非阻塞自动重连、连接报错全链路中文翻译、根 `rem` 高 DPI 缩放、矢量图标重绘（`assets/icon.svg` + 7 帧 `icon.ico`）、`Ctrl+E` 中文引导提示、历史快速 Popover、沙盒展开动画与前端资源彻底离线化（`ui/vendor/`）。
+* 补齐 `tauri.conf.json` 在线更新仓库地址（`HuJunRong1210/CueSQL`），并落地零运维多通道用户反馈系统（`feedback.rs` + `feedback.js`）：脱敏诊断采集、`<details>` 折叠预览、零门槛腾讯问卷/GitHub Issue/邮箱展示复制与报错医生联动入口。
 
 ### 阶段四（打包、零残留测试与双平台发布）
-* 配置 `.cargo/config.toml`（`+crt-static` 静态链接）、`tauri.conf.json` 与 `hooks.nsh`（UTF-8 with BOM 精确白名单卸载），构建 Windows NSIS 单文件安装包与 Linux 便携包，完成零残留卸载与多环境验收发布。
+* 配置 `.cargo/config.toml`（`+crt-static` 静态链接）、`tauri.conf.json` 与 `hooks.nsh`（UTF-8 with BOM 精确白名单卸载），按需补齐 `tauri-plugin-updater` + `updater.rs` 在线更新与 GitHub Actions 自动签名发版，完成 Windows NSIS 单文件与 Linux 便携包零残留验收发布。
 
 ## 10. Antigravity IDE 协作与省额度规则
 

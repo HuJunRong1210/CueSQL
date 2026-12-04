@@ -15,6 +15,8 @@ export const api = {
   setShowSummaryOnExit: (enabled) => invoke("set_show_summary_on_exit", { enabled }),
   setOnboardingCompleted: (completed) => invoke("set_onboarding_completed", { completed }),
   setWindowTheme: (theme) => invoke("set_window_theme", { theme }),
+  setWindowAppearance: (theme, captionHex, textHex) =>
+    invoke("set_window_appearance", { theme, captionHex, textHex }),
   getDataDirPath: () => invoke("get_data_dir_path"),
   openDataDir: () => invoke("open_data_dir"),
   clearHistoryFiles: () => invoke("clear_history_files"),
@@ -58,6 +60,8 @@ export const api = {
   saveHistorySql: (sql, label = null) => invoke("save_history_sql", { sql, label }),
   listHistoryFiles: () => invoke("list_history_files"),
   readHistoryFile: (filename) => invoke("read_history_file", { filename }),
+  getDiagnosticInfo: () => invoke("get_diagnostic_info"),
+  openExternalUrl: (url) => invoke("open_external_url", { url }),
 
   onMetadataReady: (handler) => {
     if (!tauriEvent?.listen) return Promise.resolve(() => {});

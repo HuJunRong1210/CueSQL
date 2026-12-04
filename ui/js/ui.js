@@ -19,10 +19,12 @@ import {
   initSettingsCenter,
   openSettingsDialog,
   applyVisualSettings,
+  resolveIsDark,
   THEME_LABELS,
 } from "./settings.js";
 import { CHEATSHEET_CATEGORIES, filterCheatsheet } from "./cheatsheet.js";
 import { initOnboarding, openOnboardingDialog } from "./onboarding.js";
+import { initFeedback, openFeedbackDialog } from "./feedback.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -38,6 +40,20 @@ let activeCsvPreview = null;
 let paletteIndex = 0;
 let filteredPaletteActions = [];
 let helpActiveCategory = "all";
+let sandboxSettleTimer = null;
+let toastTimer = null;
+
+function showFluentToast(text, kind = "info") {
+  const el = $("fluent-toast");
+  if (!el) return;
+  el.textContent = text;
+  el.classList.remove("hidden", "toast-warn");
+  if (kind === "warn") el.classList.add("toast-warn");
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    el.classList.add("hidden");
+  }, 3800);
+}
 
 function showMessageDialog(title, text, isError = true) {
   $("msg-title").textContent = title;
@@ -58,6 +74,11 @@ function escapeHtml(s) {
     .replace(/>/g, "&gt;");
 }
 
+const SVG_PLAY = `<svg class="toolbar-svg" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path d="M5.5 4.2C5.5 3.6 6.16 3.23 6.67 3.55L15.42 9.05C15.9 9.35 15.9 10.05 15.42 10.35L6.67 15.85C6.16 16.17 5.5 15.8 5.5 15.2V4.2Z"/></svg>`;
+const SVG_STOP = `<svg class="toolbar-svg" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><rect x="5" y="5" width="10" height="10" rx="2"/></svg>`;
+const SVG_DB = `<svg class="tree-svg" viewBox="0 0 16 16" fill="none" aria-hidden="true"><ellipse cx="8" cy="4" rx="5" ry="2" stroke="currentColor" stroke-width="1.3"/><path d="M3 4V12C3 13.1 5.24 14 8 14C10.76 14 13 13.1 13 12V4M3 8C3 9.1 5.24 10 8 10C10.76 10 13 9.1 13 8" stroke="currentColor" stroke-width="1.3"/></svg>`;
+const SVG_TABLE = `<svg class="tree-svg" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="2.2" y="2.8" width="11.6" height="10.4" rx="1.6" stroke="currentColor" stroke-width="1.3"/><path d="M2.2 6.5H13.8M6.5 6.5V13.2" stroke="currentColor" stroke-width="1.2"/></svg>`;
+
 function updateRunButtonUI(executing) {
   appState.isExecuting = executing;
   const btn = $("btn-run-stop");
@@ -66,13 +87,13 @@ function updateRunButtonUI(executing) {
   if (executing) {
     btn.classList.remove("btn-primary");
     btn.classList.add("btn-danger");
-    icon.textContent = "■";
+    icon.innerHTML = SVG_STOP;
     label.textContent = "停止";
     btn.title = "立即强停正在执行的查询 (KILL QUERY)";
   } else {
     btn.classList.remove("btn-danger");
     btn.classList.add("btn-primary");
-    icon.textContent = "▶";
+    icon.innerHTML = SVG_PLAY;
     label.textContent = "运行";
     if (appState.settings?.learning?.show_shortcut_tooltips !== false) {
       btn.title = btn.dataset.tip || "运行选中或当前语句 (Ctrl+Enter)";
@@ -101,12 +122,37 @@ function updateSafetyUI(safety) {
   });
 
   const sandboxBox = $("sandbox-actions");
+  const commitBtn = $("btn-sandbox-commit");
+  const rollbackBtn = $("btn-sandbox-rollback");
   const dirtyBadge = $("sandbox-dirty-badge");
   const tooltipEl = $("sandbox-tooltip");
   const modeChip = $("status-mode-badge");
 
+  const setSandboxExpanded = (open) => {
+    if (sandboxSettleTimer) {
+      clearTimeout(sandboxSettleTimer);
+      sandboxSettleTimer = null;
+    }
+    if (open) {
+      sandboxBox.classList.add("is-open");
+      sandboxBox.setAttribute("aria-hidden", "false");
+      if (commitBtn) commitBtn.disabled = false;
+      if (rollbackBtn) rollbackBtn.disabled = false;
+      sandboxSettleTimer = setTimeout(() => {
+        if (sandboxBox.classList.contains("is-open")) {
+          sandboxBox.classList.add("is-settled");
+        }
+      }, 190);
+    } else {
+      sandboxBox.classList.remove("is-settled", "is-open");
+      sandboxBox.setAttribute("aria-hidden", "true");
+      if (commitBtn) commitBtn.disabled = true;
+      if (rollbackBtn) rollbackBtn.disabled = true;
+    }
+  };
+
   if (!appState.activeConnection) {
-    sandboxBox.classList.add("hidden");
+    setSandboxExpanded(false);
     dirtyBadge.classList.add("hidden");
     tooltipEl.classList.add("hidden");
     modeChip.classList.add("hidden");
@@ -118,7 +164,7 @@ function updateSafetyUI(safety) {
   const ops = Array.isArray(s.uncommittedOps) ? s.uncommittedOps : [];
 
   if (mode === "Sandbox") {
-    sandboxBox.classList.remove("hidden");
+    setSandboxExpanded(true);
     if (count > 0) {
       dirtyBadge.textContent = String(count);
       dirtyBadge.classList.remove("hidden");
@@ -138,13 +184,13 @@ function updateSafetyUI(safety) {
       count > 0 ? `沙盒模式 · ${count} 条未提交` : "沙盒模式 (autocommit=0)";
     modeChip.className = "status-chip chip-sandbox";
   } else if (mode === "ReadOnly") {
-    sandboxBox.classList.add("hidden");
+    setSandboxExpanded(false);
     dirtyBadge.classList.add("hidden");
     tooltipEl.classList.add("hidden");
     modeChip.textContent = "只读保护中";
     modeChip.className = "status-chip chip-warn";
   } else {
-    sandboxBox.classList.add("hidden");
+    setSandboxExpanded(false);
     dirtyBadge.classList.add("hidden");
     tooltipEl.classList.add("hidden");
     modeChip.classList.add("hidden");
@@ -155,18 +201,16 @@ function updateSafetyUI(safety) {
 
 function updateConnectionUI() {
   const conn = appState.activeConnection;
-  const banner = $("env-banner");
+  const pill = $("btn-conn-manager");
   const dot = $("conn-dot");
   const label = $("conn-label");
   const dbSelect = $("db-select");
   const btnDisc = $("btn-disconnect");
 
-  banner.className = "env-banner";
   dot.className = "conn-dot";
+  pill.classList.remove("conn-pill-red");
 
   if (!conn) {
-    banner.classList.add("env-none");
-    banner.title = "未连接数据库";
     dot.classList.add("dot-offline");
     label.textContent = "未连接 · 点击新建/选择连接";
     dbSelect.innerHTML = `<option value="">（无数据库）</option>`;
@@ -184,8 +228,10 @@ function updateConnectionUI() {
   }
 
   const tag = conn.envTag || "neutral";
-  banner.classList.add(`env-${tag}`);
   dot.classList.add(`dot-${tag}`);
+  if (tag === "red") {
+    pill.classList.add("conn-pill-red");
+  }
   label.textContent = `${conn.name} (${conn.host}:${conn.port})`;
   dbSelect.disabled = false;
   btnDisc.disabled = false;
@@ -235,7 +281,7 @@ function renderSchemaTree() {
     const dbRow = document.createElement("div");
     dbRow.className = "tree-db-row" + (db === activeDb ? " active-db" : "");
     const isExpanded = expandedDbs.has(db);
-    dbRow.innerHTML = `<span class="tree-chevron ${isExpanded ? "expanded" : ""}">▸</span><span>🗄</span><span>${escapeHtml(db)}</span>`;
+    dbRow.innerHTML = `<span class="tree-chevron ${isExpanded ? "expanded" : ""}">▸</span>${SVG_DB}<span class="tree-node-name">${escapeHtml(db)}</span>`;
     dbRow.addEventListener("click", () => {
       if (expandedDbs.has(db)) expandedDbs.delete(db);
       else expandedDbs.add(db);
@@ -255,7 +301,7 @@ function renderSchemaTree() {
         const tExpanded = expandedTables.has(key);
         const tRow = document.createElement("div");
         tRow.className = "tree-table-row";
-        tRow.innerHTML = `<span class="tree-chevron ${tExpanded ? "expanded" : ""}">▸</span><span>⊞</span><span>${escapeHtml(table)}</span>`;
+        tRow.innerHTML = `<span class="tree-chevron ${tExpanded ? "expanded" : ""}">▸</span>${SVG_TABLE}<span class="tree-node-name">${escapeHtml(table)}</span>`;
         tRow.addEventListener("click", async () => {
           if (expandedTables.has(key)) {
             expandedTables.delete(key);
@@ -329,6 +375,7 @@ function hideAllContextMenus() {
   $("tree-context-menu").classList.add("hidden");
   $("editor-context-menu").classList.add("hidden");
   $("more-menu").classList.add("hidden");
+  $("history-popover")?.classList.add("hidden");
 }
 
 function renderTabs() {
@@ -624,6 +671,9 @@ function openErrorDoctorDialog(diag, targetRange) {
   activeErrorDoctorState = {
     target: targetRange,
     fixedSql: diag.fixedSql || null,
+    code: diag.code || null,
+    source: diag.source || null,
+    title: diag.title || "SQL 诊断",
   };
 
   $("ed-title").textContent = diag.title || "SQL 诊断";
@@ -674,12 +724,17 @@ async function handleFormatSql() {
 
 async function handleExplainSql() {
   if (!appState.activeConnection) {
-    openConnectionsDialog();
+    const msg = "请先连接数据库后再执行性能体检（EXPLAIN）。";
+    setStatus(msg);
+    showFluentToast(msg, "warn");
     return;
   }
   const target = getSelectedOrCurrentSqlTarget();
   if (!target.sql) {
-    setStatus("请先输入需要 EXPLAIN 体检的 SQL 语句");
+    const msg = "请先在编辑器中输入并选中一条 SQL 语句，或将光标置于查询语句内，再按 Ctrl+E 进行性能体检。";
+    setStatus("未检测到有效 SQL 语句，请输入或将光标置于语句内");
+    showFluentToast(msg, "info");
+    focusEditor();
     return;
   }
   try {
@@ -978,7 +1033,8 @@ function getPaletteActions() {
     { label: "EXPLAIN 性能体检", hint: "Ctrl+E", run: handleExplainSql },
     { label: "SQL 一键格式化", hint: "Ctrl+Shift+F", run: handleFormatSql },
     { label: "SQL 离线语法速查", hint: "F1", run: openHelpDialog },
-    { label: "新手教程（5 页产品引导）", hint: "Onboarding", run: () => openOnboardingDialog(0) },
+    { label: "新手教程（5 页产品引导）", hint: "Onboarding", keywords: "新手教程 引导 入门 tutorial xsjc", run: () => openOnboardingDialog(0) },
+    { label: "意见反馈（Bug / 建议 / 咨询）", hint: "Feedback", keywords: "意见反馈 反馈 bug 建议 咨询 问卷 github feedback yjfk fk", run: () => openFeedbackDialog() },
     { label: "环境与本地 3306 端口自检", hint: "F5", run: handleEnvCheck },
     { label: "新建 SQL 标签页", hint: "Ctrl+N", run: () => addNewTab() },
     { label: "打开 SQL 执行历史", hint: "Ctrl+O", run: openHistoryDialog },
@@ -992,7 +1048,12 @@ function renderPaletteList(query) {
   const q = query.trim().toLowerCase();
   const actions = getPaletteActions();
   filteredPaletteActions = q
-    ? actions.filter((a) => a.label.toLowerCase().includes(q) || a.hint.toLowerCase().includes(q))
+    ? actions.filter(
+        (a) =>
+          a.label.toLowerCase().includes(q) ||
+          a.hint.toLowerCase().includes(q) ||
+          (a.keywords && a.keywords.toLowerCase().includes(q))
+      )
     : actions;
   paletteIndex = 0;
 
@@ -1017,6 +1078,12 @@ function openCommandPalette() {
   $("palette-input").focus();
 }
 
+function closeCommandPalette() {
+  $("palette-input").value = "";
+  const dlg = $("dlg-command-palette");
+  if (dlg?.open) dlg.close();
+}
+
 async function toggleDarkPreferredTheme() {
   if (!appState.settings) return;
   const btn = $("btn-theme-toggle");
@@ -1026,18 +1093,17 @@ async function toggleDarkPreferredTheme() {
   }
   const cur = appState.settings.appearance?.theme || "light";
   const prefRaw = appState.settings.appearance?.preferred_theme || "light";
-  const pref = prefRaw && prefRaw !== "dark" ? prefRaw : "light";
-  const next = cur === "dark" ? pref : "dark";
+  const pref = prefRaw && !resolveIsDark(prefRaw) ? prefRaw : "light";
+  const next = resolveIsDark(cur) ? pref : "pure-black";
 
   const nextSettings = JSON.parse(JSON.stringify(appState.settings));
   nextSettings.appearance.theme = next;
-  if (cur !== "dark" && next === "dark") {
+  if (!resolveIsDark(cur) && resolveIsDark(next)) {
     nextSettings.appearance.preferred_theme = cur !== "system" ? cur : pref;
   }
 
   appState.settings = nextSettings;
   applyVisualSettings(nextSettings);
-  api.setWindowTheme(next).catch(() => {});
   try {
     const saved = await api.updateSettings(nextSettings);
     appState.settings = saved;
@@ -1427,6 +1493,57 @@ async function openHistoryDialog() {
   }
 }
 
+async function toggleHistoryPopover() {
+  const pop = $("history-popover");
+  const btn = $("btn-history");
+  if (!pop || !btn) return;
+  const wasHidden = pop.classList.contains("hidden");
+  hideAllContextMenus();
+  if (!wasHidden) return;
+
+  const listEl = $("history-pop-list");
+  listEl.innerHTML = `<li class="history-pop-empty">正在加载最近记录...</li>`;
+
+  const anchor = btn.getBoundingClientRect();
+  pop.classList.remove("hidden");
+  const popRect = pop.getBoundingClientRect();
+  const popW = popRect.width || 360;
+  const left = Math.max(8, Math.min(anchor.right - popW, window.innerWidth - popW - 8));
+  const top = Math.min(anchor.bottom + 6, Math.max(8, window.innerHeight - 220));
+  pop.style.left = `${left}px`;
+  pop.style.top = `${top}px`;
+
+  try {
+    const items = await api.listHistoryFiles();
+    if (!items.length) {
+      listEl.innerHTML = `<li class="history-pop-empty">暂无执行历史，成功运行 SQL 后会自动保存</li>`;
+      return;
+    }
+    listEl.innerHTML = "";
+    for (const item of items.slice(0, 9)) {
+      const li = document.createElement("li");
+      li.className = "history-pop-item";
+      li.innerHTML = `
+        <span class="history-pop-time">${escapeHtml(item.createdAt)}</span>
+        <span class="history-pop-sql">${escapeHtml(item.preview || item.filename)}</span>
+      `;
+      li.addEventListener("click", async () => {
+        try {
+          const content = await api.readHistoryFile(item.filename);
+          addNewTab(item.filename.replace(/\.sql$/i, ""), content);
+          hideAllContextMenus();
+          setStatus(`已加载历史 SQL：${item.filename}`);
+        } catch (e) {
+          showFluentToast(`加载历史失败：${extractErrMsg(e)}`, "warn");
+        }
+      });
+      listEl.appendChild(li);
+    }
+  } catch (e) {
+    listEl.innerHTML = `<li class="history-pop-empty">加载历史失败：${escapeHtml(extractErrMsg(e))}</li>`;
+  }
+}
+
 async function handleEnvCheck() {
   try {
     const report = await api.runEnvCheck();
@@ -1442,6 +1559,33 @@ async function handleEnvCheck() {
     showMessageDialog("环境自检报告 (F5)", lines.join("\n"), !report.mysql_port_open);
   } catch (e) {
     showMessageDialog("环境自检失败", String(e));
+  }
+}
+
+function clampWorkspaceSplitters() {
+  const sidebar = $("sidebar");
+  const editorPane = $("editor-pane");
+  if (sidebar && !sidebar.classList.contains("hidden")) {
+    const maxW = Math.max(160, Math.min(520, Math.floor(window.innerWidth * 0.42)));
+    const curW = sidebar.getBoundingClientRect().width || Number.parseInt(sidebar.style.width, 10) || 260;
+    const clampedW = Math.min(maxW, Math.max(160, Math.round(curW)));
+    sidebar.style.width = `${clampedW}px`;
+  }
+  if (editorPane && editorPane.parentElement) {
+    const mainRect = editorPane.parentElement.getBoundingClientRect();
+    const tabH = document.querySelector(".tabbar-wrap")?.getBoundingClientRect().height || 36;
+    const avail = Math.max(260, mainRect.height - tabH);
+    const curRatio = Number.parseFloat(editorPane.style.height);
+    if (!Number.isNaN(curRatio) && editorPane.style.height.endsWith("%")) {
+      const clampedRatio = Math.min(78, Math.max(20, curRatio));
+      editorPane.style.height = `${clampedRatio}%`;
+    } else {
+      const curH = editorPane.getBoundingClientRect().height;
+      if (curH > 0) {
+        const clampedH = Math.min(avail - 140, Math.max(110, Math.round(curH)));
+        editorPane.style.height = `${clampedH}px`;
+      }
+    }
   }
 }
 
@@ -1466,13 +1610,15 @@ function initSplitResizers() {
 
   window.addEventListener("mousemove", (ev) => {
     if (draggingV) {
-      const nextW = Math.min(520, Math.max(180, ev.clientX));
+      const maxW = Math.max(160, Math.min(520, Math.floor(window.innerWidth * 0.42)));
+      const nextW = Math.min(maxW, Math.max(160, ev.clientX));
       sidebar.style.width = `${nextW}px`;
     } else if (draggingH) {
       const mainRect = editorPane.parentElement.getBoundingClientRect();
-      const topOffset = mainRect.top + 34;
-      const avail = mainRect.height - 34;
-      const nextH = Math.min(avail - 100, Math.max(120, ev.clientY - topOffset));
+      const tabH = document.querySelector(".tabbar-wrap")?.getBoundingClientRect().height || 36;
+      const topOffset = mainRect.top + tabH;
+      const avail = mainRect.height - tabH;
+      const nextH = Math.min(avail - 140, Math.max(110, ev.clientY - topOffset));
       editorPane.style.height = `${nextH}px`;
     }
   });
@@ -1482,10 +1628,17 @@ function initSplitResizers() {
       draggingV = false;
       draggingH = false;
       document.body.style.cursor = "";
-      const ratio = Math.round(
-        (editorPane.getBoundingClientRect().height /
-          Math.max(1, editorPane.parentElement.getBoundingClientRect().height - 34)) *
-          100
+      const tabH = document.querySelector(".tabbar-wrap")?.getBoundingClientRect().height || 36;
+      const ratio = Math.min(
+        78,
+        Math.max(
+          20,
+          Math.round(
+            (editorPane.getBoundingClientRect().height /
+              Math.max(1, editorPane.parentElement.getBoundingClientRect().height - tabH)) *
+              100
+          )
+        )
       );
       api
         .saveLayoutState({
@@ -1495,6 +1648,8 @@ function initSplitResizers() {
         .catch(() => {});
     }
   });
+
+  window.addEventListener("resize", clampWorkspaceSplitters);
 }
 
 /* ---------------- 入口初始化 ---------------- */
@@ -1513,13 +1668,24 @@ async function bootstrap() {
     const ap = appState.settings.appearance;
     if (ap?.sidebar_width) $("sidebar").style.width = `${ap.sidebar_width}px`;
     if (ap?.editor_height_ratio) $("editor-pane").style.height = `${ap.editor_height_ratio}%`;
+    clampWorkspaceSplitters();
     applyVisualSettings(appState.settings);
   } catch (e) {
     setStatus(`读取配置失败: ${e}`);
   }
 
   initOnboarding({ onStatus: setStatus });
-  initSettingsCenter({ onStatus: setStatus, onOpenOnboarding: openOnboardingDialog });
+  initFeedback({
+    onNotify: (msg, kind = "info") => {
+      setStatus(msg);
+      showFluentToast(msg, kind);
+    },
+  });
+  initSettingsCenter({
+    onStatus: setStatus,
+    onOpenOnboarding: openOnboardingDialog,
+    onOpenFeedback: openFeedbackDialog,
+  });
   renderTabs();
   if (appState.settings?.learning?.onboarding_completed === false) {
     openOnboardingDialog(0);
@@ -1551,7 +1717,22 @@ async function bootstrap() {
 
   $("btn-run-stop").addEventListener("click", () => runOrStopSql(false, null));
   $("btn-conn-manager").addEventListener("click", openConnectionsDialog);
-  $("btn-history").addEventListener("click", openHistoryDialog);
+  $("btn-history").addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    toggleHistoryPopover();
+  });
+  $("btn-history-open-full")?.addEventListener("click", async () => {
+    hideAllContextMenus();
+    await openHistoryDialog();
+  });
+  $("fluent-toast")?.addEventListener("click", () => {
+    $("fluent-toast").classList.add("hidden");
+  });
+  $("btn-palette-close")?.addEventListener("click", closeCommandPalette);
+  $("dlg-command-palette")?.addEventListener("cancel", (ev) => {
+    ev.preventDefault();
+    closeCommandPalette();
+  });
   $("btn-cmd-palette").addEventListener("click", openCommandPalette);
   $("btn-help-handbook")?.addEventListener("click", openHelpDialog);
   $("btn-theme-toggle")?.addEventListener("click", toggleDarkPreferredTheme);
@@ -1603,6 +1784,7 @@ async function bootstrap() {
     else if (act === "summary") await openLearningSummaryDialog(false);
     else if (act === "help") openHelpDialog();
     else if (act === "env-check") await handleEnvCheck();
+    else if (act === "feedback") await openFeedbackDialog();
     else if (act === "toggle-sidebar") {
       $("sidebar").classList.toggle("hidden");
       $("resizer-v").classList.toggle("hidden");
@@ -1751,6 +1933,20 @@ async function bootstrap() {
   $("sandbox-actions").addEventListener("mouseleave", hideSandboxTooltip);
 
   $("btn-ed-fix-rerun").addEventListener("click", applyFixAndRerun);
+  $("btn-ed-feedback")?.addEventListener("click", () => {
+    const st = activeErrorDoctorState;
+    $("dlg-error-doctor").close();
+    const hasCode = Boolean(st?.code);
+    const title = hasCode
+      ? `MySQL 错误 ${st.code} 诊断反馈`
+      : `${st?.title || "SQL 诊断问题反馈"}`;
+    const errLabel = hasCode ? `MySQL ${st.code}` : st?.source || null;
+    openFeedbackDialog({
+      type: "bug",
+      title,
+      errorCode: errLabel,
+    });
+  });
   $("dlg-error-doctor").addEventListener("keydown", (ev) => {
     if (ev.key === "Enter" && activeErrorDoctorState?.fixedSql) {
       ev.preventDefault();
@@ -1809,7 +2005,9 @@ async function bootstrap() {
       !ev.target.closest("#tree-context-menu") &&
       !ev.target.closest("#editor-context-menu") &&
       !ev.target.closest("#more-menu") &&
-      !ev.target.closest("#btn-more-menu")
+      !ev.target.closest("#btn-more-menu") &&
+      !ev.target.closest("#history-popover") &&
+      !ev.target.closest("#btn-history")
     ) {
       hideAllContextMenus();
     }

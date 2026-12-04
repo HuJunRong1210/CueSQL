@@ -2,3 +2,4 @@
 /data/
 /CueSQL_data/
 *.log
+*.key
