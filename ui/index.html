@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CueSQL</title>
+  <link rel="stylesheet" href="./css/style.css" />
+</head>
+<body>
+  <!-- 顶部环境色标细条 -->
+  <div id="env-banner" class="env-banner env-none" title="未连接数据库"></div>
+
+  <!-- 顶部克制工具栏（四大高频功能区） -->
+  <header class="toolbar">
+    <!-- 1. 运行 / 强停 -->
+    <div class="toolbar-group">
+      <button id="btn-run-stop" class="btn btn-primary" title="运行选中或当前语句 (Ctrl+Enter)">
+        <span id="run-stop-icon">▶</span>
+        <span id="run-stop-label">运行</span>
+      </button>
+    </div>
+
+    <!-- 2. 连接状态与管理 -->
+    <div class="toolbar-group">
+      <button id="btn-conn-manager" class="conn-pill" title="管理与切换数据库连接">
+        <span id="conn-dot" class="conn-dot dot-offline"></span>
+        <span id="conn-label">未连接 · 点击新建/选择连接</span>
+      </button>
+      <select id="db-select" class="select-compact" title="切换当前默认数据库" disabled>
+        <option value="">（无数据库）</option>
+      </select>
+      <button id="btn-disconnect" class="btn btn-ghost" title="断开当前 MySQL 连接 (Ctrl+Shift+D)" disabled>
+        断开
+      </button>
+    </div>
+
+    <!-- 3. 执行模式指示（阶段二接入完整三态状态机） -->
+    <div class="toolbar-group">
+      <div class="segmented" title="执行安全模式（阶段一默认正常模式，阶段二启用只读/沙盒状态机）">
+        <button class="seg-item active" data-mode="Normal">正常</button>
+        <button class="seg-item disabled" data-mode="ReadOnly" disabled title="只读保护将在阶段二启用">只读</button>
+        <button class="seg-item disabled" data-mode="Sandbox" disabled title="沙盒事务将在阶段二启用">沙盒</button>
+      </div>
+    </div>
+
+    <!-- 4. 历史文件与工具 -->
+    <div class="toolbar-group toolbar-right">
+      <button id="btn-new-tab" class="btn btn-ghost" title="新建 SQL 标签页 (Ctrl+N)">+ 新标签</button>
+      <button id="btn-history" class="btn btn-ghost" title="打开 SQL 历史记录 (Ctrl+O)">历史</button>
+      <button id="btn-env-check" class="btn btn-ghost" title="运行环境与端口自检 (F5)">自检 F5</button>
+      <button id="btn-toggle-sidebar" class="btn btn-ghost" title="折叠/展开左侧边栏 (Ctrl+B)">侧栏</button>
+    </div>
+  </header>
+
+  <!-- 主工作区：三栏可拖拽布局 -->
+  <main class="workspace">
+    <!-- 左栏：库表树 -->
+    <aside id="sidebar" class="sidebar">
+      <div class="sidebar-header">
+        <span class="sidebar-title">数据库对象</span>
+        <button id="btn-refresh-meta" class="btn-icon" title="刷新库表元数据">↻</button>
+      </div>
+      <div id="schema-tree" class="schema-tree">
+        <div class="empty-hint">
+          <p>尚未连接 MySQL。</p>
+          <p>点击顶部连接胶囊或按 <strong>F5</strong> 检测本地 3306 端口。</p>
+        </div>
+      </div>
+    </aside>
+
+    <!-- 垂直拖拽条（左右分栏） -->
+    <div id="resizer-v" class="resizer-v" title="拖拽调整侧边栏宽度"></div>
+
+    <!-- 右侧主区：上编辑器 + 下结果表 -->
+    <section class="main-pane">
+      <!-- 多标签页栏 -->
+      <div class="tabbar-wrap">
+        <div id="tabbar" class="tabbar"></div>
+      </div>
+
+      <!-- 编辑器容器 -->
+      <div id="editor-pane" class="editor-pane">
+        <div id="cm-host" class="cm-host"></div>
+      </div>
+
+      <!-- 水平拖拽条（上下分栏） -->
+      <div id="resizer-h" class="resizer-h" title="拖拽调整编辑器与结果区高度"></div>
+
+      <!-- 结果表格区 -->
+      <div id="result-pane" class="result-pane">
+        <div id="result-empty" class="result-empty">
+          按 <kbd>Ctrl</kbd> + <kbd>Enter</kbd> 执行当前语句或选中 SQL，输入表别名后按 <kbd>Tab</kbd> 可智能补全字段。
+        </div>
+        <div id="result-table-wrap" class="result-table-wrap hidden">
+          <table id="result-table" class="result-table">
+            <thead id="result-thead"></thead>
+            <tbody id="result-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- 底部状态栏 -->
+  <footer class="statusbar">
+    <div class="status-left">
+      <span id="status-message">就绪</span>
+    </div>
+    <div class="status-right">
+      <span id="status-rows" class="status-chip hidden"></span>
+      <span id="status-time" class="status-chip hidden"></span>
+      <span id="status-truncated" class="status-chip chip-warn hidden"></span>
+      <span class="status-shortcut">Ctrl+Enter 运行 · Ctrl+N 新建 · Ctrl+O 历史 · F5 自检 · Ctrl+Q 退出</span>
+    </div>
+  </footer>
+
+  <!-- 右键菜单：库表树操作 -->
+  <div id="tree-context-menu" class="context-menu hidden">
+    <button data-action="preview">预览前 100 行</button>
+    <button data-action="ddl">查看建表语句</button>
+    <button data-action="insert-name">插入表名到编辑器</button>
+  </div>
+
+  <!-- 原生 <dialog>：连接管理器 -->
+  <dialog id="dlg-connections" class="modal modal-lg">
+    <div class="modal-header">
+      <h3>数据库连接管理（密码本地 AES-GCM 加密存储）</h3>
+      <button type="button" class="btn-icon" data-close="dlg-connections">✕</button>
+    </div>
+    <div class="modal-body conn-grid">
+      <div class="conn-list-pane">
+        <div class="conn-list-actions">
+          <button id="btn-conn-new" type="button" class="btn btn-ghost btn-sm">+ 新建连接</button>
+        </div>
+        <ul id="conn-list" class="conn-list"></ul>
+      </div>
+      <form id="conn-form" class="conn-form">
+        <input type="hidden" id="cf-id" />
+        <div class="form-row">
+          <label>连接名称</label>
+          <input id="cf-name" type="text" placeholder="例如：本地练习库" required />
+        </div>
+        <div class="form-row two-col">
+          <div>
+            <label>主机地址</label>
+            <input id="cf-host" type="text" value="127.0.0.1" required />
+          </div>
+          <div>
+            <label>端口</label>
+            <input id="cf-port" type="number" value="3306" min="1" max="65535" required />
+          </div>
+        </div>
+        <div class="form-row two-col">
+          <div>
+            <label>用户名</label>
+            <input id="cf-user" type="text" value="root" required />
+          </div>
+          <div>
+            <label>密码</label>
+            <input id="cf-password" type="password" placeholder="留空表示空密码或保留原密码" />
+          </div>
+        </div>
+        <div class="form-row two-col">
+          <div>
+            <label>默认数据库（可选）</label>
+            <input id="cf-database" type="text" placeholder="如 school_db" />
+          </div>
+          <div>
+            <label>环境色标</label>
+            <select id="cf-env">
+              <option value="green">绿色 · 本地/练习库</option>
+              <option value="red">红色 · 重要/生产库</option>
+              <option value="neutral">中性 · 默认库</option>
+            </select>
+          </div>
+        </div>
+        <div id="cf-feedback" class="form-feedback hidden"></div>
+        <div class="modal-footer">
+          <button id="btn-conn-test" type="button" class="btn btn-ghost">测试连接</button>
+          <button id="btn-conn-delete" type="button" class="btn btn-danger hidden">删除</button>
+          <span class="spacer"></span>
+          <button id="btn-conn-save" type="submit" class="btn btn-ghost">仅保存</button>
+          <button id="btn-conn-save-connect" type="button" class="btn btn-primary">保存并连接</button>
+        </div>
+      </form>
+    </div>
+  </dialog>
+
+  <!-- 原生 <dialog>：历史 SQL 文件 -->
+  <dialog id="dlg-history" class="modal modal-md">
+    <div class="modal-header">
+      <h3>SQL 执行历史（data/history/）</h3>
+      <button type="button" class="btn-icon" data-close="dlg-history">✕</button>
+    </div>
+    <div class="modal-body">
+      <ul id="history-list" class="history-list"></ul>
+    </div>
+    <div class="modal-footer">
+      <button type="button" class="btn btn-ghost" data-close="dlg-history">关闭 (Esc)</button>
+    </div>
+  </dialog>
+
+  <!-- 原生 <dialog>：报错 / 自检 / 建表 DDL 极速纯文本弹窗 -->
+  <dialog id="dlg-message" class="modal modal-md">
+    <div class="modal-header">
+      <h3 id="msg-title">提示</h3>
+      <button type="button" class="btn-icon" data-close="dlg-message">✕</button>
+    </div>
+    <div class="modal-body">
+      <pre id="msg-pre" class="msg-pre"></pre>
+    </div>
+    <div class="modal-footer">
+      <button type="button" class="btn btn-primary" data-close="dlg-message">确定 (Esc)</button>
+    </div>
+  </dialog>
+
+  <script type="module" src="./js/ui.js"></script>
+</body>
+</html>
