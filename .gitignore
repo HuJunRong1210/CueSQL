@@ -3,3 +3,5 @@
 /CueSQL_data/
 *.log
 *.key
+connections.json
+.master.key
