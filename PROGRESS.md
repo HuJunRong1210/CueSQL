@@ -1,6 +1,6 @@
 # CueSQL 开发进度交接单
 
-- 当前阶段：**`v2.1.0` 前端无障碍与交互体验精修版**（全局 `:focus-visible` 焦点环、暗色对比度修复、双轨 2D 空间键盘导航 `spatial-nav.js`、设置中心全 `rem` 等比缩放与「数据与存储」统一垂直滚动）已就绪并触发双平台自动签名发布（30/30 单元测试通过）
+- 当前阶段：**`v2.1.1` 稳定性与 EXPLAIN UTF-8 安全加固版**（根治 EXPLAIN 中文注释/多字节字节切片闪退、`data/crash.log` 全局崩溃日志与 `hooks.nsh` UTF-8 BOM 修复）已就绪并触发双平台自动签名发布（31/31 单元测试通过）
 - 已完成：
   - 阶段一（V1.0 核心骨架）：`paths.rs`、`settings.rs`、`crypto.rs`、`env_check.rs`、`db_manager.rs` 基础连接/流式截断/强停、纯原生前端与离线 CodeMirror 6（`ui/vendor/codemirror-sql.bundle.mjs`）
   - 阶段二（V1.1 安全引擎与报错医生）：
@@ -39,7 +39,11 @@
     - **高危弹窗安全焦点与全套 ARIA 语义（`ui.js`、`settings.js`、`storage.js`、`index.html`）**：高危与不可逆确认弹窗打开后默认聚焦「取消」安全按钮并细化动词；设置中心「恢复默认」加入轻量两步确认；全量补齐图标关闭按钮 `aria-label`、设置页 `tablist`/`tab`/`tabpanel` 与菜单 `aria-expanded`；`Ctrl+K`/`F1`/`Ctrl+E`/`Ctrl+L`/`Ctrl+O` 等辅助弹窗关闭后自动归还编辑器焦点，全局 `keydown` 增加 `dialog[open]` 防叠窗守卫
     - **双轨全键盘空间导航（新增 `ui/js/spatial-nav.js`）**：严格隔离 `.cm-editor`、`input`、`textarea`、`select` 原生方向键（滑块放行 `←`/`→`，允许 `↑`/`↓` 跳出）；保留 `#schema-tree` 库表树 `ArrowRight`/`ArrowLeft`/`ArrowUp`/`ArrowDown`/`Home`/`End` 展开/跳回父库语义并自动保持焦点；其余弹窗、浮层菜单、分段器、主题网格与连接/历史列表由几何最近邻 2D 算法统一接管导航
     - **容器防裁切、设置全 `rem` 缩放与统一垂直滚动**：设置中心外框改为 `min(51.25rem, 92vw) × min(33.75rem, 84vh)` 并统一内部 `px` 字号至 `rem`，补全 `min-width: 0` 与焦点环安全内边距；「数据与存储」移除分页切片改用统一垂直滚动，全界面补充 `tabular-nums`、统一 `1.75` SVG 线宽、简化冗余硬边框、新增 `isLoadingMetadata` spinner 状态、未连接小猫空态快捷引导按钮与 `#dlg-message` 一键复制按钮
+    - **EXPLAIN 闪退根治、全局崩溃日志与 `v2.1.1` 发布**：
+      - `src-tauri/src/db_manager.rs`：新增 UTF-8 安全的 `skip_leading_sql_ws_and_comments` 与 `strip_ascii_keyword_ci`，彻底清除 `starts_with_keyword_ci`/`extract_explain_inner_sql`/`rewrite_explain_query`/`prepare_explain_plan` 中的裸字节切片 `&s[..n]` 及 `cols[0]`，修复前置中文注释 + `WHERE age >= 20` / `LIKE '张%'` / `JOIN` / `WITH RECURSIVE` 执行 EXPLAIN 闪退问题，新增 `test_explain_utf8_safety_and_value_decoding` 单测覆盖（31/31 通过）
+      - `src-tauri/src/main.rs`：注册 `install_panic_hook`（`std::panic::set_hook`），将崩溃时间、源码位置与负载追加写入 `data/crash.log`（写失败静默忽略）
+      - `src-tauri/nsis/hooks.nsh`：恢复并校验 UTF-8 with BOM（`EF BB BF`）编码以确保 NSIS 中文弹窗编译正确
 - 待确认 / 尚未落地项：
-  - 等待 `v2.1.0` GitHub Actions 构建完成后，验收双平台安装包、`latest.json` 更新清单，并在独立终端实测 `v2.1.0` 键盘空间导航与主题缩放体验。
-- 当前卡点：无（30/30 单元测试全绿）
-- 下一步：在 https://github.com/HuJunRong1210/CueSQL/actions 确认 `v2.1.0` 双平台构建与自动 Release 发布成功
+  - 等待 `v2.1.1` GitHub Actions 构建完成后，验收双平台安装包与 `latest.json` 更新清单，并在真实数据库下复测带中文注释的 EXPLAIN 性能体检。
+- 当前卡点：无（31/31 单元测试全绿）
+- 下一步：在 https://github.com/HuJunRong1210/CueSQL/actions 确认 `v2.1.1` 双平台构建与自动 Release 发布成功

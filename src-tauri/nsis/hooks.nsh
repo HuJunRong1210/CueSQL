@@ -1,4 +1,4 @@
-; CueSQL NSIS 安装、已有安装检测、跨盘数据迁移与零残留卸载钩子（UTF-8 with BOM）
+﻿; CueSQL NSIS 安装、已有安装检测、跨盘数据迁移与零残留卸载钩子（UTF-8 with BOM）
 ; 依赖 Tauri 2.0 内置 LogicLib.nsh、process.nsh、${UNINSTKEY}、${MANUPRODUCTKEY}、${VERSION}、${MAINBINARYNAME} 与 $UpdateMode
 
 !include "LogicLib.nsh"

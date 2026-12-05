@@ -37,7 +37,8 @@
 
 - **EXPLAIN 性能体检（兼容 MySQL 9.7+ / 26.7+）**
   - 按 `Ctrl+E` 一键生成可视化性能体检卡片（覆盖全表扫描 `type=ALL`、索引命中、扫描行数、`Using filesort` / `Using temporary` 等瓶颈提示）。
-  - 自动处理前置 `USE db;` 切换与 `EXPLAIN FORMAT=TRADITIONAL` 改写，既兼容默认启用 `explain_format=TREE` 的 MySQL 9.7+ / 26.7+，又可在遇到 MariaDB `1064` 时自动回退为裸 `EXPLAIN`；遇到纯树形文本计划时清晰展示原始等宽执行计划而不误报。
+  - 自动处理前置 `USE db;`、前置中文注释、`EXPLAIN FORMAT=TRADITIONAL` 改写及多字节 UTF-8 安全解析，既兼容默认启用 `explain_format=TREE` 的 MySQL 9.7+ / 26.7+，又可在遇到 MariaDB `1064` 时自动回退为裸 `EXPLAIN`；遇到纯树形文本计划时清晰展示原始等宽执行计划而不误报。
+  - 内置全局崩溃日志钩子（`data/crash.log`），异常崩溃时自动记录时间戳、源码位置与错误负载方便定位排查。
 
 - **离线可用、集中存储与零残留卸载**
   - 全数据集中保存在安装目录旁的 `data/` 目录中（Linux `.AppImage` 位于同级 `CueSQL_data/`），WebView2 缓存统一重定向至 `data/wv/`，绝不污染系统用户目录；连接密码采用本地随机主密钥与 `aes-gcm` 加密存储。
@@ -67,8 +68,8 @@
 
 ### 获取安装包
 
-前往 [GitHub Releases](https://github.com/HuJunRong1210/CueSQL/releases) 下载对应平台最新安装包（当前最新版本 **`v2.1.0`**，基于 [MIT License](LICENSE) 于 `v2.0.0` 起正式开源）：
-- **Windows**：`CueSQL_2.1.0_x64-setup.exe`（NSIS 中文向导安装版，自动创建快捷方式与数据目录）
+前往 [GitHub Releases](https://github.com/HuJunRong1210/CueSQL/releases) 下载对应平台最新安装包（当前最新版本 **`v2.1.1`**，基于 [MIT License](LICENSE) 于 `v2.0.0` 起正式开源）：
+- **Windows**：`CueSQL_2.1.1_x64-setup.exe`（NSIS 中文向导安装版，自动创建快捷方式与数据目录）
 - **Linux**：`.AppImage` / `.deb`
 
 ### 国内网络与手动更新说明

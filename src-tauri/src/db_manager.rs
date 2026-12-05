@@ -1647,7 +1647,11 @@ fn normalize_explain_cell(cell: Option<&CellValue>, fallback: &str) -> String {
 }
 
 fn format_raw_explain_fallback_text(cols: &[QueryColumn], rows: &[Vec<CellValue>]) -> String {
-    if cols.len() == 1 && cols[0].name.trim().eq_ignore_ascii_case("EXPLAIN") {
+    if cols.len() == 1
+        && cols
+            .first()
+            .is_some_and(|c| c.name.trim().eq_ignore_ascii_case("EXPLAIN"))
+    {
         let lines: Vec<String> = rows
             .iter()
             .filter_map(|r| r.first())
@@ -1700,7 +1704,11 @@ pub fn translate_explain_rows(
     elapsed_ms: u128,
 ) -> ExplainReport {
     // 1. MySQL 9.7+/26.7+ TREE 或单列 EXPLAIN 原始文本结果：直接以等宽代码块展示，避免掉入空白兜底卡片
-    if cols.len() == 1 && cols[0].name.trim().eq_ignore_ascii_case("EXPLAIN") {
+    if cols.len() == 1
+        && cols
+            .first()
+            .is_some_and(|c| c.name.trim().eq_ignore_ascii_case("EXPLAIN"))
+    {
         let raw_text = format_raw_explain_fallback_text(cols, rows);
         return ExplainReport {
             sql: sql.to_string(),
@@ -1841,55 +1849,89 @@ pub struct PreparedExplainPlan {
     pub fallback_plan: Option<Vec<(String, PolicyEffect, Option<u32>)>>,
 }
 
-fn starts_with_keyword_ci(text: &str, kw: &str) -> bool {
-    let trimmed = text.trim_start();
-    if trimmed.len() < kw.len() {
-        return false;
+fn skip_leading_sql_ws_and_comments(mut text: &str) -> &str {
+    loop {
+        text = text.trim_start();
+        if text.starts_with("--") || text.starts_with('#') {
+            match text.find('\n') {
+                Some(pos) => {
+                    text = text.get(pos + 1..).unwrap_or("");
+                    continue;
+                }
+                None => return "",
+            }
+        }
+        if text.starts_with("/*") {
+            if let Some(body) = text.get(2..) {
+                if let Some(end_rel) = body.find("*/") {
+                    text = body.get(end_rel + 2..).unwrap_or("");
+                    continue;
+                }
+            }
+            return "";
+        }
+        return text;
     }
-    let prefix = &trimmed[..kw.len()];
+}
+
+fn strip_ascii_keyword_ci<'a>(text: &'a str, kw: &str) -> Option<&'a str> {
+    let trimmed = skip_leading_sql_ws_and_comments(text);
+    let prefix = trimmed.get(..kw.len())?;
     if !prefix.eq_ignore_ascii_case(kw) {
-        return false;
+        return None;
     }
-    trimmed[kw.len()..]
-        .chars()
-        .next()
-        .is_some_and(|c| c.is_whitespace())
+    let rest = trimmed.get(kw.len()..)?;
+    if rest.chars().next().is_some_and(|c| c.is_whitespace()) {
+        Some(rest)
+    } else {
+        None
+    }
 }
 
 fn contains_explain_format_option(explain_body: &str) -> bool {
-    let trimmed = explain_body.trim_start();
-    let upper = trimmed.to_ascii_uppercase();
-    // 仅检查 EXPLAIN 头部修饰词（紧随 EXPLAIN 之后的 FORMAT= / ANALYZE）
-    let head: String = upper.chars().take(64).collect();
-    head.starts_with("ANALYZE")
-        || head.starts_with("FORMAT=")
-        || head.starts_with("FORMAT =")
+    let trimmed = skip_leading_sql_ws_and_comments(explain_body);
+    if strip_ascii_keyword_ci(trimmed, "ANALYZE").is_some() {
+        return true;
+    }
+    if let Some(after_fmt) = trimmed
+        .get(..6)
+        .filter(|p| p.eq_ignore_ascii_case("FORMAT"))
+        .and_then(|_| trimmed.get(6..))
+    {
+        return after_fmt.trim_start().starts_with('=');
+    }
+    false
 }
 
 fn extract_explain_inner_sql(stmt: &str) -> Option<&str> {
-    if !starts_with_keyword_ci(stmt, "EXPLAIN") {
-        return None;
+    let after_explain = strip_ascii_keyword_ci(stmt, "EXPLAIN")?.trim_start();
+    let body = skip_leading_sql_ws_and_comments(after_explain);
+    if let Some(after_analyze) = strip_ascii_keyword_ci(body, "ANALYZE") {
+        return Some(after_analyze.trim_start());
     }
-    let after_explain = stmt.trim_start()[7..].trim_start();
-    if starts_with_keyword_ci(after_explain, "ANALYZE") {
-        return Some(after_explain[7..].trim_start());
-    }
-    if after_explain.len() >= 6 && after_explain[..6].eq_ignore_ascii_case("FORMAT") {
-        let mut rest = after_explain[6..].trim_start();
+    if let Some(after_fmt) = body
+        .get(..6)
+        .filter(|p| p.eq_ignore_ascii_case("FORMAT"))
+        .and_then(|_| body.get(6..))
+    {
+        let rest = after_fmt.trim_start();
         if let Some(after_eq) = rest.strip_prefix('=') {
-            rest = after_eq.trim_start();
-            let fmt_end = rest
-                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-                .unwrap_or(rest.len());
+            let after_eq = after_eq.trim_start();
+            let fmt_end = after_eq
+                .char_indices()
+                .find(|&(_, c)| !(c.is_ascii_alphanumeric() || c == '_'))
+                .map(|(idx, _)| idx)
+                .unwrap_or(after_eq.len());
             if fmt_end > 0 {
-                let inner = rest[fmt_end..].trim_start();
-                if !inner.is_empty() {
-                    return Some(inner);
+                if let Some(inner) = after_eq.get(fmt_end..).map(str::trim_start) {
+                    if !inner.is_empty() {
+                        return Some(inner);
+                    }
                 }
             }
         }
     }
-    Some(after_explain)
+    Some(body)
 }
 
 /// 将目标语句构造为 `(主语句 EXPLAIN FORMAT=TRADITIONAL ..., 可选 MariaDB 1064 回退裸 EXPLAIN ...)`。
@@ -1897,20 +1939,26 @@ fn extract_explain_inner_sql(stmt: &str) -> Option<&str> {
 /// 故统一显式指定 `FORMAT=TRADITIONAL`；同时考虑到部分 MariaDB 版本不支持该语法会报 `1064`，保留裸 `EXPLAIN` 作为按需回退计划。
 pub fn rewrite_explain_query(target: &str) -> (String, Option<String>) {
     let trimmed = target.trim();
-    if starts_with_keyword_ci(trimmed, "EXPLAIN") {
-        let after_explain = trimmed[7..].trim_start();
-        if contains_explain_format_option(after_explain) {
+    if let Some(after_explain) = strip_ascii_keyword_ci(trimmed, "EXPLAIN") {
+        let body = skip_leading_sql_ws_and_comments(after_explain);
+        if contains_explain_format_option(body) {
             return (trimmed.to_string(), None);
         }
         return (
-            format!("EXPLAIN FORMAT=TRADITIONAL {}", after_explain),
-            Some(format!("EXPLAIN {}", after_explain)),
+            format!("EXPLAIN FORMAT=TRADITIONAL {}", body),
+            Some(format!("EXPLAIN {}", body)),
         );
     }
 
+    let clean_target = skip_leading_sql_ws_and_comments(trimmed);
+    let body = if clean_target.is_empty() {
+        trimmed
+    } else {
+        clean_target
+    };
     (
-        format!("EXPLAIN FORMAT=TRADITIONAL {}", trimmed),
-        Some(format!("EXPLAIN {}", trimmed)),
+        format!("EXPLAIN FORMAT=TRADITIONAL {}", body),
+        Some(format!("EXPLAIN {}", body)),
     )
 }
 
@@ -1934,8 +1982,8 @@ pub fn prepare_explain_plan(sql: &str) -> Result<PreparedExplainPlan, String> {
             }
             continue;
         }
-        let stmt_for_analysis = if starts_with_keyword_ci(&stmt, "EXPLAIN")
-            && contains_explain_format_option(stmt.trim_start()[7..].trim_start())
+        let stmt_for_analysis = if strip_ascii_keyword_ci(&stmt, "EXPLAIN")
+            .is_some_and(contains_explain_format_option)
         {
             extract_explain_inner_sql(&stmt).unwrap_or(stmt.as_str())
         } else {
@@ -3441,5 +3489,92 @@ mod tests {
         assert_eq!(extract_use_database_name("USE cuesql_demo;").as_deref(), Some("cuesql_demo"));
         assert_eq!(extract_use_database_name("-- comment\nuse `my``db`").as_deref(), Some("my`db"));
         assert_eq!(extract_use_database_name("SELECT 1"), None);
+    }
+
+    #[test]
+    fn test_explain_utf8_safety_and_value_decoding() {
+        // 1. 覆盖中文注释前置、WHERE age >= 20、LIKE '张%'、JOIN 与 WITH RECURSIVE（防 UTF-8 字节切片 panic）
+        let p_like = prepare_explain_plan(
+            "-- 中文注释：筛选年龄与张姓\nSELECT * FROM users WHERE age >= 20 AND name LIKE '张%';",
+        )
+        .unwrap();
+        assert_eq!(
+            p_like.plan[0].0,
+            "EXPLAIN FORMAT=TRADITIONAL SELECT * FROM users WHERE age >= 20 AND name LIKE '张%'"
+        );
+
+        let p_join = prepare_explain_plan(
+            "/* 多行中文注释 */\nEXPLAIN SELECT u.id, o.total FROM users u JOIN orders o ON u.id = o.user_id WHERE u.name LIKE '张%';",
+        )
+        .unwrap();
+        assert_eq!(
+            p_join.plan[0].0,
+            "EXPLAIN FORMAT=TRADITIONAL SELECT u.id, o.total FROM users u JOIN orders o ON u.id = o.user_id WHERE u.name LIKE '张%'"
+        );
+
+        let p_cte = prepare_explain_plan(
+            "-- 递归 CTE 性能体检\nWITH RECURSIVE cte AS (SELECT 1 AS n UNION ALL SELECT n + 1 FROM cte WHERE n < 5) SELECT * FROM cte;",
+        )
+        .unwrap();
+        assert_eq!(
+            p_cte.plan[0].0,
+            "EXPLAIN FORMAT=TRADITIONAL WITH RECURSIVE cte AS (SELECT 1 AS n UNION ALL SELECT n + 1 FROM cte WHERE n < 5) SELECT * FROM cte"
+        );
+
+        let p_cmt_explain = prepare_explain_plan(
+            "EXPLAIN /* 中文内联注释 */ SELECT * FROM users WHERE age >= 20;",
+        )
+        .unwrap();
+        assert_eq!(
+            p_cmt_explain.plan[0].0,
+            "EXPLAIN FORMAT=TRADITIONAL SELECT * FROM users WHERE age >= 20"
+        );
+
+        // 2. 覆盖 NULL / Vec<u8> (Extra) / 整型 / f64 (filtered) / DECIMAL 解码并验证非空 Extra 解析
+        let cols = vec![
+            QueryColumn { name: "id".to_string(), type_name: "BIGINT".to_string() },
+            QueryColumn { name: "select_type".to_string(), type_name: "VARCHAR".to_string() },
+            QueryColumn { name: "table".to_string(), type_name: "VARCHAR".to_string() },
+            QueryColumn { name: "type".to_string(), type_name: "VARCHAR".to_string() },
+            QueryColumn { name: "key".to_string(), type_name: "VARCHAR".to_string() },
+            QueryColumn { name: "rows".to_string(), type_name: "BIGINT".to_string() },
+            QueryColumn { name: "filtered".to_string(), type_name: "DOUBLE".to_string() },
+            QueryColumn { name: "Extra".to_string(), type_name: "VARCHAR".to_string() },
+        ];
+        let row = vec![
+            convert_mysql_value_typed(Value::Int(1), ColumnType::MYSQL_TYPE_LONGLONG, 63),
+            convert_mysql_value_typed(Value::Bytes(b"SIMPLE".to_vec()), ColumnType::MYSQL_TYPE_VAR_STRING, 45),
+            convert_mysql_value_typed(Value::Bytes(b"users".to_vec()), ColumnType::MYSQL_TYPE_VAR_STRING, 45),
+            convert_mysql_value_typed(Value::Bytes(b"range".to_vec()), ColumnType::MYSQL_TYPE_VAR_STRING, 45),
+            convert_mysql_value_typed(Value::Bytes(b"idx_age".to_vec()), ColumnType::MYSQL_TYPE_VAR_STRING, 45),
+            convert_mysql_value_typed(Value::UInt(128), ColumnType::MYSQL_TYPE_LONGLONG, 63),
+            convert_mysql_value_typed(Value::Double(33.33), ColumnType::MYSQL_TYPE_DOUBLE, 63),
+            convert_mysql_value_typed(Value::Bytes(b"Using index condition; Using where".to_vec()), ColumnType::MYSQL_TYPE_VAR_STRING, 45),
+        ];
+        let decimal_filtered = convert_mysql_value_typed(
+            Value::Bytes(b"100.00".to_vec()),
+            ColumnType::MYSQL_TYPE_NEWDECIMAL,
+            63,
+        );
+        assert_eq!(decimal_filtered.value, "100.00");
+        assert_eq!(row[6].value, "33.33");
+        assert_eq!(
+            convert_mysql_value_typed(Value::NULL, ColumnType::MYSQL_TYPE_VAR_STRING, 45).kind,
+            "null"
+        );
+
+        let report = translate_explain_rows(
+            "SELECT * FROM users WHERE age >= 20 AND name LIKE '张%'",
+            &cols,
+            &[row],
+            5,
+        );
+        assert!(!report.is_raw_tree);
+        assert_eq!(report.steps.len(), 1);
+        assert_eq!(report.steps[0].table, "users");
+        assert_eq!(report.steps[0].access_type, "range");
+        assert_eq!(report.steps[0].key, "idx_age");
+        assert_eq!(report.steps[0].rows, "128");
+        assert_eq!(report.steps[0].extra, "Using index condition; Using where");
     }
 }

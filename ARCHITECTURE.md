@@ -175,6 +175,7 @@ CueSQL/
 * **焦点对比度与单层 Fluent 交互**：按钮/页签仅 `:focus-visible` 展示 2px 焦点环（排除 `.cm-content` 与滚动容器裁切），表单输入与 `<select>` 保持干净单层底线/框线；`dark`/`pure-black` 下 `.btn-danger`、`storage-protected-badge` 与全主题 `.cell-null`/`.cell-empty-str` 均满足 WCAG AA 对比度。
 * **双轨全局空间键盘导航（`spatial-nav.js`）**：严格隔离编辑区与表单输入原生按键，保留库表树 `treeitem` 语义，并在 `<dialog open>` / 浮层菜单 / 设置网格 / 工具栏内执行 2D 几何最近邻导航；高危弹窗默认聚焦安全取消按钮并明确操作动词，辅助弹窗关闭后自动归还编辑器焦点并防止叠窗。
 * **高缩放一致与视觉轻量精修**：设置中心外框与内部控件统一转为 `rem`，「数据与存储」取消翻页改用统一垂直滚动；全界面对齐 `tabular-nums` 与 `1.75` SVG 线宽，区分元数据加载 spinner 与未连接引导空态，并在 `#dlg-message` 增加「复制内容」按钮。
+* **稳定性加固（`v2.1.1`）**：`main.rs` 注册 `install_panic_hook` 将异常崩溃记录追加至 `data/crash.log`；`db_manager.rs` 通过 `skip_leading_sql_ws_and_comments` 与 `strip_ascii_keyword_ci` 彻底消除 EXPLAIN 预处理的多字节 UTF-8 切片 panic，`hooks.nsh` 严格维持 UTF-8 with BOM 编码。
 
 ## 10. Antigravity IDE 协作与省额度规则
 

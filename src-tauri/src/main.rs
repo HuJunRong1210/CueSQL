@@ -66,6 +66,38 @@ async fn check_exit_summary_needed(
     }
 }
 
+fn install_panic_hook(data_dir: std::path::PathBuf) {
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let timestamp = chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f");
+        let payload_msg = if let Some(s) = info.payload().downcast_ref::<&str>() {
+            (*s).to_string()
+        } else if let Some(s) = info.payload().downcast_ref::<String>() {
+            s.clone()
+        } else {
+            "未知 panic 负载".to_string()
+        };
+        let location_str = info
+            .location()
+            .map(|loc| format!("{}:{}:{}", loc.file(), loc.line(), loc.column()))
+            .unwrap_or_else(|| "unknown:0:0".to_string());
+        let entry = format!(
+            "[{}] PANIC at {}: {}\n",
+            timestamp, location_str, payload_msg
+        );
+        let log_path = data_dir.join("crash.log");
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&log_path)
+        {
+            use std::io::Write;
+            let _ = file.write_all(entry.as_bytes());
+        }
+        default_hook(info);
+    }));
+}
+
 fn show_fatal_startup_dialog(title: &str, message: &str) {
     eprintln!("[CueSQL 启动错误] {}: {}", title, message);
     rfd::MessageDialog::new()
@@ -85,6 +117,9 @@ fn main() {
             std::process::exit(1);
         }
     };
+
+    // 注册全局崩溃日志钩子：写入 data/crash.log（失败静默忽略）
+    install_panic_hook(paths.data_dir.clone());
 
     // 1.5 启动前自动清理钩子：若存在预约缓存清理标记，在构建 WebView2 之前清空 wv 缓存
     storage::run_pending_cache_clean_if_needed(&paths);
