@@ -16,25 +16,11 @@ jobs:
         include:
           - platform: windows-latest
             args: '--bundles nsis'
-          - platform: ubuntu-22.04
-            args: '--bundles appimage'
 
     runs-on: ${{ matrix.platform }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-
-      - name: Install Linux Tauri 2.0 dependencies
-        if: matrix.platform == 'ubuntu-22.04'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libwebkit2gtk-4.1-dev \
-            libappindicator3-dev \
-            librsvg2-dev \
-            patchelf \
-            libgtk-3-dev \
-            libssl-dev
 
       - name: Setup Rust stable
         uses: dtolnay/rust-toolchain@stable
@@ -54,9 +40,10 @@ jobs:
           tagName: v__VERSION__
           releaseName: CueSQL v__VERSION__
           releaseBody: |
-            ### 更新亮点
-            - **EXPLAIN 性能体检修复**：全面兼容字段映射并补齐空值兜底（`无` / `未知` / `0`），修复多语句选中（如前置 `USE db;`）与重复 `EXPLAIN` 前缀导致的异常或空白展示。
-            - **图标与发布一致性**：Windows NSIS 安装包已统一为「C 字环绕笑眼小猫」品牌图标，支持客户端一键签名更新。
+            ### CueSQL v3.0.0 更新亮点（Windows）
+            - **全新工作台**：懒加载对象树、可视化表数据编辑、实时 DDL 预览表设计器、纯原生 SVG ER 拓扑图、Mock Data 与流式 `.sql` / CSV 导入导出。
+            - **同轴无弹跳交互动效**：对齐 Dock 切换（`340ms` / `380ms`、`cubic-bezier(0.25, 1, 0.5, 1)`、`fill: "both"`）的侧栏抽屉/钉住联动、右侧 Dock 贴边联动与顶栏消息框/垂直 Ticker 通知；修复缩放白框、行号测算与设置面板零位移及防误关。
+            - **视觉与 NSIS 安装向导美化**：统一全局圆角与圆形应用 Logo，重调护眼模式，Win11 浅色风格 NSIS 中文向导，保留 `data/` 集中存储、跨盘安全迁移与零残留精准卸载。
           releaseDraft: false
           prerelease: false
           includeUpdaterJson: true
