@@ -1409,6 +1409,7 @@ mod tests {
                     column_type: "bigint".to_string(),
                     is_nullable: false,
                     column_key: "PRI".to_string(),
+                    ..Default::default()
                 },
                 ColumnMeta {
                     name: "student_name".to_string(),
@@ -1416,6 +1417,7 @@ mod tests {
                     column_type: "varchar(64)".to_string(),
                     is_nullable: false,
                     column_key: "".to_string(),
+                    ..Default::default()
                 },
                 ColumnMeta {
                     name: "age".to_string(),
@@ -1423,6 +1425,7 @@ mod tests {
                     column_type: "int".to_string(),
                     is_nullable: true,
                     column_key: "".to_string(),
+                    ..Default::default()
                 },
             ],
         );
@@ -1430,6 +1433,7 @@ mod tests {
             databases: vec!["school".to_string(), "test_db".to_string()],
             tables,
             columns,
+            ..Default::default()
         }
     }
 
@@ -1548,6 +1552,7 @@ mod tests {
                     column_type: "varchar(20)".to_string(),
                     is_nullable: false,
                     column_key: "PRI".to_string(),
+                    ..Default::default()
                 },
                 ColumnMeta {
                     name: "name".to_string(),
@@ -1555,6 +1560,7 @@ mod tests {
                     column_type: "varchar(50)".to_string(),
                     is_nullable: false,
                     column_key: "".to_string(),
+                    ..Default::default()
                 },
                 ColumnMeta {
                     name: "class_name".to_string(),
@@ -1562,6 +1568,7 @@ mod tests {
                     column_type: "varchar(50)".to_string(),
                     is_nullable: true,
                     column_key: "".to_string(),
+                    ..Default::default()
                 },
             ],
         );
@@ -1569,6 +1576,7 @@ mod tests {
             databases: vec!["school".to_string()],
             tables,
             columns,
+            ..Default::default()
         };
 
         let raw = "Server error: `ERROR 42S22 (1054): Unknown column 'class_nmae' in 'field list'`";

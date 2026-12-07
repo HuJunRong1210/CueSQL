@@ -1,8 +1,8 @@
 <div align="center">
   <img src="assets/icon.svg" alt="CueSQL Logo" width="96" height="96" />
   <h1>CueSQL</h1>
-  <p><strong>轻量级跨平台学习型 MySQL 桌面客户端</strong></p>
-  <p>基于 Rust + Tauri 2.0 + 零框架原生前端（HTML5 / CSS3 / ES Modules）构建，兼顾 Win11 Fluent 美学、三态安全执行引擎、中文报错医生与全离线优先体验。</p>
+  <p><strong>轻量级 Windows（WebView2 优先）学习型 MySQL 工作台客户端</strong></p>
+  <p>基于 Rust + Tauri 2.0 + 零框架原生前端（HTML5 / CSS3 / ES Modules）构建，集成表数据可视化、表设计器、ER 拓扑图、三态安全沙盒、中文报错医生与高颜值个性桌面体验。</p>
 
   <p>
     <a href="https://github.com/HuJunRong1210/CueSQL/releases">
@@ -11,7 +11,7 @@
     <a href="LICENSE">
       <img src="https://img.shields.io/badge/License-MIT-green.svg" alt="MIT License" />
     </a>
-    <img src="https://img.shields.io/badge/Platform-Windows_11_%7C_Linux-0078D4?logo=windows11" alt="Platform" />
+    <img src="https://img.shields.io/badge/Platform-Windows_10%2F11_(WebView2)-0078D4?logo=windows11" alt="Platform" />
     <img src="https://img.shields.io/badge/Built_With-Rust_%2B_Tauri_2.0-orange?logo=rust" alt="Rust + Tauri 2.0" />
   </p>
 </div>
@@ -20,20 +20,18 @@
 
 ## 核心特性
 
-- **极速轻量与原生 Win11 Fluent 美学**
-  - 严格零前端框架（纯原生 HTML / CSS / JS），CodeMirror 6 与 Tailwind 样式产物已离线内置于 [`ui/vendor/`](ui/vendor/)，安装包小巧、冷启动秒开。
-  - 内置 **7 套主题配色**（纯白 `light`、深邃灰黑 `dark`、纯黑暗夜 `pure-black`、护眼暖纸 `warm-paper`、海洋蔚蓝 `ocean-blue`、薄荷青翠 `mint-forest`、薄雾淡紫 `lavender-mist`），支持 Windows 11 DWM 原生标题栏自动染色、全 `rem` 等比系统缩放、等宽数字对齐（`tabular-nums`）、全局 `:focus-visible` 无障碍焦点环与 `prefers-reduced-motion` 减弱动态兼容。
-  - 采用 **双轨全键盘空间导航（`spatial-nav.js`）**：严格放行 CodeMirror 编辑器、输入框与下拉框原生按键，库表树支持方向键/`Home`/`End` 展开与跳回父库，其余按钮、主题网格、分段开关与弹窗支持二维 `↑ ↓ ← →` 几何最近邻寻路，弹窗关闭后自动归还编辑器焦点并防止快捷键叠窗。
-
-- **正常 / 只读 / 沙盒三态安全模式**
-  - 一键切换 **正常（Normal）/ 只读（ReadOnly）/ 沙盒（Sandbox）** 三种执行模式，并与红（重要库）/ 绿（练习库）环境标签安全联动。
-  - **只读模式**在服务端执行 `SET SESSION TRANSACTION READ ONLY`，并辅以 AST 只读拦截；**沙盒模式**自动开启 `autocommit = 0`，统计未提交写操作与行号明细，支持一键提交或回滚，并在断开连接或退出程序前进行未提交事务拦截确认。
-  - 基于 `sqlparser-rs` 语法树解析高危操作，对无 `WHERE` 条件的 `DELETE` / `UPDATE` 及 `DROP` / `TRUNCATE` 触发二次确认防呆。
+- **极速轻量与高颜值个性桌面体验（Windows 优先）**
+  - 严格零前端框架（纯原生 HTML / CSS / JS），CodeMirror 6 与 Tailwind 样式产物已离线内置于 [`ui/vendor/`](ui/vendor/)，冷启动秒开。
+  - 支持 **7 套 Win11 Fluent 主题**（含默认浅色、深邃炭灰、纯黑暗夜、护眼暖纸、海洋蔚蓝、薄荷青翠、薄雾淡紫，内置专属渐变预设）与 **简洁极速 / 均衡细腻 / 液态玻璃** 三档局部磨砂、三位一体快捷 Dock（底部悬浮 / 右侧悬浮 / 经典顶栏）、4 组一键外观配方、自定义背景（含阅读区底色保护与可选极透明解锁）、自研圆角三滑块取色器、信息密度调节、重调护眼模式及 UI/代码字体自定义。
+  - 统一全局圆角与圆形品牌 Logo，全面对齐 Dock 切换（`340ms` 退场 / `380ms` 入场、`cubic-bezier(0.25, 1, 0.5, 1)` 无过冲曲线、`fill: "both"` 同轴同步）的收缩/位移动效与右侧 Dock 贴边联动、顶栏消息框左移归位与垂直 Ticker 通知；优化窗口拖拽缩放防白框（主题同步 `background_color`）、行号测算与底部提示线性平滑，设置中心支持防空白遮罩误关与右侧详细面板零位移切换，配合 Windows 任务栏右键跳转与双轨全键盘空间导航。
+- **高效工作台与正常 / 只读 / 沙盒三态安全保护**
+  - 集懒加载对象树、多类型标签页、**可视化表数据编辑**、**实时 DDL 预览表设计器**、**纯原生 SVG ER 关系图**、**智能测试数据生成**及 **流式 `.sql` / CSV 导入与多格式导出** 于一体；支持结果表格斑马纹与长文本/结构化内容一键速览复制。
+  - 支持 **中性 / 练习(绿) / 测试(橙) / 生产(红)** 四色环境标签与顶线感知，**生产环境（红）默认连库即自动进入只读保护**；配合 AST 高危操作拦截与沙盒回滚/提交防呆守护数据安全。
 
 - **中文报错医生与学习辅助**
   - **执行前静态预检**：自动识别 SQL 中的中文全角标点、未闭合引号与常见关键字拼写错误（如 `FORM` / `WHER` / `SLECT`），提供一键修复。
   - **MySQL 错误码中文诊断**：覆盖 18+ 高频 MySQL 错误码的通俗原因解析；遇到 `1054`（未知列）、`1146`（表不存在）、`1049`（数据库不存在）时结合表结构元数据模糊猜词，支持 `Enter` 局部替换并重跑。
-  - **全离线学习体系**：内置新手 5 页引导教程、`F1` 82 条离线 SQL 速查表、`Tab` 元数据字段/别名智能补全、`Ctrl+L` 高频命令学习总结，以及独立短连接 `KILL QUERY` 一键强停慢查询。
+  - **全离线学习体系**：内置新手 5 页引导教程、`F1` 82 条离线 SQL 速查表、`Tab` 元数据字段/别名智能补全（**支持 AST 自主学习高频使用习惯，在精准前缀优先原则下动态提权并显示「常用」微标**）、`Ctrl+L` 高频命令学习总结，以及独立短连接 `KILL QUERY` 一键强停慢查询。
 
 - **EXPLAIN 性能体检（兼容 MySQL 9.7+ / 26.7+）**
   - 按 `Ctrl+E` 一键生成可视化性能体检卡片（覆盖全表扫描 `type=ALL`、索引命中、扫描行数、`Using filesort` / `Using temporary` 等瓶颈提示）。
@@ -68,8 +66,8 @@
 
 ### 获取安装包
 
-前往 [GitHub Releases](https://github.com/HuJunRong1210/CueSQL/releases) 下载对应平台最新安装包（当前最新版本 **`v2.1.1`**，基于 [MIT License](LICENSE) 于 `v2.0.0` 起正式开源）：
-- **Windows**：`CueSQL_2.1.1_x64-setup.exe`（NSIS 中文向导安装版，自动创建快捷方式与数据目录）
+前往 [GitHub Releases](https://github.com/HuJunRong1210/CueSQL/releases) 下载对应平台最新安装包（当前 **`v3.0` 工作台大版本**已就绪，自 `v2.0.0` 起基于 [MIT License](LICENSE) 正式开源）：
+- **Windows**：`CueSQL_<version>_x64-setup.exe`（Win11 浅色风格 NSIS 中文向导安装版，自动创建快捷方式与 `data/` 数据目录，支持跨盘安全迁移与零残留精准卸载）
 - **Linux**：`.AppImage` / `.deb`
 
 ### 国内网络与手动更新说明
@@ -122,7 +120,8 @@ cargo tauri build
 | `Ctrl + E` | 对当前查询执行 `EXPLAIN` 性能体检 |
 | `Ctrl + K` | 打开全局命令面板（中英文 / 拼音检索） |
 | `F1` | 打开 82 条离线 SQL 语法速查表 |
-| `Ctrl + L` | 查看当前会话高频命令学习总结 |
+| `Ctrl + L` | 查看当前会话高频命令学习总结与 SQL 错题本 |
+| `Ctrl + B` | 展开 / 收起左侧对象浏览器抽屉（支持图钉固定到左侧） |
 | `Ctrl + ,` | 打开设置中心 |
 | `↑ ↓ ← →` | 编辑器外支持全界面二维空间导航；库表树内展开/折叠/跳回父库；编辑区/输入框保持原生光标 |
 

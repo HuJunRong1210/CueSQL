@@ -1,10 +1,24 @@
 use crate::paths::AppPaths;
+use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use std::fs;
+use std::path::{Component, Path};
 use std::process::Command;
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{State, Theme, WebviewWindow};
 use tokio::sync::RwLock;
+
+const MAX_BG_IMAGE_BYTES: u64 = 15 * 1024 * 1024;
+
+fn migrate_legacy_theme(t: &str) -> Option<&'static str> {
+    match t {
+        "liquid-sky" => Some("ocean-blue"),
+        "liquid-obsidian" => Some("dark"),
+        "liquid-warm-cat" => Some("warm-paper"),
+        _ => None,
+    }
+}
 
 fn is_valid_theme(t: &str) -> bool {
     matches!(
@@ -26,8 +40,103 @@ fn is_valid_preferred_theme(t: &str) -> bool {
     )
 }
 
+fn is_dark_theme_name(t: &str) -> bool {
+    matches!(t, "dark" | "pure-black")
+}
+
+fn is_valid_bg_mode(m: &str) -> bool {
+    matches!(m, "default" | "solid" | "gradient" | "image")
+}
+
+fn default_grad_custom_start() -> String {
+    "#1d2b64".to_string()
+}
+
+fn default_grad_custom_end() -> String {
+    "#f8cdda".to_string()
+}
+
+fn default_grad_custom_angle() -> u16 {
+    135
+}
+
+fn is_valid_gradient_id(id: &str) -> bool {
+    matches!(
+        id,
+        "ocean"
+            | "sunset"
+            | "aurora"
+            | "forest"
+            | "aurora-blue"
+            | "warm-dawn"
+            | "midnight-teal"
+            | "lavender-haze"
+            | "custom"
+    )
+}
+
+fn is_valid_terminal_weight(w: &str) -> bool {
+    matches!(w, "normal" | "bold")
+}
+
+fn is_valid_terminal_effect(e: &str) -> bool {
+    matches!(e, "standard" | "shadow" | "glow" | "contrast")
+}
+
+fn is_valid_density(d: &str) -> bool {
+    matches!(d, "compact" | "comfortable" | "spacious")
+}
+
+fn sanitize_font_family(raw: &str) -> String {
+    let cleaned: String = raw
+        .trim()
+        .chars()
+        .filter(|c| !matches!(c, '{' | '}' | ';' | '<' | '>' | '"' | '\'' | '\n' | '\r'))
+        .take(96)
+        .collect();
+    cleaned.trim().to_string()
+}
+
+fn sanitize_hex_color(raw: &str, fallback: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return fallback.to_string();
+    }
+    let body = trimmed.strip_prefix('#').unwrap_or(trimmed);
+    if body.len() == 6 && body.chars().all(|c| c.is_ascii_hexdigit()) {
+        format!("#{}", body.to_ascii_lowercase())
+    } else {
+        fallback.to_string()
+    }
+}
+
+pub fn sanitize_single_filename(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains('/') || trimmed.contains('\\') || trimmed.contains("..") {
+        return String::new();
+    }
+    let p = Path::new(trimmed);
+    let mut comps = p.components();
+    match (comps.next(), comps.next()) {
+        (Some(Component::Normal(name)), None) => name.to_string_lossy().into_owned(),
+        _ => String::new(),
+    }
+}
+
+fn is_valid_perf_tier(t: &str) -> bool {
+    matches!(t, "eco" | "balanced" | "liquid")
+}
+
+fn is_valid_dock_position(p: &str) -> bool {
+    matches!(p, "bottom" | "right" | "top")
+}
+
 fn is_valid_close_action(a: &str) -> bool {
     matches!(a, "ask" | "minimize" | "exit")
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -44,7 +153,67 @@ pub struct AppearanceSettings {
     pub window_x: Option<i32>,
     pub window_y: Option<i32>,
     pub sidebar_width: u32,
+    #[serde(alias = "sidebarPinned")]
+    pub sidebar_pinned: bool,
     pub editor_height_ratio: u16,
+    #[serde(alias = "perfTier")]
+    pub perf_tier: String,
+    #[serde(alias = "dockPosition")]
+    pub dock_position: String,
+    #[serde(alias = "dockIdleFade")]
+    pub dock_idle_fade: bool,
+    #[serde(alias = "eyeCare")]
+    pub eye_care: bool,
+    #[serde(alias = "bgMode")]
+    pub bg_mode: String,
+    #[serde(alias = "bgColor")]
+    pub bg_color: String,
+    #[serde(alias = "bgGradientId")]
+    pub bg_gradient_id: String,
+    #[serde(alias = "bgGradientStart")]
+    pub bg_gradient_start: String,
+    #[serde(alias = "bgGradientEnd")]
+    pub bg_gradient_end: String,
+    #[serde(alias = "bgGradientAngle")]
+    pub bg_gradient_angle: u16,
+    #[serde(default = "default_grad_custom_start", alias = "bgGradientCustomStart")]
+    pub bg_gradient_custom_start: String,
+    #[serde(default = "default_grad_custom_end", alias = "bgGradientCustomEnd")]
+    pub bg_gradient_custom_end: String,
+    #[serde(default = "default_grad_custom_angle", alias = "bgGradientCustomAngle")]
+    pub bg_gradient_custom_angle: u16,
+    #[serde(default = "default_true", alias = "gradientFollowTheme")]
+    pub gradient_follow_theme: bool,
+    #[serde(alias = "bgImageFile")]
+    pub bg_image_file: String,
+    #[serde(alias = "bgOverlayOpacity")]
+    pub bg_overlay_opacity: u8,
+    #[serde(alias = "textColorCustom")]
+    pub text_color_custom: String,
+    #[serde(alias = "textMutedCustom")]
+    pub text_muted_custom: String,
+    #[serde(alias = "terminalFontSize")]
+    pub terminal_font_size: u16,
+    #[serde(alias = "terminalTextColor")]
+    pub terminal_text_color: String,
+    #[serde(alias = "terminalFontWeight")]
+    pub terminal_font_weight: String,
+    #[serde(alias = "terminalEffect")]
+    pub terminal_effect: String,
+    #[serde(alias = "uiTransparency", alias = "bgTransparency")]
+    pub ui_transparency: u8,
+    #[serde(alias = "readingProtection")]
+    pub reading_protection: bool,
+    #[serde(alias = "allowFullTransparency")]
+    pub allow_full_transparency: bool,
+    #[serde(alias = "uiDensity")]
+    pub density: String,
+    #[serde(alias = "tableZebraStripes")]
+    pub table_zebra_stripes: bool,
+    #[serde(alias = "uiFontFamily")]
+    pub ui_font_family: String,
+    #[serde(alias = "terminalFontFamily")]
+    pub terminal_font_family: String,
 }
 
 impl Default for AppearanceSettings {
@@ -61,7 +230,37 @@ impl Default for AppearanceSettings {
             window_x: None,
             window_y: None,
             sidebar_width: 260,
+            sidebar_pinned: false,
             editor_height_ratio: 56,
+            perf_tier: "balanced".to_string(),
+            dock_position: "bottom".to_string(),
+            dock_idle_fade: true,
+            eye_care: false,
+            bg_mode: "default".to_string(),
+            bg_color: "#eef4fc".to_string(),
+            bg_gradient_id: "ocean".to_string(),
+            bg_gradient_start: "#0f2027".to_string(),
+            bg_gradient_end: "#2c5364".to_string(),
+            bg_gradient_angle: 135,
+            bg_gradient_custom_start: default_grad_custom_start(),
+            bg_gradient_custom_end: default_grad_custom_end(),
+            bg_gradient_custom_angle: default_grad_custom_angle(),
+            gradient_follow_theme: true,
+            bg_image_file: String::new(),
+            bg_overlay_opacity: 35,
+            text_color_custom: String::new(),
+            text_muted_custom: String::new(),
+            terminal_font_size: 14,
+            terminal_text_color: String::new(),
+            terminal_font_weight: "normal".to_string(),
+            terminal_effect: "standard".to_string(),
+            ui_transparency: 18,
+            reading_protection: true,
+            allow_full_transparency: false,
+            density: "comfortable".to_string(),
+            table_zebra_stripes: true,
+            ui_font_family: String::new(),
+            terminal_font_family: String::new(),
         }
     }
 }
@@ -71,6 +270,8 @@ impl Default for AppearanceSettings {
 pub struct EditorSettings {
     pub max_rows: usize,
     pub tab_completion: bool,
+    #[serde(alias = "smartCompletionHabits")]
+    pub smart_completion_habits: bool,
     pub tab_size: u8,
     pub auto_save_history: bool,
     pub max_history_records: u32,
@@ -81,6 +282,7 @@ impl Default for EditorSettings {
         Self {
             max_rows: 500,
             tab_completion: true,
+            smart_completion_habits: true,
             tab_size: 4,
             auto_save_history: true,
             max_history_records: 500,
@@ -177,6 +379,16 @@ pub struct AppSettings {
 impl AppSettings {
     /// 参数合法范围修正
     pub fn sanitize(&mut self) {
+        if let Some(migrated) = migrate_legacy_theme(&self.appearance.theme) {
+            self.appearance.theme = migrated.to_string();
+        }
+        if let Some(migrated_pref) = migrate_legacy_theme(&self.appearance.preferred_theme) {
+            self.appearance.preferred_theme = if is_valid_preferred_theme(migrated_pref) {
+                migrated_pref.to_string()
+            } else {
+                "light".to_string()
+            };
+        }
         if !is_valid_theme(&self.appearance.theme) {
             self.appearance.theme = "light".to_string();
         }
@@ -189,12 +401,62 @@ impl AppSettings {
             } else {
                 "light".to_string()
             };
-        } else if self.appearance.theme != "dark"
-            && self.appearance.theme != "pure-black"
+        } else if !is_dark_theme_name(&self.appearance.theme)
             && is_valid_preferred_theme(&self.appearance.theme)
         {
             self.appearance.preferred_theme = self.appearance.theme.clone();
         }
+        if !is_valid_perf_tier(&self.appearance.perf_tier) {
+            self.appearance.perf_tier = "balanced".to_string();
+        }
+        if self.appearance.dock_position == "left" {
+            self.appearance.dock_position = "right".to_string();
+        } else if !is_valid_dock_position(&self.appearance.dock_position) {
+            self.appearance.dock_position = "bottom".to_string();
+        }
+        if !is_valid_bg_mode(&self.appearance.bg_mode) {
+            self.appearance.bg_mode = "default".to_string();
+        }
+        self.appearance.bg_color = sanitize_hex_color(&self.appearance.bg_color, "#eef4fc");
+        if !is_valid_gradient_id(&self.appearance.bg_gradient_id) {
+            self.appearance.bg_gradient_id = "aurora-blue".to_string();
+        }
+        self.appearance.bg_gradient_start =
+            sanitize_hex_color(&self.appearance.bg_gradient_start, "#e0edff");
+        self.appearance.bg_gradient_end =
+            sanitize_hex_color(&self.appearance.bg_gradient_end, "#f5e9ff");
+        self.appearance.bg_gradient_angle = self.appearance.bg_gradient_angle.clamp(0, 360);
+        self.appearance.bg_gradient_custom_start =
+            sanitize_hex_color(&self.appearance.bg_gradient_custom_start, "#1d2b64");
+        self.appearance.bg_gradient_custom_end =
+            sanitize_hex_color(&self.appearance.bg_gradient_custom_end, "#f8cdda");
+        self.appearance.bg_gradient_custom_angle =
+            self.appearance.bg_gradient_custom_angle.clamp(0, 360);
+        self.appearance.bg_image_file = sanitize_single_filename(&self.appearance.bg_image_file);
+        if self.appearance.bg_mode == "image" && self.appearance.bg_image_file.is_empty() {
+            self.appearance.bg_mode = "default".to_string();
+        }
+        self.appearance.bg_overlay_opacity = self.appearance.bg_overlay_opacity.min(80);
+        self.appearance.text_color_custom =
+            sanitize_hex_color(&self.appearance.text_color_custom, "");
+        self.appearance.text_muted_custom =
+            sanitize_hex_color(&self.appearance.text_muted_custom, "");
+        self.appearance.terminal_font_size = self.appearance.terminal_font_size.clamp(11, 28);
+        self.appearance.terminal_text_color =
+            sanitize_hex_color(&self.appearance.terminal_text_color, "");
+        if !is_valid_terminal_weight(&self.appearance.terminal_font_weight) {
+            self.appearance.terminal_font_weight = "normal".to_string();
+        }
+        if !is_valid_terminal_effect(&self.appearance.terminal_effect) {
+            self.appearance.terminal_effect = "standard".to_string();
+        }
+        self.appearance.ui_transparency = self.appearance.ui_transparency.min(100);
+        if !is_valid_density(&self.appearance.density) {
+            self.appearance.density = "comfortable".to_string();
+        }
+        self.appearance.ui_font_family = sanitize_font_family(&self.appearance.ui_font_family);
+        self.appearance.terminal_font_family =
+            sanitize_font_family(&self.appearance.terminal_font_family);
         self.editor.max_rows = self.editor.max_rows.clamp(100, 2000);
         self.editor.max_history_records = self.editor.max_history_records.clamp(50, 5000);
         self.appearance.ui_scale = self.appearance.ui_scale.clamp(80, 150);
@@ -289,7 +551,7 @@ pub fn load_settings_from_disk(paths: &AppPaths) -> AppSettings {
 pub fn save_settings_to_disk(paths: &AppPaths, settings: &AppSettings) -> Result<(), String> {
     let json = serde_json::to_string_pretty(settings)
         .map_err(|e| format!("序列化配置失败: {}", e))?;
-    fs::write(&paths.settings_file, json)
+    crate::paths::atomic_write_bytes(&paths.settings_file, json.as_bytes())
         .map_err(|e| format!("写入 settings.json 失败: {}", e))
 }
 
@@ -298,13 +560,26 @@ pub async fn get_settings(state: State<'_, SettingsState>) -> Result<AppSettings
     Ok(state.get_snapshot().await)
 }
 
+pub fn theme_window_bg_color(theme: &str) -> tauri::window::Color {
+    match theme.trim().to_ascii_lowercase().as_str() {
+        "dark" => tauri::window::Color(24, 26, 31, 255),
+        "pure-black" => tauri::window::Color(0, 0, 0, 255),
+        "warm-paper" => tauri::window::Color(246, 240, 228, 255),
+        "ocean-blue" => tauri::window::Color(238, 245, 252, 255),
+        "mint-forest" => tauri::window::Color(237, 247, 240, 255),
+        "lavender-mist" => tauri::window::Color(243, 239, 251, 255),
+        "liquid-obsidian" => tauri::window::Color(16, 21, 32, 255),
+        _ => tauri::window::Color(243, 245, 248, 255),
+    }
+}
+
 pub fn apply_theme_to_window(window: &WebviewWindow, theme: &str) {
     let target = match theme.trim().to_ascii_lowercase().as_str() {
-        "dark" | "pure-black" => Some(Theme::Dark),
-        "system" => None,
+        "dark" | "pure-black" | "liquid-obsidian" => Some(Theme::Dark),
         _ => Some(Theme::Light),
     };
     let _ = window.set_theme(target);
+    let _ = window.set_background_color(Some(theme_window_bg_color(theme)));
 }
 
 /// 解析 #RRGGBB 或 RRGGBB 为 Windows COLORREF (0x00BBGGRR)
@@ -322,16 +597,19 @@ pub fn parse_hex_to_colorref(hex: &str) -> Result<u32, String> {
     Ok((b << 16) | (g << 8) | r)
 }
 
-/// 返回 6 套 Win11 主题对应的原生标题栏底色与文字色
+/// 返回多套 Win11 主题对应的原生标题栏底色与文字色
 pub fn theme_caption_colors(theme: &str) -> (&'static str, &'static str) {
     match theme.trim().to_ascii_lowercase().as_str() {
-        "dark" => ("#2c2c2c", "#f5f5f5"),
+        "dark" => ("#181a1f", "#e6edf3"),
         "pure-black" => ("#000000", "#ffffff"),
-        "warm-paper" => ("#f6f1e7", "#2e241b"),
-        "ocean-blue" => ("#eff6fc", "#12263a"),
-        "mint-forest" => ("#eff8f2", "#152b20"),
-        "lavender-mist" => ("#f4f1fb", "#221a38"),
-        _ => ("#f9f9f9", "#1a1a1a"),
+        "warm-paper" => ("#f6f0e4", "#2c2218"),
+        "ocean-blue" => ("#eef5fc", "#102338"),
+        "mint-forest" => ("#edf7f0", "#13291e"),
+        "lavender-mist" => ("#f3effb", "#211936"),
+        "liquid-sky" => ("#edf4fc", "#122033"),
+        "liquid-obsidian" => ("#101520", "#edf2f8"),
+        "liquid-warm-cat" => ("#f6efe4", "#281e15"),
+        _ => ("#f8f9fa", "#1b1f24"),
     }
 }
 
@@ -400,6 +678,33 @@ pub fn apply_window_appearance(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MonitorWorkArea {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// 在当前已连接显示器列表中查找包含上次窗口坐标的屏幕；若副屏已拔除则安全回退到主显示器
+pub fn select_monitor_work_area(
+    monitors: &[MonitorWorkArea],
+    saved_x: Option<i32>,
+    saved_y: Option<i32>,
+    fallback: MonitorWorkArea,
+) -> MonitorWorkArea {
+    if let (Some(sx), Some(sy)) = (saved_x, saved_y) {
+        for m in monitors {
+            let right = m.x.saturating_add(m.width as i32);
+            let bottom = m.y.saturating_add(m.height as i32);
+            if sx >= m.x - 20 && sx < right - 80 && sy >= m.y && sy < bottom - 60 {
+                return *m;
+            }
+        }
+    }
+    fallback
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WindowBounds {
     pub width: u32,
     pub height: u32,
@@ -407,7 +712,7 @@ pub struct WindowBounds {
     pub y: Option<i32>,
 }
 
-/// 将记忆的窗口逻辑尺寸与位置钳位到显示器可用工作区范围内（超出屏幕则缩至 <= 90% 并居中）
+/// 将记忆的窗口逻辑尺寸与位置钳位到显示器可用工作区范围内（超出屏幕则缩至 <= 90% 并居中，最小 760×520）
 #[allow(clippy::too_many_arguments)]
 pub fn clamp_window_to_work_area(
     saved_w: u32,
@@ -421,8 +726,8 @@ pub fn clamp_window_to_work_area(
 ) -> WindowBounds {
     let safe_work_w = work_w.max(320);
     let safe_work_h = work_h.max(240);
-    let min_w = 820u32.min(safe_work_w);
-    let min_h = 540u32.min(safe_work_h);
+    let min_w = 760u32.min(safe_work_w);
+    let min_h = 520u32.min(safe_work_h);
 
     let max_90_w = ((safe_work_w as f64) * 0.90).floor() as u32;
     let max_90_h = ((safe_work_h as f64) * 0.90).floor() as u32;
@@ -498,9 +803,148 @@ pub async fn reset_default_settings(
     window: WebviewWindow,
     state: State<'_, SettingsState>,
 ) -> Result<AppSettings, String> {
+    let _ = clear_background_images_dir(&state.paths);
     let saved = state.update_and_save(AppSettings::default()).await?;
     apply_window_appearance(&window, &saved.appearance.theme, None, None);
     Ok(saved)
+}
+
+fn image_mime_for_ext(ext: &str) -> Option<&'static str> {
+    match ext.to_ascii_lowercase().as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "webp" => Some("image/webp"),
+        "bmp" => Some("image/bmp"),
+        _ => None,
+    }
+}
+
+/// 将用户选取的本地图片拷贝至 data/backgrounds/ 并清理旧背景文件（兼容中文路径）
+pub fn save_background_image_from_path(paths: &AppPaths, src_path: &Path) -> Result<String, String> {
+    let safe_src = dunce::canonicalize(src_path).unwrap_or_else(|_| src_path.to_path_buf());
+    if !safe_src.is_file() {
+        return Err("所选背景文件不存在或不可读取".to_string());
+    }
+    let ext = safe_src
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    if image_mime_for_ext(&ext).is_none() {
+        return Err("仅支持 PNG、JPG、JPEG、WEBP 或 BMP 图片文件".to_string());
+    }
+    let meta = fs::metadata(&safe_src).map_err(|e| format!("读取图片属性失败：{}", e))?;
+    if meta.len() == 0 {
+        return Err("图片文件为空，请选择有效的背景图片".to_string());
+    }
+    if meta.len() > MAX_BG_IMAGE_BYTES {
+        return Err("图片体积过大（请控制在 15 MB 以内），建议适当压缩后再使用".to_string());
+    }
+
+    fs::create_dir_all(&paths.backgrounds_dir)
+        .map_err(|e| format!("创建背景目录失败：{}", e))?;
+
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let filename = format!("bg_{}.{}", stamp, ext);
+    let dest = paths.backgrounds_dir.join(&filename);
+    fs::copy(&safe_src, &dest).map_err(|e| format!("复制背景图片失败：{}", e))?;
+
+    // 清理除最新图片外的所有旧背景文件，保证零残留积累
+    if let Ok(entries) = fs::read_dir(&paths.backgrounds_dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_file() && p.file_name().and_then(|s| s.to_str()) != Some(filename.as_str()) {
+                let _ = fs::remove_file(&p);
+            }
+        }
+    }
+
+    Ok(filename)
+}
+
+pub fn read_background_image_data_url(paths: &AppPaths, filename: &str) -> Result<String, String> {
+    let safe_name = sanitize_single_filename(filename);
+    if safe_name.is_empty() {
+        return Err("无效的背景文件名".to_string());
+    }
+    let target = paths.backgrounds_dir.join(&safe_name);
+    if !target.is_file() {
+        return Err("背景图片文件不存在或已被清理".to_string());
+    }
+    let ext = target
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("png");
+    let mime = image_mime_for_ext(ext).ok_or_else(|| "不支持的图片格式".to_string())?;
+    let bytes = fs::read(&target).map_err(|e| format!("读取背景图片失败：{}", e))?;
+    let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+    Ok(format!("data:{};base64,{}", mime, b64))
+}
+
+pub fn clear_background_images_dir(paths: &AppPaths) -> Result<(), String> {
+    if !paths.backgrounds_dir.exists() {
+        return Ok(());
+    }
+    if let Ok(entries) = fs::read_dir(&paths.backgrounds_dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_file() {
+                let _ = fs::remove_file(&p);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn pick_and_save_background_image(
+    paths: State<'_, AppPaths>,
+    state: State<'_, SettingsState>,
+) -> Result<Option<AppSettings>, String> {
+    let picked = tokio::task::spawn_blocking(|| {
+        rfd::FileDialog::new()
+            .set_title("选择自定义背景图片")
+            .add_filter("图片文件", &["png", "jpg", "jpeg", "webp", "bmp"])
+            .pick_file()
+    })
+    .await
+    .map_err(|e| format!("打开图片选择器失败：{}", e))?;
+
+    let Some(src_path) = picked else {
+        return Ok(None);
+    };
+
+    let filename = save_background_image_from_path(&paths, &src_path)?;
+    let mut current = state.get_snapshot().await;
+    current.appearance.bg_mode = "image".to_string();
+    current.appearance.bg_image_file = filename;
+    let saved = state.update_and_save(current).await?;
+    Ok(Some(saved))
+}
+
+#[tauri::command]
+pub async fn load_background_image(
+    paths: State<'_, AppPaths>,
+    filename: String,
+) -> Result<String, String> {
+    read_background_image_data_url(&paths, &filename)
+}
+
+#[tauri::command]
+pub async fn clear_custom_background_image(
+    paths: State<'_, AppPaths>,
+    state: State<'_, SettingsState>,
+) -> Result<AppSettings, String> {
+    clear_background_images_dir(&paths)?;
+    let mut current = state.get_snapshot().await;
+    current.appearance.bg_image_file.clear();
+    if current.appearance.bg_mode == "image" {
+        current.appearance.bg_mode = "default".to_string();
+    }
+    state.update_and_save(current).await
 }
 
 #[tauri::command]
@@ -758,5 +1202,153 @@ mod tests {
         assert_eq!(b4.height, 640);
         assert_eq!(b4.x, Some(920));
         assert_eq!(b4.y, Some(120));
+
+        // 5. 低于 760x520 时夹紧至最小安全尺寸，并验证副屏拔除后回退主屏
+        let b5 = clamp_window_to_work_area(500, 320, Some(100), Some(100), 0, 0, 1920, 1040);
+        assert_eq!(b5.width, 760);
+        assert_eq!(b5.height, 520);
+
+        let primary = MonitorWorkArea { x: 0, y: 0, width: 1920, height: 1040 };
+        let secondary = MonitorWorkArea { x: 1920, y: 0, width: 2560, height: 1400 };
+        assert_eq!(
+            select_monitor_work_area(&[primary, secondary], Some(2100), Some(120), primary),
+            secondary
+        );
+        assert_eq!(
+            select_monitor_work_area(&[primary], Some(2100), Some(120), primary),
+            primary
+        );
+    }
+
+    #[test]
+    fn test_perf_tier_dock_position_eye_care_compat_and_customization() {
+        let root = temp_root("v3_visual");
+        let paths = AppPaths::build_from_root(root.clone(), "data").unwrap();
+        paths.ensure_writable().unwrap();
+
+        // 1. 旧版 settings.json 缺少新增字段时自动平滑补全默认值
+        fs::write(
+            &paths.settings_file,
+            r#"{"appearance":{"theme":"lavender-mist","ui_scale":110}}"#,
+        )
+        .unwrap();
+        let legacy = load_settings_from_disk(&paths);
+        assert_eq!(legacy.appearance.theme, "lavender-mist");
+        assert_eq!(legacy.appearance.perf_tier, "balanced");
+        assert_eq!(legacy.appearance.dock_position, "bottom");
+        assert!(!legacy.appearance.eye_care);
+        assert_eq!(legacy.appearance.bg_mode, "default");
+        assert_eq!(legacy.appearance.terminal_font_weight, "normal");
+        assert_eq!(legacy.appearance.terminal_effect, "standard");
+
+        // 2. 旧版液态特调主题平滑迁移至全主题统一磨砂体系，并支持 camelCase 别名
+        fs::write(
+            &paths.settings_file,
+            r##"{"appearance":{"theme":"liquid-obsidian","preferred_theme":"liquid-sky","perfTier":"liquid","dockPosition":"left","eyeCare":true,"bgMode":"gradient","bgOverlayOpacity":45,"textColorCustom":"#1A2B3C","terminalFontWeight":"bold","terminalEffect":"shadow"}}"##,
+        )
+        .unwrap();
+        let camel = load_settings_from_disk(&paths);
+        assert_eq!(camel.appearance.theme, "dark");
+        assert_eq!(camel.appearance.preferred_theme, "ocean-blue");
+        assert_eq!(camel.appearance.perf_tier, "liquid");
+        assert_eq!(camel.appearance.dock_position, "right");
+        assert!(camel.appearance.eye_care);
+        assert_eq!(camel.appearance.bg_mode, "gradient");
+        assert_eq!(camel.appearance.bg_overlay_opacity, 45);
+        assert_eq!(camel.appearance.text_color_custom, "#1a2b3c");
+        assert_eq!(camel.appearance.terminal_font_weight, "bold");
+        assert_eq!(camel.appearance.terminal_effect, "shadow");
+
+        // 3. 写入、持久化与非法值纠偏（含路径穿越防线）
+        let mut custom = camel.clone();
+        custom.appearance.theme = "warm-paper".to_string();
+        custom.appearance.perf_tier = "eco".to_string();
+        custom.appearance.dock_position = "top".to_string();
+        custom.appearance.eye_care = false;
+        save_settings_to_disk(&paths, &custom).unwrap();
+        let persisted = load_settings_from_disk(&paths);
+        assert_eq!(persisted.appearance.theme, "warm-paper");
+        assert_eq!(persisted.appearance.preferred_theme, "warm-paper");
+        assert_eq!(persisted.appearance.perf_tier, "eco");
+        assert_eq!(persisted.appearance.dock_position, "top");
+        assert!(!persisted.appearance.eye_care);
+
+        let mut bad = persisted.clone();
+        bad.appearance.perf_tier = "ultra-unknown".to_string();
+        bad.appearance.dock_position = "bogus".to_string();
+        bad.appearance.theme = "nonexistent".to_string();
+        bad.appearance.bg_mode = "video".to_string();
+        bad.appearance.bg_image_file = "../evil.png".to_string();
+        bad.appearance.text_color_custom = "red".to_string();
+        bad.appearance.terminal_font_size = 99;
+        bad.appearance.terminal_effect = "blur_crazy".to_string();
+        bad.sanitize();
+        assert_eq!(bad.appearance.perf_tier, "balanced");
+        assert_eq!(bad.appearance.dock_position, "bottom");
+        assert_eq!(bad.appearance.theme, "light");
+        assert_eq!(bad.appearance.bg_mode, "default");
+        assert!(bad.appearance.bg_image_file.is_empty());
+        assert_eq!(bad.appearance.text_color_custom, "");
+        assert_eq!(bad.appearance.terminal_font_size, 28);
+        assert_eq!(bad.appearance.terminal_effect, "standard");
+
+        // 4. P2/P3 新增透明度/阅读区保护/密度/斑马纹/字体字段测试与旧配置默认值兜底
+        assert!(legacy.appearance.reading_protection);
+        assert!(!legacy.appearance.allow_full_transparency);
+        assert_eq!(legacy.appearance.density, "comfortable");
+        assert!(legacy.appearance.table_zebra_stripes);
+        assert_eq!(legacy.appearance.ui_transparency, 18);
+        assert!(legacy.appearance.dock_idle_fade);
+        assert!(legacy.editor.smart_completion_habits);
+
+        let mut p3 = legacy.clone();
+        p3.appearance.ui_transparency = 140;
+        p3.appearance.bg_overlay_opacity = 99;
+        p3.appearance.density = "invalid".to_string();
+        p3.appearance.ui_font_family = "Microsoft YaHei; color:red{}".to_string();
+        p3.appearance.terminal_font_family = "JetBrains Mono<script>".to_string();
+        p3.sanitize();
+        assert_eq!(p3.appearance.ui_transparency, 100);
+        assert_eq!(p3.appearance.bg_overlay_opacity, 80);
+        assert_eq!(p3.appearance.density, "comfortable");
+        assert!(!p3.appearance.ui_font_family.contains(';'));
+        assert!(!p3.appearance.terminal_font_family.contains('<'));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_background_image_chinese_path_copy_replace_and_cleanup() {
+        let root = temp_root("bg_中文路径");
+        let paths = AppPaths::build_from_root(root.clone(), "data").unwrap();
+        paths.ensure_writable().unwrap();
+
+        let src_dir = root.join("用户图片素材");
+        fs::create_dir_all(&src_dir).unwrap();
+        let img1 = src_dir.join("测试壁纸_1.png");
+        let img2 = src_dir.join("测试壁纸_2.jpg");
+        fs::write(&img1, b"\x89PNG\r\n\x1a\nfake_png_bytes").unwrap();
+        fs::write(&img2, b"\xff\xd8\xff\xe0fake_jpg_bytes").unwrap();
+
+        let saved1 = save_background_image_from_path(&paths, &img1).unwrap();
+        assert!(saved1.ends_with(".png"));
+        assert!(paths.backgrounds_dir.join(&saved1).is_file());
+        let data_url = read_background_image_data_url(&paths, &saved1).unwrap();
+        assert!(data_url.starts_with("data:image/png;base64,"));
+
+        // 替换第二张图片后应自动清理第一张旧文件
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let saved2 = save_background_image_from_path(&paths, &img2).unwrap();
+        assert!(saved2.ends_with(".jpg"));
+        assert!(!paths.backgrounds_dir.join(&saved1).exists());
+        assert!(paths.backgrounds_dir.join(&saved2).is_file());
+
+        // 路径穿越读取必须被拒绝
+        assert!(read_background_image_data_url(&paths, "../settings.json").is_err());
+
+        clear_background_images_dir(&paths).unwrap();
+        assert!(!paths.backgrounds_dir.join(&saved2).exists());
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

@@ -1,5 +1,6 @@
 import { api } from "./api.js";
 import { appState } from "./state.js";
+import { animateModalHeight } from "./motion.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -132,6 +133,7 @@ function renderReleaseNotes(container, notes) {
 
 function setUpdateIndicatorsVisible(visible, versionText = "") {
   $("btn-more-update-dot")?.classList.toggle("hidden", !visible);
+  $("dock-more-update-dot")?.classList.toggle("hidden", !visible);
   $("more-menu-update-dot")?.classList.toggle("hidden", !visible);
   const pill = $("status-update-pill");
   if (pill) {
@@ -202,32 +204,36 @@ function syncDialogActionState() {
   const errBox = $("update-error-box");
   if (!actionBtn) return;
 
-  if (downloadPhase === "downloading") {
-    actionBtn.disabled = true;
-    actionBtn.textContent = "正在下载并校验…";
-    progWrap?.classList.remove("hidden");
-    errBox?.classList.add("hidden");
-  } else if (downloadPhase === "ready") {
-    actionBtn.disabled = false;
-    actionBtn.textContent = "立即重启完成更新";
-    progWrap?.classList.remove("hidden");
-    if (progFill) progFill.style.width = "100%";
-    if (progPct) progPct.textContent = "100%";
-    if (progLabel) progLabel.textContent = "安装包签名校验通过，已就绪";
-    errBox?.classList.add("hidden");
-  } else if (downloadPhase === "error") {
-    actionBtn.disabled = false;
-    actionBtn.textContent = "重新下载并更新";
-  } else {
-    actionBtn.disabled = false;
-    actionBtn.textContent = "立即下载并更新";
-    progWrap?.classList.add("hidden");
-    if (progFill) progFill.style.width = "0%";
-    if (progPct) progPct.textContent = "0%";
-    if (progBytes) progBytes.textContent = "";
-    if (progLabel) progLabel.textContent = "正在准备下载…";
-    errBox?.classList.add("hidden");
-  }
+  const dlg = $("dlg-update");
+  const applyState = () => {
+    if (downloadPhase === "downloading") {
+      actionBtn.disabled = true;
+      actionBtn.textContent = "正在下载并校验…";
+      progWrap?.classList.remove("hidden");
+      errBox?.classList.add("hidden");
+    } else if (downloadPhase === "ready") {
+      actionBtn.disabled = false;
+      actionBtn.textContent = "立即重启完成更新";
+      progWrap?.classList.remove("hidden");
+      if (progFill) progFill.style.width = "100%";
+      if (progPct) progPct.textContent = "100%";
+      if (progLabel) progLabel.textContent = "安装包签名校验通过，已就绪";
+      errBox?.classList.add("hidden");
+    } else if (downloadPhase === "error") {
+      actionBtn.disabled = false;
+      actionBtn.textContent = "重新下载并更新";
+    } else {
+      actionBtn.disabled = false;
+      actionBtn.textContent = "立即下载并更新";
+      progWrap?.classList.add("hidden");
+      if (progFill) progFill.style.width = "0%";
+      if (progPct) progPct.textContent = "0%";
+      if (progBytes) progBytes.textContent = "";
+      if (progLabel) progLabel.textContent = "正在准备下载…";
+      errBox?.classList.add("hidden");
+    }
+  };
+  animateModalHeight(dlg, applyState);
 }
 
 export function openUpdateDialog(info = latestUpdateInfo) {
@@ -345,11 +351,13 @@ async function handleDownloadOrRestart() {
     notifyStatus(`CueSQL v${latestUpdateInfo?.latest_version || ""} 已就绪，点击重启即可完成更新`);
   } catch (err) {
     downloadPhase = "error";
-    syncDialogActionState();
-    if (errBox) {
-      errBox.textContent = String(err);
-      errBox.classList.remove("hidden");
-    }
+    animateModalHeight($("dlg-update"), () => {
+      syncDialogActionState();
+      if (errBox) {
+        errBox.textContent = String(err);
+        errBox.classList.remove("hidden");
+      }
+    });
   } finally {
     if (progressUnlisten) {
       progressUnlisten();

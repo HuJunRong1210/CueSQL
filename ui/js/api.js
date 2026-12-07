@@ -3,7 +3,7 @@ const tauriEvent = window.__TAURI__?.event;
 
 async function invoke(cmd, args = {}) {
   if (!tauriCore?.invoke) {
-    throw new Error("Tauri 运行时未就绪（window.__TAURI__.core.invoke 不可用）");
+    throw new Error("桌面应用运行时未就绪，请刷新界面或重启程序");
   }
   return await tauriCore.invoke(cmd, args);
 }
@@ -26,6 +26,7 @@ export const api = {
   getLearningSummary: () => invoke("get_learning_summary"),
   exportLearningMarkdown: () => invoke("export_learning_markdown"),
   formatSql: (sql) => invoke("format_sql", { sql }),
+  analyzeSqlPlain: (sql) => invoke("analyze_sql_plain", { sql }),
   checkExitSummaryNeeded: () => invoke("check_exit_summary_needed"),
 
   listConnections: () => invoke("list_connections"),
@@ -43,9 +44,14 @@ export const api = {
     invoke("switch_execution_mode", { targetMode, confirmRed, dirtyAction }),
   sandboxCommit: () => invoke("sandbox_commit"),
   sandboxRollback: () => invoke("sandbox_rollback"),
+  getSandboxChanges: () => invoke("get_sandbox_changes"),
 
   getMetadata: () => invoke("get_metadata"),
   refreshMetadata: () => invoke("refresh_metadata"),
+  fetchDatabaseTables: (database, forceRefresh = false) =>
+    invoke("fetch_database_tables", { database, forceRefresh }),
+  fetchTableDetails: (database, table, forceRefresh = false) =>
+    invoke("fetch_table_details", { database, table, forceRefresh }),
   fetchTableColumns: (database, table) => invoke("fetch_table_columns", { database, table }),
 
   executeSql: (sql, confirmDangerous = false, startLine = null) =>
@@ -56,6 +62,34 @@ export const api = {
   explainSql: (sql) => invoke("explain_sql", { sql }),
   previewCsvImport: (filePath) => invoke("preview_csv_import", { filePath }),
   executeCsvImport: (payload) => invoke("execute_csv_import", payload),
+
+  // CueSQL v3.0 Workbench APIs
+  browseTableRows: (req) => invoke("browse_table_rows", { req }),
+  countTableRows: (database, table, whereClause = null) =>
+    invoke("count_table_rows", { database, table, whereClause }),
+  fetchFullCellValue: (database, table, pk, column) =>
+    invoke("fetch_full_cell_value", { database, table, pk, column }),
+  previewTableMutations: (req) => invoke("preview_table_mutations", { req }),
+  applyTableMutations: (req) => invoke("apply_table_mutations", { req }),
+
+  fetchTableDesign: (database, table) => invoke("fetch_table_design", { database, table }),
+  generateTableDesignSql: (req) => invoke("generate_table_design_sql", { req }),
+  executeTableDesign: (req, confirmDangerous = false) =>
+    invoke("execute_table_design", { req, confirmDangerous }),
+
+  pickLocalFile: (title, filterName, extensions) =>
+    invoke("pick_local_file", { title, filterName, extensions }),
+  saveExportedFile: (defaultName, filterName, extensions, content) =>
+    invoke("save_exported_file", { defaultName, filterName, extensions, content }),
+  executeSqlFileImport: (filePath, database = null, errorPolicy = "abort") =>
+    invoke("execute_sql_file_import", { filePath, database, errorPolicy }),
+
+  fetchMockTableContext: (database, table) =>
+    invoke("fetch_mock_table_context", { database, table }),
+  previewMockDataSql: (req) => invoke("preview_mock_data_sql", { req }),
+  executeMockDataInsert: (req) => invoke("execute_mock_data_insert", { req }),
+
+  fetchDatabaseErGraph: (database) => invoke("fetch_database_er_graph", { database }),
 
   saveHistorySql: (sql, label = null) => invoke("save_history_sql", { sql, label }),
   listHistoryFiles: () => invoke("list_history_files"),
@@ -81,6 +115,26 @@ export const api = {
     return tauriEvent.listen("app://tray-request-exit", () => handler());
   },
 
+  onTrayNewQuery: (handler) => {
+    if (!tauriEvent?.listen) return Promise.resolve(() => {});
+    return tauriEvent.listen("app://tray-new-query", () => handler());
+  },
+
+  onTrayToggleMode: (handler) => {
+    if (!tauriEvent?.listen) return Promise.resolve(() => {});
+    return tauriEvent.listen("app://tray-toggle-mode", () => handler());
+  },
+
+  onTrayOpenSettings: (handler) => {
+    if (!tauriEvent?.listen) return Promise.resolve(() => {});
+    return tauriEvent.listen("app://tray-open-settings", () => handler());
+  },
+
+  onTrayRefresh: (handler) => {
+    if (!tauriEvent?.listen) return Promise.resolve(() => {});
+    return tauriEvent.listen("app://tray-refresh", () => handler());
+  },
+
   onUpdateProgress: (handler) => {
     if (!tauriEvent?.listen) return Promise.resolve(() => {});
     return tauriEvent.listen("updater://progress", (event) => handler(event.payload));
@@ -89,6 +143,16 @@ export const api = {
   onMetadataReady: (handler) => {
     if (!tauriEvent?.listen) return Promise.resolve(() => {});
     return tauriEvent.listen("db://metadata-ready", (event) => handler(event.payload));
+  },
+
+  onSqlImportProgress: (handler) => {
+    if (!tauriEvent?.listen) return Promise.resolve(() => {});
+    return tauriEvent.listen("sql-import://progress", (event) => handler(event.payload));
+  },
+
+  onMockProgress: (handler) => {
+    if (!tauriEvent?.listen) return Promise.resolve(() => {});
+    return tauriEvent.listen("mock://progress", (event) => handler(event.payload));
   },
 
   onConfirmDirtyExit: (handler) => {
@@ -105,4 +169,16 @@ export const api = {
     if (!tauriEvent?.listen) return Promise.resolve(() => {});
     return tauriEvent.listen("app://files-dropped", (event) => handler(event.payload));
   },
+
+  pickAndSaveBackgroundImage: () => invoke("pick_and_save_background_image"),
+
+  loadBackgroundImage: (filename) => invoke("load_background_image", { filename }),
+
+  clearCustomBackgroundImage: () => invoke("clear_custom_background_image"),
+
+  getCompletionHabits: () => invoke("get_completion_habits"),
+  recordCompletionAdoption: (input) => invoke("record_completion_adoption", { input }),
+  clearCompletionHabits: () => invoke("clear_completion_habits"),
+
+  takePendingStartupAction: () => invoke("take_pending_startup_action"),
 };

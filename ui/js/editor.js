@@ -7,6 +7,7 @@ import {
   keymap,
   indentWithTab,
   acceptCompletion,
+  autocompletion,
   completionStatus,
   sql,
   MySQL,
@@ -14,6 +15,7 @@ import {
 } from "../vendor/codemirror-sql.bundle.mjs";
 
 const sqlCompartment = new Compartment();
+const completionCompartment = new Compartment();
 const themeCompartment = new Compartment();
 const tabKeyCompartment = new Compartment();
 const tabSizeCompartment = new Compartment();
@@ -23,7 +25,303 @@ let onRunHandler = null;
 let onRunAllHandler = null;
 let onFormatHandler = null;
 let onDocChangeHandler = null;
+let onCompletionAcceptHandler = null;
 let tabCompletionEnabled = true;
+let smartHabitsEnabled = true;
+let currentActiveDb = null;
+let completionHabits = { columns: {}, tables: {}, keywords: {} };
+
+const SQL_NON_ALIAS_KEYWORDS = new Set([
+  "WHERE",
+  "ON",
+  "SET",
+  "JOIN",
+  "INNER",
+  "LEFT",
+  "RIGHT",
+  "CROSS",
+  "OUTER",
+  "GROUP",
+  "ORDER",
+  "HAVING",
+  "LIMIT",
+  "UNION",
+  "VALUES",
+  "INTO",
+  "FROM",
+  "SELECT",
+  "AS",
+]);
+
+function extractStatementScope(textBeforeCursor, activeDb) {
+  // 截取最近分号之后的当前语句片段，用于表名/别名作用域绑定
+  let lastSemi = -1;
+  let inSingle = false;
+  let inDouble = false;
+  let inBacktick = false;
+  for (let i = 0; i < textBeforeCursor.length; i++) {
+    const ch = textBeforeCursor[i];
+    if (ch === "\\" && (inSingle || inDouble)) {
+      i++;
+      continue;
+    }
+    if (!inDouble && !inBacktick && ch === "'") inSingle = !inSingle;
+    else if (!inSingle && !inBacktick && ch === '"') inDouble = !inDouble;
+    else if (!inSingle && !inDouble && ch === "`") inBacktick = !inBacktick;
+    else if (!inSingle && !inDouble && !inBacktick && ch === ";") lastSemi = i;
+  }
+  const stmtSlice = textBeforeCursor.slice(lastSemi + 1);
+  const aliases = {};
+  const tables = [];
+  const tableSeen = new Set();
+
+  const refRe =
+    /\b(?:FROM|JOIN|UPDATE|INTO)\s+(?:`?([A-Za-z0-9_]+)`?\.)?`?([A-Za-z0-9_]+)`?(?:\s+(?:AS\s+)?`?([A-Za-z0-9_]+)`?)?/gi;
+  let m;
+  while ((m = refRe.exec(stmtSlice)) !== null) {
+    const db = (m[1] || activeDb || "").toLowerCase();
+    const table = (m[2] || "").toLowerCase();
+    if (!table || SQL_NON_ALIAS_KEYWORDS.has(table.toUpperCase())) continue;
+    const key = db ? `${db}.${table}` : table;
+    if (!tableSeen.has(key)) {
+      tableSeen.add(key);
+      tables.push({ db, table });
+    }
+    aliases[table] = { db, table };
+    const aliasCand = (m[3] || "").trim();
+    if (aliasCand && !SQL_NON_ALIAS_KEYWORDS.has(aliasCand.toUpperCase())) {
+      aliases[aliasCand.toLowerCase()] = { db, table };
+    }
+  }
+  return { aliases, tables };
+}
+
+function resolveOptionHabitInfo(opt, dotQualifier, stmtScope, activeDb) {
+  const label = String(opt.label || "");
+  const type = String(opt.type || "");
+  const normActiveDb = String(activeDb || "").toLowerCase();
+  const detailStr = String(opt.detail || "").trim();
+
+  if (type === "property") {
+    const col = label.toLowerCase();
+    let bestScore = 0;
+    let bestDb = normActiveDb;
+    let bestTable = stmtScope.tables[0]?.table || "";
+
+    const tryCandidate = (dbName, tblName) => {
+      if (!tblName) return 0;
+      const d = (dbName || normActiveDb).toLowerCase();
+      const t = tblName.toLowerCase();
+      const s1 = d ? Number(completionHabits.columns?.[`${d}.${t}.${col}`] || 0) : 0;
+      const s2 = Number(completionHabits.columns?.[`${t}.${col}`] || 0);
+      return Math.max(s1, s2);
+    };
+
+    if (dotQualifier) {
+      const parts = dotQualifier.split(".").map((s) => s.replace(/`/g, "").toLowerCase());
+      if (parts.length >= 2) {
+        bestDb = parts[parts.length - 2];
+        bestTable = parts[parts.length - 1];
+        bestScore = tryCandidate(bestDb, bestTable);
+      } else {
+        const q = parts[0];
+        const aliased = stmtScope.aliases[q];
+        bestDb = aliased?.db || normActiveDb;
+        bestTable = aliased?.table || q;
+        bestScore = tryCandidate(bestDb, bestTable);
+      }
+    } else if (stmtScope.tables.length > 0) {
+      for (const ref of stmtScope.tables) {
+        const sc = tryCandidate(ref.db, ref.table);
+        if (sc > bestScore) {
+          bestScore = sc;
+          bestDb = ref.db;
+          bestTable = ref.table;
+        }
+      }
+    } else if (detailStr) {
+      const dp = detailStr.replace(/`/g, "").toLowerCase().split(".");
+      if (dp.length >= 2) {
+        bestDb = dp[dp.length - 2];
+        bestTable = dp[dp.length - 1];
+      } else {
+        bestTable = dp[0];
+      }
+      bestScore = tryCandidate(bestDb, bestTable);
+    }
+
+    return { scope: "column", score: bestScore, db: bestDb || null, table: bestTable || null };
+  }
+
+  if (type === "type" || type === "class") {
+    const clean = label.replace(/`/g, "").toLowerCase();
+    let db = normActiveDb;
+    let table = clean;
+    if (clean.includes(".")) {
+      const p = clean.split(".");
+      db = p[p.length - 2];
+      table = p[p.length - 1];
+    } else if (dotQualifier) {
+      db = dotQualifier.replace(/`/g, "").toLowerCase();
+    }
+    const s1 = db ? Number(completionHabits.tables?.[`${db}.${table}`] || 0) : 0;
+    const s2 = Number(completionHabits.tables?.[table] || 0);
+    return { scope: "table", score: Math.max(s1, s2), db: db || null, table: table || null };
+  }
+
+  const kw = label.toUpperCase();
+  const sKw = Number(completionHabits.keywords?.[kw] || 0);
+  return { scope: "keyword", score: sKw, db: null, table: null };
+}
+
+export function bumpLocalCompletionHabit(input) {
+  if (!smartHabitsEnabled || !input?.label) return;
+  const sc = String(input.scope || "").toLowerCase();
+  if (sc === "column" && input.table) {
+    const k = input.database
+      ? `${input.database.toLowerCase()}.${input.table.toLowerCase()}.${input.label.toLowerCase()}`
+      : `${input.table.toLowerCase()}.${input.label.toLowerCase()}`;
+    completionHabits.columns[k] = Number(completionHabits.columns[k] || 0) + 1.5;
+  } else if (sc === "table") {
+    const clean = input.label.toLowerCase();
+    const k = clean.includes(".")
+      ? clean
+      : input.database
+      ? `${input.database.toLowerCase()}.${clean}`
+      : clean;
+    completionHabits.tables[k] = Number(completionHabits.tables[k] || 0) + 1.5;
+  } else if (sc === "keyword" || sc === "function") {
+    const k = input.label.toUpperCase();
+    completionHabits.keywords[k] = Number(completionHabits.keywords[k] || 0) + 1.5;
+  }
+}
+
+export function rankCompletionOptions(options, typed, { dotQualifier = "", stmtScope = { aliases: {}, tables: [] }, activeDb = "" } = {}) {
+  const typedLower = String(typed || "").toLowerCase();
+  return options.map((opt) => {
+    const info = smartHabitsEnabled
+      ? resolveOptionHabitInfo(opt, dotQualifier, stmtScope, activeDb)
+      : { scope: opt.type === "property" ? "column" : opt.type === "type" ? "table" : "keyword", score: 0, db: activeDb || null, table: stmtScope.tables[0]?.table || null };
+    const isFrequent = smartHabitsEnabled && info.score >= 0.8;
+    const habitBonus = smartHabitsEnabled && info.score > 0 ? Math.min(80, Math.round(info.score * 12)) : 0;
+
+    let tierBase = 0;
+    if (typedLower.length > 0) {
+      const labelLower = String(opt.label || "").toLowerCase();
+      tierBase = labelLower.startsWith(typedLower) ? 300 : -400;
+    }
+    const origApply = opt.apply;
+    const origBoost = Number(opt.boost || 0);
+    return {
+      ...opt,
+      boost: origBoost + tierBase + habitBonus,
+      _isHabitFrequent: isFrequent,
+      apply(view, completion, from, to) {
+        if (typeof origApply === "function") {
+          origApply(view, completion, from, to);
+        } else {
+          const insertText = typeof origApply === "string" ? origApply : completion.label;
+          view.dispatch({
+            changes: { from, to, insert: insertText },
+            selection: { anchor: from + insertText.length },
+            scrollIntoView: true,
+            userEvent: "input.complete",
+          });
+        }
+        const acceptPayload = {
+          scope: info.scope,
+          label: completion.label,
+          database: info.db || activeDb || null,
+          table: info.table || null,
+        };
+        bumpLocalCompletionHabit(acceptPayload);
+        onCompletionAcceptHandler?.(acceptPayload);
+      },
+    };
+  });
+}
+
+async function smartSqlCompletionSource(context) {
+  const sources = context.state.languageDataAt("autocomplete", context.pos);
+  if (!sources || sources.length === 0) return null;
+
+  const textBeforePos = context.state.doc.sliceString(0, context.pos);
+  const stmtScope = extractStatementScope(textBeforePos, currentActiveDb);
+
+  const collected = [];
+  for (const src of sources) {
+    if (typeof src !== "function") continue;
+    const res = await src(context);
+    if (res && Array.isArray(res.options) && res.options.length > 0) {
+      collected.push(res);
+    }
+  }
+  if (collected.length === 0) return null;
+
+  const primary = collected[0];
+  const from = primary.from;
+  const to = primary.to ?? context.pos;
+  const typed = context.state.sliceDoc(from, context.pos);
+  const beforeFrom = context.state.sliceDoc(Math.max(0, from - 96), from);
+  const dotMatch = beforeFrom.match(/(?:`?([A-Za-z0-9_]+)`?\.)?`?([A-Za-z0-9_]+)`?\.$/);
+  const dotQualifier = dotMatch ? (dotMatch[1] ? `${dotMatch[1]}.${dotMatch[2]}` : dotMatch[2]) : "";
+
+  const seenLabels = new Set();
+  const rawOptions = [];
+  for (const res of collected) {
+    if (res.from !== from) continue;
+    for (const opt of res.options) {
+      const sig = `${opt.type || ""}:${opt.label}:${opt.detail || ""}`;
+      if (seenLabels.has(sig)) continue;
+      seenLabels.add(sig);
+      rawOptions.push(opt);
+    }
+  }
+
+  return {
+    from,
+    to,
+    validFor: primary.validFor,
+    options: rankCompletionOptions(rawOptions, typed, {
+      dotQualifier,
+      stmtScope,
+      activeDb: currentActiveDb || "",
+    }),
+  };
+}
+
+function buildAutocompletionExtension() {
+  return autocompletion({
+    override: [smartSqlCompletionSource],
+    activateOnTyping: true,
+    defaultKeymap: true,
+    addToOptions: [
+      {
+        render(completion) {
+          if (!completion._isHabitFrequent) return null;
+          const badge = document.createElement("span");
+          badge.className = "cm-habit-badge";
+          badge.textContent = "常用";
+          return badge;
+        },
+        position: 68,
+      },
+    ],
+  });
+}
+
+export function updateCompletionHabits(snapshot, enabled = true) {
+  smartHabitsEnabled = Boolean(enabled);
+  if (!smartHabitsEnabled || !snapshot) {
+    completionHabits = { columns: {}, tables: {}, keywords: {} };
+    return;
+  }
+  completionHabits = {
+    columns: snapshot.columns || {},
+    tables: snapshot.tables || {},
+    keywords: snapshot.keywords || {},
+  };
+}
 
 function buildSqlExtension(metadata, activeDb) {
   const schema = {};
@@ -64,11 +362,16 @@ function buildTabCompletionKeymap(enabled) {
   );
 }
 
-export function initEditor(hostEl, initialDoc, { onRun, onRunAll, onFormat, onChange }) {
+export function initEditor(
+  hostEl,
+  initialDoc,
+  { onRun, onRunAll, onFormat, onChange, onCompletionAccept }
+) {
   onRunHandler = onRun;
   onRunAllHandler = onRunAll;
   onFormatHandler = onFormat;
   onDocChangeHandler = onChange;
+  onCompletionAcceptHandler = onCompletionAccept || null;
 
   const customKeys = Prec.highest(
     keymap.of([
@@ -107,6 +410,7 @@ export function initEditor(hostEl, initialDoc, { onRun, onRunAll, onFormat, onCh
       customKeys,
       tabKeyCompartment.of(buildTabCompletionKeymap(tabCompletionEnabled)),
       tabSizeCompartment.of(EditorState.tabSize.of(4)),
+      completionCompartment.of(buildAutocompletionExtension()),
       themeCompartment.of([]),
       keymap.of([indentWithTab]),
       sqlCompartment.of(buildSqlExtension(null, null)),
@@ -151,6 +455,10 @@ export function updateEditorAppearance({ isDark, tabSize, tabCompletion }) {
 
 export function focusEditor() {
   editorView?.focus();
+}
+
+export function requestEditorMeasure() {
+  editorView?.requestMeasure();
 }
 
 export function setEditorContent(text) {
@@ -274,6 +582,7 @@ export function replaceEditorRange(from, to, insertText) {
 }
 
 export function updateEditorSchema(metadata, activeDb) {
+  currentActiveDb = activeDb || null;
   if (!editorView) return;
   editorView.dispatch({
     effects: sqlCompartment.reconfigure(buildSqlExtension(metadata, activeDb)),

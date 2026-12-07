@@ -1,11 +1,12 @@
 use crate::paths::AppPaths;
-use crate::settings::{apply_window_appearance, AppSettings, SettingsState};
+use crate::settings::{apply_window_appearance, clear_background_images_dir, AppSettings, SettingsState};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use tauri::{State, WebviewWindow};
 
 const PENDING_CACHE_CLEAN_MARKER: &str = ".pending_cache_clean";
+const UI_ASSET_STAMP_FILE: &str = ".ui_asset_stamp";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StorageCategoryInfo {
@@ -190,7 +191,7 @@ fn collect_temp_targets(paths: &AppPaths) -> Vec<PathBuf> {
 
         if matches!(
             name.as_str(),
-            "wv" | "history" | "settings.json" | "snippets.json" | ".pending_cache_clean"
+            "wv" | "history" | "settings.json" | "completion_habits.json" | "snippets.json" | ".pending_cache_clean"
         ) {
             continue;
         }
@@ -218,9 +219,17 @@ pub fn build_storage_overview(paths: &AppPaths) -> StorageOverview {
     let (history_bytes, history_files) = measure_path_stats(&paths.history_dir);
 
     let (settings_bytes, settings_files) = measure_path_stats(&paths.settings_file);
+    let (habits_bytes, habits_files) = measure_path_stats(&paths.completion_habits_file);
     let (snippets_bytes, snippets_files) = measure_path_stats(&paths.snippets_file);
-    let config_bytes = settings_bytes.saturating_add(snippets_bytes);
-    let config_files = settings_files.saturating_add(snippets_files);
+    let (bg_bytes, bg_files) = measure_path_stats(&paths.backgrounds_dir);
+    let config_bytes = settings_bytes
+        .saturating_add(habits_bytes)
+        .saturating_add(snippets_bytes)
+        .saturating_add(bg_bytes);
+    let config_files = settings_files
+        .saturating_add(habits_files)
+        .saturating_add(snippets_files)
+        .saturating_add(bg_files);
 
     let mut temp_bytes = 0u64;
     let mut temp_files = 0usize;
@@ -238,8 +247,8 @@ pub fn build_storage_overview(paths: &AppPaths) -> StorageOverview {
     let categories = vec![
         StorageCategoryInfo {
             id: "webview_cache".to_string(),
-            name: "WebView 运行缓存".to_string(),
-            description: "内置浏览器渲染与资源缓存（通常占比较大，清理后可随时重建）".to_string(),
+            name: "应用运行缓存".to_string(),
+            description: "界面渲染与资源缓存（通常占比较大，清理后可随时重建）".to_string(),
             relative_path: "wv/".to_string(),
             size_bytes: wv_bytes,
             file_count: wv_files,
@@ -384,6 +393,38 @@ pub fn run_pending_cache_clean_if_needed(paths: &AppPaths) {
     let _ = fs::remove_file(&marker);
 }
 
+/// 当构建版本或前端 ui/ 资源指纹发生变化时，仅清理 WebView2 的 HTTP/JS 字节码缓存，
+/// 避免加载跨版本残留的旧 HTML/CSS/JS；保留凭据、设置、历史与 WebView2 其余状态。
+pub fn sync_ui_asset_cache(paths: &AppPaths, current_stamp: &str) {
+    let stamp = current_stamp.trim();
+    if stamp.is_empty() {
+        return;
+    }
+
+    let stamp_file = paths.data_dir.join(UI_ASSET_STAMP_FILE);
+    let prev = fs::read_to_string(&stamp_file).unwrap_or_default();
+    if prev.trim() == stamp {
+        return;
+    }
+
+    let cache_subdirs = [
+        paths.wv_dir.join("EBWebView").join("Default").join("Cache"),
+        paths.wv_dir.join("EBWebView").join("Default").join("Code Cache"),
+        paths.wv_dir.join("EBWebView").join("Default").join("Service Worker"),
+        paths.wv_dir.join("Default").join("Cache"),
+        paths.wv_dir.join("Default").join("Code Cache"),
+    ];
+
+    for dir in &cache_subdirs {
+        if dir.exists() && validate_path_within(&paths.data_dir, dir).is_ok() {
+            let _ = remove_dir_contents_best_effort(paths, dir);
+            let _ = fs::remove_dir(dir);
+        }
+    }
+
+    let _ = fs::write(&stamp_file, stamp);
+}
+
 /// 按设置上限裁剪历史 .sql 文件（保留最新的 max_records 条）
 pub fn prune_history_files(history_dir: &Path, max_records: usize) -> usize {
     if !history_dir.exists() || max_records == 0 {
@@ -498,7 +539,7 @@ pub fn clean_non_settings_category(
                         format_bytes_human(cleaned_bytes)
                     )
                 } else {
-                    "WebView 运行缓存当前被系统占用，已预约清理，将在下次启动 CueSQL 时自动释放。"
+                    "应用运行缓存当前被系统占用，已预约清理，将在下次启动 CueSQL 时自动释放。"
                         .to_string()
                 };
                 Ok(CleanCategoryResult {
@@ -513,10 +554,10 @@ pub fn clean_non_settings_category(
                 let marker = paths.data_dir.join(PENDING_CACHE_CLEAN_MARKER);
                 let _ = fs::remove_file(&marker);
                 let message = if removed_files == 0 {
-                    "WebView 运行缓存当前已为空。".to_string()
+                    "应用运行缓存当前已为空。".to_string()
                 } else {
                     format!(
-                        "已清理 {} 个 WebView 缓存文件，释放 {} 空间。",
+                        "已清理 {} 个应用缓存文件，释放 {} 空间。",
                         removed_files,
                         format_bytes_human(cleaned_bytes)
                     )
@@ -548,6 +589,7 @@ pub async fn clean_storage_category(
     category_id: String,
 ) -> Result<CleanCategoryResult, String> {
     if category_id == "settings" {
+        let _ = clear_background_images_dir(&paths);
         let saved = settings_state.update_and_save(AppSettings::default()).await?;
         apply_window_appearance(&window, &saved.appearance.theme, None, None);
         return Ok(CleanCategoryResult {
@@ -655,6 +697,46 @@ mod tests {
         assert!(!paths.data_dir.join(PENDING_CACHE_CLEAN_MARKER).exists());
         assert!(paths.wv_dir.exists());
         assert_eq!(measure_path_stats(&paths.wv_dir).1, 0);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_sync_ui_asset_cache_invalidates_only_http_code_cache() {
+        let root = temp_root("ui_stamp");
+        let paths = AppPaths::build_from_root(root.clone(), "data").unwrap();
+        paths.ensure_writable().unwrap();
+
+        let http_cache = paths.wv_dir.join("EBWebView").join("Default").join("Cache").join("Cache_Data");
+        let code_cache = paths.wv_dir.join("EBWebView").join("Default").join("Code Cache").join("js");
+        let local_storage = paths.wv_dir.join("EBWebView").join("Default").join("Local Storage");
+        fs::create_dir_all(&http_cache).unwrap();
+        fs::create_dir_all(&code_cache).unwrap();
+        fs::create_dir_all(&local_storage).unwrap();
+        fs::write(http_cache.join("f_old"), b"old style.css").unwrap();
+        fs::write(code_cache.join("old.js"), b"old bytecode").unwrap();
+        fs::write(local_storage.join("keep.ldb"), b"keep").unwrap();
+        fs::write(&paths.connections_file, "[]").unwrap();
+
+        sync_ui_asset_cache(&paths, "stamp-v3-1");
+        assert!(!http_cache.join("f_old").exists());
+        assert!(!code_cache.join("old.js").exists());
+        assert!(local_storage.join("keep.ldb").exists());
+        assert!(paths.connections_file.exists());
+        assert_eq!(
+            fs::read_to_string(paths.data_dir.join(UI_ASSET_STAMP_FILE)).unwrap(),
+            "stamp-v3-1"
+        );
+
+        // 相同指纹再次启动不应清空新建缓存
+        fs::create_dir_all(&http_cache).unwrap();
+        fs::write(http_cache.join("f_fresh"), b"fresh").unwrap();
+        sync_ui_asset_cache(&paths, "stamp-v3-1");
+        assert!(http_cache.join("f_fresh").exists());
+
+        // 指纹变更时再次清理
+        sync_ui_asset_cache(&paths, "stamp-v3-2");
+        assert!(!http_cache.join("f_fresh").exists());
 
         let _ = fs::remove_dir_all(&root);
     }

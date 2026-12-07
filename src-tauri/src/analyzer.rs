@@ -2,14 +2,13 @@ use crate::paths::AppPaths;
 use chrono::Local;
 use serde::Serialize;
 use sqlparser::ast::{
-    Delete, Expr, GroupByExpr, ObjectName, Query, SetExpr, Statement, TableFactor, TableWithJoins,
-    Value,
+    Delete, Expr, GroupByExpr, JoinConstraint, JoinOperator, ObjectName, Query, SelectItem,
+    SetExpr, Statement, TableFactor, TableWithJoins, Value,
 };
 use sqlparser::dialect::MySqlDialect;
 use sqlparser::parser::Parser;
 use sqlparser::tokenizer::{Token, TokenWithLocation, Tokenizer};
 use std::collections::HashMap;
-use std::fs;
 use std::sync::Arc;
 use tauri::State;
 use tokio::sync::RwLock;
@@ -712,11 +711,373 @@ pub async fn export_learning_markdown(
         .save_file();
 
     if let Some(target_path) = picked {
-        fs::write(&target_path, summary.markdown)
+        crate::paths::atomic_write_bytes(&target_path, summary.markdown.as_bytes())
             .map_err(|e| format!("写入学习总结 Markdown 失败：{}", e))?;
         return Ok(Some(target_path.to_string_lossy().into_owned()));
     }
     Ok(None)
+}
+
+/// 基于 sqlparser AST 检测语句是否包含 DDL（用于增量失效内存元数据缓存）
+pub fn detect_ddl_invalidation(sql: &str) -> (bool, bool) {
+    let dialect = MySqlDialect {};
+    let Ok(stmts) = Parser::parse_sql(&dialect, sql) else {
+        return (false, false);
+    };
+    let mut has_ddl = false;
+    let mut is_db_level = false;
+    for stmt in stmts {
+        match stmt {
+            Statement::CreateDatabase { .. } => {
+                has_ddl = true;
+                is_db_level = true;
+            }
+            Statement::Drop { object_type, .. } => {
+                has_ddl = true;
+                if matches!(object_type, sqlparser::ast::ObjectType::Schema) {
+                    is_db_level = true;
+                }
+            }
+            Statement::CreateTable(_)
+            | Statement::CreateIndex(_)
+            | Statement::CreateView { .. }
+            | Statement::AlterTable { .. }
+            | Statement::Truncate { .. } => {
+                has_ddl = true;
+            }
+            _ => {}
+        }
+    }
+    (has_ddl, is_db_level)
+}
+
+/// 大白话执行顺序拆解（基于 sqlparser AST，不依赖正则猜测子句边界）
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SqlPlainStep {
+    pub key: String,
+    pub title: String,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SqlPlainWarning {
+    pub title: String,
+    pub detail: String,
+    pub suggestion: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SqlPlainReport {
+    pub summary: String,
+    pub steps: Vec<SqlPlainStep>,
+    pub warnings: Vec<SqlPlainWarning>,
+}
+
+fn object_label(name: &ObjectName) -> String {
+    object_name_to_string(name)
+}
+
+fn simple_table_name(name: &ObjectName) -> String {
+    name.to_string()
+        .split('.')
+        .last()
+        .unwrap_or("")
+        .trim_matches('`')
+        .trim_matches('"')
+        .to_lowercase()
+}
+
+fn table_factor_label(factor: &TableFactor) -> String {
+    match factor {
+        TableFactor::Table { name, .. } => object_label(name),
+        TableFactor::Derived { subquery, .. } => format!("({})", subquery),
+        _ => "子查询".to_string(),
+    }
+}
+
+#[tauri::command]
+pub async fn analyze_sql_plain(sql: String) -> Result<SqlPlainReport, String> {
+    analyze_sql_plain_sync(&sql)
+}
+
+pub fn analyze_sql_plain_sync(sql: &str) -> Result<SqlPlainReport, String> {
+    let trimmed = sql.trim();
+    if trimmed.is_empty() {
+        return Err("请先选中一段 SQL 再拆解".to_string());
+    }
+    let dialect = MySqlDialect {};
+    let mut stmts =
+        Parser::parse_sql(&dialect, trimmed).map_err(|e| format!("这段 SQL 暂时无法解析：{}", e))?;
+    if stmts.len() != 1 {
+        return Err("一次只能拆解一条 SQL，请先选中单条查询语句".to_string());
+    }
+    let stmt = stmts.remove(0);
+    let query = match stmt {
+        Statement::Query(q) => q,
+        _ => {
+            return Err("语法透视目前支持 SELECT 查询语句，请选中一条 SELECT 再试".to_string());
+        }
+    };
+    let select = match query.body.as_ref() {
+        SetExpr::Select(s) => s,
+        _ => {
+            return Err("该查询包含 UNION 或多段集合运算，请拆开为单条 SELECT 后再试".to_string());
+        }
+    };
+
+    let mut steps: Vec<SqlPlainStep> = Vec::new();
+    let mut warnings: Vec<SqlPlainWarning> = Vec::new();
+
+    let from_text = select
+        .from
+        .iter()
+        .map(|twj| table_factor_label(&twj.relation))
+        .collect::<Vec<_>>()
+        .join("、");
+    if from_text.is_empty() {
+        steps.push(SqlPlainStep {
+            key: "from".to_string(),
+            title: "1 · 数据来源 FROM".to_string(),
+            detail: "这条查询没有 FROM，直接从常量或表达式计算结果，不读取任何表。".to_string(),
+        });
+    } else {
+        steps.push(SqlPlainStep {
+            key: "from".to_string(),
+            title: "1 · 数据来源 FROM".to_string(),
+            detail: format!("先锁定原始数据表：{from_text}。后续所有筛选、关联与聚合都在这批行上进行。"),
+        });
+    }
+
+    let mut join_texts = Vec::new();
+    let mut right_table_names = Vec::new();
+    for twj in &select.from {
+        for join in &twj.joins {
+            let (op_label, is_outer) = match &join.join_operator {
+                JoinOperator::Inner(_) => ("INNER JOIN", false),
+                JoinOperator::LeftOuter(_) => ("LEFT JOIN", true),
+                JoinOperator::RightOuter(_) => ("RIGHT JOIN", true),
+                JoinOperator::FullOuter(_) => ("FULL JOIN", true),
+                JoinOperator::CrossJoin => ("CROSS JOIN", false),
+                JoinOperator::LeftSemi(_) => ("LEFT SEMI JOIN", true),
+                JoinOperator::RightSemi(_) => ("RIGHT SEMI JOIN", true),
+                JoinOperator::LeftAnti(_) => ("LEFT ANTI JOIN", true),
+                JoinOperator::RightAnti(_) => ("RIGHT ANTI JOIN", true),
+                JoinOperator::CrossApply => ("CROSS APPLY", false),
+                JoinOperator::OuterApply => ("OUTER APPLY", true),
+                JoinOperator::AsOf { .. } => ("ASOF JOIN", true),
+            };
+            let constraint = match &join.join_operator {
+                JoinOperator::Inner(c)
+                | JoinOperator::LeftOuter(c)
+                | JoinOperator::RightOuter(c)
+                | JoinOperator::FullOuter(c)
+                | JoinOperator::LeftSemi(c)
+                | JoinOperator::RightSemi(c)
+                | JoinOperator::LeftAnti(c)
+                | JoinOperator::RightAnti(c) => Some(c),
+                JoinOperator::AsOf { constraint, .. } => Some(constraint),
+                _ => None,
+            };
+            let constraint_text = match constraint {
+                Some(JoinConstraint::On(expr)) => format!(" ON {expr}"),
+                Some(JoinConstraint::Using(cols)) => format!(
+                    " USING ({})",
+                    cols.iter().map(|c| c.value.clone()).collect::<Vec<_>>().join(", ")
+                ),
+                _ => String::new(),
+            };
+            let label = table_factor_label(&join.relation);
+            join_texts.push(format!("{op_label} {label}{constraint_text}"));
+            if is_outer {
+                let name = match &join.relation {
+                    TableFactor::Table { name, .. } => simple_table_name(name),
+                    _ => String::new(),
+                };
+                if !name.is_empty() {
+                    right_table_names.push((name, label));
+                }
+            }
+        }
+    }
+    if !join_texts.is_empty() {
+        steps.push(SqlPlainStep {
+            key: "join".to_string(),
+            title: "2 · 表关联 JOIN".to_string(),
+            detail: format!(
+                "接着把其他表按关联条件拼进来：{}。左连接会保留左表全部行，右表没有匹配时补空值。",
+                join_texts.join("；")
+            ),
+        });
+    }
+
+    if let Some(where_expr) = &select.selection {
+        steps.push(SqlPlainStep {
+            key: "where".to_string(),
+            title: "3 · 逐行筛选 WHERE".to_string(),
+            detail: format!(
+                "在分组之前逐行判断 {}。只保留条件为真的行；这里不能直接使用 COUNT/SUM 等聚合结果。",
+                where_expr
+            ),
+        });
+    }
+
+    let group_exprs: Vec<String> = match &select.group_by {
+        GroupByExpr::Expressions(exprs, _) => exprs.iter().map(|e| format!("{e}")).collect(),
+        GroupByExpr::All(_) => vec!["ALL".to_string()],
+    };
+    if !group_exprs.is_empty() {
+        steps.push(SqlPlainStep {
+            key: "group".to_string(),
+            title: "4 · 分组归并 GROUP BY".to_string(),
+            detail: format!(
+                "把分组键相同的行折叠成一组：{}。分组后 SELECT 只能输出分组键或聚合函数结果。",
+                group_exprs.join("、")
+            ),
+        });
+    }
+
+    if let Some(having) = &select.having {
+        steps.push(SqlPlainStep {
+            key: "having".to_string(),
+            title: "5 · 组级筛选 HAVING".to_string(),
+            detail: format!(
+                "分组完成后再筛掉整组：{}。这里可以写 COUNT/SUM 等聚合条件，和 WHERE 的执行时机不同。",
+                having
+            ),
+        });
+    }
+
+    let projection = select
+        .projection
+        .iter()
+        .map(|item| format!("{item}"))
+        .collect::<Vec<_>>();
+    let distinct = if select.distinct.is_some() { "去重后" } else { "" };
+    steps.push(SqlPlainStep {
+        key: "select".to_string(),
+        title: if group_exprs.is_empty() {
+            "6 · 计算输出列 SELECT".to_string()
+        } else {
+            "6 · 计算输出列 SELECT（分组之后）".to_string()
+        },
+        detail: format!(
+            "{distinct}真正计算最终要展示的列：{}。注意 SELECT 并不是第一步执行，它发生在 FROM / WHERE / GROUP BY / HAVING 之后。",
+            if projection.is_empty() { "*".to_string() } else { projection.join("、") }
+        ),
+    });
+
+    if let Some(order_by) = &query.order_by {
+        if !order_by.exprs.is_empty() {
+            steps.push(SqlPlainStep {
+                key: "order".to_string(),
+                title: "7 · 结果排序 ORDER BY".to_string(),
+                detail: format!(
+                    "对 SELECT 计算出的结果排序：{order_by}。排序作用在最终输出列上，而不是原始表顺序。"
+                ),
+            });
+        }
+    }
+
+    if let Some(limit) = &query.limit {
+        steps.push(SqlPlainStep {
+            key: "limit".to_string(),
+            title: "8 · 截取结果 LIMIT".to_string(),
+            detail: format!("最后只取排序后的前若干行：LIMIT {limit}。它发生在排序之后。"),
+        });
+    }
+
+    // 易错点 1：LEFT/RIGHT JOIN 后在 WHERE 中过滤右表，会把外连接退化为内连接
+    if let Some(where_expr) = &select.selection {
+        let where_lower = format!("{where_expr}").to_lowercase();
+        for (name, label) in &right_table_names {
+            if where_lower.contains(name) {
+                warnings.push(SqlPlainWarning {
+                    title: "外连接可能被 WHERE 退化成内连接".to_string(),
+                    detail: format!(
+                        "你在 WHERE 里对右表 {label} 的列做了过滤。LEFT/RIGHT JOIN 先补空值，随后 WHERE 会把不满足条件的空行再次剔除，效果接近内连接。"
+                    ),
+                    suggestion: "如果希望保留左表全部行，请把右表过滤条件移动到 ON 子句，或显式允许空值（例如 IS NULL）。"
+                        .to_string(),
+                });
+                break;
+            }
+        }
+    }
+
+    // 易错点 2：SELECT * / 非分组列与 GROUP BY 冲突
+    if !group_exprs.is_empty() {
+        let has_wildcard = select.projection.iter().any(|item| {
+            matches!(
+                item,
+                SelectItem::Wildcard(_) | SelectItem::QualifiedWildcard(_, _)
+            )
+        });
+        if has_wildcard {
+            warnings.push(SqlPlainWarning {
+                title: "SELECT * 与 GROUP BY 同时出现".to_string(),
+                detail: "分组查询输出 * 会把未参与分组的普通列一起带出，开启严格分组检查时会被数据库拒绝，也容易误读聚合结果。"
+                    .to_string(),
+                suggestion: "只选择分组键与聚合列，例如 SELECT dept_id, COUNT(*) FROM ... GROUP BY dept_id。"
+                    .to_string(),
+            });
+        } else {
+            let group_text = group_exprs.join(",").to_lowercase();
+            let suspicious = select.projection.iter().find_map(|item| match item {
+                SelectItem::UnnamedExpr(Expr::Identifier(ident)) => {
+                    let col = ident.value.to_lowercase();
+                    if !group_text.contains(&col) {
+                        Some(ident.value.clone())
+                    } else {
+                        None
+                    }
+                }
+                SelectItem::ExprWithAlias {
+                    expr: Expr::Identifier(ident),
+                    ..
+                } => {
+                    let col = ident.value.to_lowercase();
+                    if !group_text.contains(&col) {
+                        Some(ident.value.clone())
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            });
+            if let Some(col) = suspicious {
+                warnings.push(SqlPlainWarning {
+                    title: "非分组列可能引发分组报错".to_string(),
+                    detail: format!(
+                        "SELECT 中直接输出了列 {col}，但它没有出现在 GROUP BY 里。严格分组模式下数据库会提示聚合列冲突。"
+                    ),
+                    suggestion: "把该列加入 GROUP BY，或用 MIN/MAX/ANY_VALUE 等聚合方式明确取值规则。"
+                        .to_string(),
+                });
+            }
+        }
+    }
+
+    let summary = if warnings.is_empty() {
+        format!(
+            "已按 MySQL 的真实执行顺序拆成 {} 个阶段。整体思路：先确定数据来源与关联，再逐行筛选、分组、组级筛选，最后才计算 SELECT 输出并排序截取。",
+            steps.len()
+        )
+    } else {
+        format!(
+            "已按 MySQL 的真实执行顺序拆成 {} 个阶段，并发现 {} 个值得留意的小坑。先看执行顺序，再看下方提醒，理解会更快。",
+            steps.len(),
+            warnings.len()
+        )
+    };
+
+    Ok(SqlPlainReport {
+        summary,
+        steps,
+        warnings,
+    })
 }
 
 /// 基于 sqlparser 词法流实现 SQL 一键美化（关键字大写、子句换行对齐、保留引号与注释）
@@ -957,5 +1318,33 @@ mod tests {
             formatted,
             "SELECT id, name\nFROM students\nWHERE note = 'hello;world'\nORDER BY id DESC\nLIMIT 10;"
         );
+    }
+
+    #[test]
+    fn test_analyze_sql_plain_execution_order_and_outer_join_warning() {
+        let report = analyze_sql_plain_sync(
+            "SELECT users.id, COUNT(*) FROM users LEFT JOIN orders ON orders.user_id = users.id \
+             WHERE orders.status = 'paid' GROUP BY users.id ORDER BY users.id DESC LIMIT 10",
+        )
+        .unwrap();
+        let keys = report.steps.iter().map(|s| s.key.as_str()).collect::<Vec<_>>();
+        assert!(keys.contains(&"from"));
+        assert!(keys.contains(&"join"));
+        assert!(keys.contains(&"where"));
+        assert!(keys.contains(&"group"));
+        assert!(keys.contains(&"select"));
+        assert!(keys.contains(&"order"));
+        assert!(keys.contains(&"limit"));
+        assert!(report.warnings.iter().any(|w| w.title.contains("外连接")));
+        assert!(!report.summary.is_empty());
+    }
+
+    #[test]
+    fn test_analyze_sql_plain_group_by_wildcard_warning_and_errors() {
+        let report =
+            analyze_sql_plain_sync("SELECT * FROM students GROUP BY class_name").unwrap();
+        assert!(report.warnings.iter().any(|w| w.title.contains("GROUP BY")));
+        assert!(analyze_sql_plain_sync("UPDATE students SET age = 1").is_err());
+        assert!(analyze_sql_plain_sync("SELECT 1; SELECT 2").is_err());
     }
 }

@@ -3,6 +3,30 @@
 
 !include "LogicLib.nsh"
 
+; Windows 11 风格清新浅色安装向导视觉配色与中文引导文案
+!define MUI_BGCOLOR "FFFFFF"
+!define MUI_TEXTCOLOR "1B1F24"
+!define MUI_HEADERIMAGE_RIGHT
+!define MUI_HEADERIMAGE_BITMAP_STRETCH AspectFitHeight
+!define MUI_WELCOMEPAGE_TITLE_3LINES
+!define MUI_WELCOMEPAGE_TITLE "欢迎使用 CueSQL 安装向导"
+!define MUI_WELCOMEPAGE_TEXT "CueSQL 是一款轻巧顺手的桌面数据库工作台。$\r$\n$\r$\n• 配置、历史与本地背景集中存放在安装目录 data/ 下，方便随手备份迁移$\r$\n• 支持安全沙盒防误删、可视化表编辑与表关系视图$\r$\n• 卸载或升级不会污染系统盘与注册表残留$\r$\n$\r$\n点击「下一步」选择安装路径（建议选择用户目录或普通磁盘子目录）。"
+!define MUI_DIRECTORYPAGE_TEXT_TOP "请选择 CueSQL 的安装文件夹。程序会把连接设置、查询历史与背景资源集中保存在该目录下的 data 文件夹内；为保证正常读写，请勿安装在磁盘根目录或 Program Files 中。"
+!define MUI_INSTFILESPAGE_FINISHHEADER_TEXT "安装完成"
+!define MUI_INSTFILESPAGE_FINISHHEADER_SUBTEXT "CueSQL 已准备就绪，配置与本地数据已安全保存于安装目录 data/ 下。"
+!define MUI_UNCONFIRMPAGE_TEXT_TOP "卸载程序将从您的计算机中移除 CueSQL。若为主动卸载，安装目录下的 data/ 数据文件夹与缓存也将一并清理（升级覆盖时会自动保留）。"
+!define MUI_UNFINISHPAGE_TITLE "卸载完成"
+!define MUI_UNFINISHPAGE_TEXT "CueSQL 已从您的计算机中安全移除，感谢您的使用。"
+
+!macro NSIS_HOOK_PREFINISHPAGE
+  !ifdef MUI_FINISHPAGE_RUN_TEXT
+    !undef MUI_FINISHPAGE_RUN_TEXT
+  !endif
+  !define MUI_FINISHPAGE_TITLE "CueSQL 已准备就绪"
+  !define MUI_FINISHPAGE_TEXT "CueSQL 已完成安装！$\r$\n$\r$\n现在就可以打开连接本地或远程数据库，也可以在设置中心切换外观主题、自定义背景与快捷栏布局。"
+  !define MUI_FINISHPAGE_RUN_TEXT "立即启动 CueSQL"
+!macroend
+
 Var CueOldInstDir
 Var CueOldVersion
 Var CueNormOldDir

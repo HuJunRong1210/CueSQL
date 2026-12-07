@@ -1,0 +1,539 @@
+/* CueSQL v3.0 Base Layer — 重置、焦点环、滚动条、动画与降级 */
+* {
+  box-sizing: border-box;
+}
+
+/* Win11 Fluent 键盘焦点环：仅作用于非表单文本输入类的交互控件，且排除 CodeMirror 编辑区内部 */
+:is(button, a, summary, [tabindex], input[type="checkbox"], input[type="radio"], input[type="range"]):not(.cm-content):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+:is(button, a, summary, [tabindex], input[type="checkbox"], input[type="radio"], input[type="range"]):focus:not(:focus-visible),
+.cm-editor [tabindex]:focus-visible {
+  outline: none;
+}
+
+/* Fluent 单层焦点样式：输入框与下拉框统一禁止外加 outline，避免点击出现双层边框 */
+input[type="text"],
+input[type="number"],
+input[type="password"],
+input[type="search"],
+textarea,
+select {
+  font-family: var(--sans);
+  outline: none;
+  transition: border-color var(--dur-fast) ease, background-color var(--dur-fast) ease;
+}
+
+input[type="text"]:focus,
+input[type="text"]:focus-visible,
+input[type="number"]:focus,
+input[type="number"]:focus-visible,
+input[type="password"]:focus,
+input[type="password"]:focus-visible,
+input[type="search"]:focus,
+input[type="search"]:focus-visible,
+textarea:focus,
+textarea:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+
+input[type="checkbox"] {
+  border-radius: var(--radius-xs);
+}
+
+select:focus,
+select:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+html {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  width: 100%;
+  overflow: hidden;
+  background: var(--bg);
+  font-size: calc(16px * var(--ui-scale, 1));
+}
+
+body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  width: 100%;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-ui, var(--sans));
+  font-size: 0.8125rem;
+  font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+}
+
+/* 顶部极细柔和环境指示线 */
+.env-top-hairline {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  z-index: 99;
+  pointer-events: none;
+  opacity: 0;
+  background: transparent;
+  transition: opacity var(--dur-mid) ease, background-color var(--dur-mid) ease;
+}
+
+:root[data-env-tag="green"] .env-top-hairline {
+  opacity: 0.65;
+  background: var(--env-green);
+}
+
+:root[data-env-tag="orange"] .env-top-hairline {
+  opacity: 0.82;
+  background: var(--env-orange);
+}
+
+:root[data-env-tag="red"] .env-top-hairline {
+  opacity: 0.94;
+  background: var(--env-red);
+}
+
+/* 信息密度驱动（紧凑 / 舒适 / 宽松） */
+:root[data-density="compact"] {
+  --density-pad-y: 3px;
+  --density-pad-x: 8px;
+  --density-tdv-pad-y: 3px;
+  --density-tdv-pad-x: 8px;
+  --density-tree-pad-y: 0.1875rem;
+  --density-tree-font: 0.75rem;
+}
+
+:root[data-density="comfortable"] {
+  --density-pad-y: 6px;
+  --density-pad-x: 11px;
+  --density-tdv-pad-y: 5px;
+  --density-tdv-pad-x: 10px;
+  --density-tree-pad-y: 0.3125rem;
+  --density-tree-font: 0.78125rem;
+}
+
+:root[data-density="spacious"] {
+  --density-pad-y: 9px;
+  --density-pad-x: 13px;
+  --density-tdv-pad-y: 8px;
+  --density-tdv-pad-x: 12px;
+  --density-tree-pad-y: 0.4375rem;
+  --density-tree-font: 0.8125rem;
+}
+
+:root[data-perf-tier="liquid"][data-custom-bg="off"] body,
+:root[data-perf-tier="liquid"]:not([data-custom-bg="on"]) body {
+  background: var(--liquid-canvas);
+}
+
+:root[data-perf-tier="liquid"] input:focus-visible,
+:root[data-perf-tier="liquid"] textarea:focus-visible {
+  box-shadow: 0 0 0 3px var(--accent-tint);
+}
+
+/* 全局自定义背景层与柔和可读性遮罩层（固定最底层，不拦截鼠标） */
+.app-bg-layer,
+.app-bg-scrim {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  display: none;
+}
+
+:root[data-custom-bg="on"] .app-bg-layer,
+:root[data-custom-bg="on"] .app-bg-scrim {
+  display: block;
+}
+
+.app-bg-layer {
+  background-color: var(--custom-bg-color, transparent);
+  background-image: var(--custom-bg-image, none);
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+}
+
+.app-bg-fade-layer {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+}
+
+.app-bg-scrim {
+  background: var(--bg);
+  opacity: var(--custom-bg-overlay, 0);
+}
+
+/* 终端独立视觉强化预设（仅作用于 SQL 输入区与结果/输出区，eco 档自动降级） */
+:root[data-terminal-weight="bold"] {
+  --terminal-font-weight: 600;
+}
+
+:root[data-terminal-effect="shadow"] {
+  --terminal-text-shadow: 0 1px 2px rgba(0, 0, 0, 0.24);
+}
+
+:root[data-theme="dark"][data-terminal-effect="shadow"],
+:root[data-theme="pure-black"][data-terminal-effect="shadow"] {
+  --terminal-text-shadow: 0 1px 3px rgba(0, 0, 0, 0.72);
+}
+
+:root[data-terminal-effect="glow"] {
+  --terminal-text-shadow: 0 0 8px var(--accent-tint);
+}
+
+:root[data-terminal-effect="contrast"] {
+  --terminal-font-weight: 600;
+  --terminal-letter-spacing: 0.015em;
+}
+
+:root[data-perf-tier="eco"][data-terminal-effect] {
+  --terminal-text-shadow: none !important;
+  --terminal-letter-spacing: normal !important;
+}
+
+:root[data-perf-tier="liquid"][data-exec-mode="ReadOnly"] body::before,
+:root[data-perf-tier="liquid"][data-exec-mode="Sandbox"] body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  background: radial-gradient(circle at 82% 0%, var(--mode-atmosphere), transparent 52%);
+}
+
+/* 局部独立暖色护眼滤镜：仅覆盖编辑器与结果/输出区，严禁阻挡鼠标与选区 */
+.eye-care-overlay {
+  display: none;
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  user-select: none;
+  z-index: 4;
+  background: var(--eye-care-bg);
+  mix-blend-mode: var(--eye-care-blend);
+}
+
+:root[data-eye-care="on"] .eye-care-overlay {
+  display: block;
+}
+
+.hidden {
+  display: none !important;
+}
+
+.text-muted {
+  color: var(--text-muted);
+}
+
+.text-xs {
+  font-size: 0.71875rem;
+}
+
+.mb-2 {
+  margin-bottom: 0.5rem;
+}
+
+.mt-2 {
+  margin-top: 0.5rem;
+}
+
+.spacer {
+  flex: 1;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* ==================== 全局统一细窄滚动条（无上下三角按钮 / 透明轨道 / 主题半透明滑块） ==================== */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--scrollbar-thumb);
+  border-radius: var(--radius-pill);
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--scrollbar-thumb-hover);
+}
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+/* 离场视觉替身轻量材质：整棵克隆树剥离实时高斯模糊，改用半透明实色底，降低连续切换的合成带宽 */
+.exit-clone-lite,
+.exit-clone-lite * {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+/* ==================== 全局滑块：已滑过轨道与滑钮 100% 绑定当前主题主色 ==================== */
+input[type="range"]:not(.cp-slider) {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  min-width: 0;
+  height: 1.25rem;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  cursor: pointer;
+}
+input[type="range"]:not(.cp-slider)::-webkit-slider-runnable-track {
+  height: 0.375rem;
+  border-radius: var(--radius-pill);
+  border: 1px solid color-mix(in srgb, var(--accent) 26%, transparent);
+  background: linear-gradient(
+    90deg,
+    var(--accent) 0 var(--range-progress, 50%),
+    color-mix(in srgb, var(--text) 12%, transparent) var(--range-progress, 50%) 100%
+  );
+}
+input[type="range"]:not(.cp-slider)::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 1rem;
+  height: 1rem;
+  margin-top: -0.3125rem;
+  border-radius: 50%;
+  border: 2px solid var(--surface-card);
+  background: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent-strong), 0 2px 5px rgba(0, 0, 0, 0.2);
+  transition: transform 120ms ease;
+}
+input[type="range"]:not(.cp-slider):hover::-webkit-slider-thumb {
+  transform: scale(1.12);
+  box-shadow: 0 0 0 1px var(--accent-strong), 0 2px 8px rgba(0, 0, 0, 0.26);
+}
+input[type="range"]:not(.cp-slider):active::-webkit-slider-thumb {
+  transform: scale(1.04);
+}
+
+/* 彻底隐藏原生数字输入框的上下微调箭头（深色主题下不再出现刺眼白块） */
+input[type="number"]::-webkit-inner-spin-button,
+input[type="number"]::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  appearance: none;
+  display: none;
+  width: 0;
+  height: 0;
+  margin: 0;
+}
+input[type="number"] {
+  -moz-appearance: textfield;
+  appearance: textfield;
+}
+
+/* 柔和无框内嵌微透键帽 */
+kbd {
+  padding: 2px 7px;
+  border: none;
+  border-radius: var(--radius-xs);
+  background: var(--surface-kbd);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 0.6875rem;
+}
+
+/* 统一 SVG 线宽 1.75 */
+svg.icon-stroke path,
+svg.icon-stroke rect,
+svg.icon-stroke circle,
+svg.icon-stroke ellipse,
+svg.icon-stroke line {
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* 轻量 Fluent 关键帧（120ms ~ 160ms） */
+@keyframes cuesql-spin {
+  to { transform: rotate(360deg); }
+}
+
+@keyframes fluent-modal-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96) translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes fluent-flyout-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes settings-panel-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes history-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes fluent-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes onboard-slide-next {
+  from {
+    opacity: 0;
+    transform: translateX(16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes onboard-slide-prev {
+  from {
+    opacity: 0;
+    transform: translateX(-16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes tab-content-in {
+  from {
+    opacity: 0.74;
+    transform: translateY(5px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes app-shell-in {
+  from {
+    opacity: 0.92;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+body.app-ready {
+  animation: app-shell-in 240ms var(--ease-fluent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    transition-delay: 0ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* 原生视图过渡：全主题统一 ::view-transition-new(root) 置顶 + 三档性能适配 */
+@keyframes cuesql-vt-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+::view-transition-old(root) {
+  z-index: 1;
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+::view-transition-new(root) {
+  z-index: 2;
+  mix-blend-mode: normal;
+  animation: cuesql-vt-fade-in 380ms var(--ease-fade) both;
+}
+
+:root[data-theme-ripple="on"]::view-transition-new(root) {
+  animation: none;
+}
+
+/* iOS 26 (Liquid Glass) 大容器与浮层面板 corner-shape: squircle 渐进增强 */
+@supports (corner-shape: squircle) {
+  dialog,
+  .cs-menu,
+  .cp-popover,
+  .cell-peek-popover,
+  .ctx-menu,
+  .more-dropdown,
+  .sidebar,
+  .main-pane,
+  .theme-card,
+  .perf-preview-card,
+  .update-toast,
+  .cm-tooltip-autocomplete {
+    corner-shape: squircle;
+  }
+}

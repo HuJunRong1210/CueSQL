@@ -1,6 +1,6 @@
 # CueSQL 开发进度交接单
 
-- 当前阶段：**`v2.1.1` 稳定性与 EXPLAIN UTF-8 安全加固版**（根治 EXPLAIN 中文注释/多字节字节切片闪退、`data/crash.log` 全局崩溃日志与 `hooks.nsh` UTF-8 BOM 修复）已就绪并触发双平台自动签名发布（31/31 单元测试通过）
+- 当前阶段：**`v3.0`（`feat/v3-workbench` 分支）已完成工作台全量重构、交互动效同轴收口、视觉与 NSIS 安装向导美化及自动化验收**（Windows / WebView2 唯一优先路线，暂缓 Linux 新特性适配）
 - 已完成：
   - 阶段一（V1.0 核心骨架）：`paths.rs`、`settings.rs`、`crypto.rs`、`env_check.rs`、`db_manager.rs` 基础连接/流式截断/强停、纯原生前端与离线 CodeMirror 6（`ui/vendor/codemirror-sql.bundle.mjs`）
   - 阶段二（V1.1 安全引擎与报错医生）：
@@ -43,7 +43,102 @@
       - `src-tauri/src/db_manager.rs`：新增 UTF-8 安全的 `skip_leading_sql_ws_and_comments` 与 `strip_ascii_keyword_ci`，彻底清除 `starts_with_keyword_ci`/`extract_explain_inner_sql`/`rewrite_explain_query`/`prepare_explain_plan` 中的裸字节切片 `&s[..n]` 及 `cols[0]`，修复前置中文注释 + `WHERE age >= 20` / `LIKE '张%'` / `JOIN` / `WITH RECURSIVE` 执行 EXPLAIN 闪退问题，新增 `test_explain_utf8_safety_and_value_decoding` 单测覆盖（31/31 通过）
       - `src-tauri/src/main.rs`：注册 `install_panic_hook`（`std::panic::set_hook`），将崩溃时间、源码位置与负载追加写入 `data/crash.log`（写失败静默忽略）
       - `src-tauri/nsis/hooks.nsh`：恢复并校验 UTF-8 with BOM（`EF BB BF`）编码以确保 NSIS 中文弹窗编译正确
+  - 阶段七（**`feat/v3-workbench` — CueSQL v3.0 工作台全面重构**）：
+    - **检查点 A（视觉重塑 + 对象浏览器完全体 + 可视化表数据视图）**：
+      - CSS 拆分为 `tokens.css` → `base.css` → `layout.css` → `components.css` → `views.css` 五层原生模块；建立 4 级表面层级、统一圆角/边框、`tabular-nums` 与 1.75 线宽 SVG；双默认主打主题「精致清爽浅色」与「现代深邃炭灰」并支持「跟随系统」（`system`），翻新「暖雾小猫」等主题保留透明底随动 C 字笑眼小猫元素与无 Windows 标题栏 Logo 设定
+      - `db_manager.rs` 改造为严格懒加载元数据架构（连接仅拉库名，展开库拉表/视图，展开表拉全量字段与索引）；左侧对象树支持顶部本地缓存实时过滤、单击选中/双击开表、悬停快捷操作与动态原生右键菜单（`context-menu.js`，边界自动防裁切 + 键盘导航）
+      - `workbench.rs` + `table-data-view.js` 实现多类型标签工作区（`sql`/`table-data`/`table-design`/`er-diagram`，中键关闭与标签右键菜单），表数据视图支持 `LIMIT N+1` 轻量分页、`TABLE_ROWS` 估算与按需精确 `COUNT(*)`、`KILL QUERY` 强停、PK / NOT NULL UK 安全门禁、BLOB/生成列/截断长文本禁改、脏单元格高亮、预览 Rust 生成 SQL 后执行与三态事务全联动
+    - **检查点 B（可视化表设计器 + 完整导入导出）**：
+      - `table-design-view.js` + `build_table_design_ddl`：网格化字段/索引编辑器 + 底部常驻 Rust 实时完整属性 `MODIFY COLUMN` / `CHANGE COLUMN` / `CREATE TABLE` DDL 预览与执行，杜绝属性静默清零
+      - `export-utils.js` + `modals-v3.js` + `StreamingSqlSplitter`：补齐 CSV / JSON / SQL / Markdown 多格式剪贴板与本地文件导出，支持 `.sql` 流式逐句解析执行（动态 `DELIMITER` 与遇错中止/继续策略）
+    - **检查点 C（Mock Data + 纯原生 SVG ER 图）**：
+      - `fetch_mock_table_context` / `execute_mock_data_insert` + `modals-v3.js`：智能跳过自增与生成列、`ENUM`/`SET` 合法抽样、外键父表采样与提示、500~1000 行分批插入与样本 SQL 预览
+      - `fetch_database_er_graph` + `er-diagram-view.js`：纯原生 SVG ER 拓扑图，支持节点布局、贝塞尔外键连线、节点拖拽、画布平移与滚轮居中缩放
+    - **工作台核心交互与全主题个性外观精修（P1 → P4）**：
+      - **平台策略决策**：自本轮起明确聚焦 **Windows（WebView2）** 作为唯一优先目标，暂缓 Linux 新特性适配，集中打磨桌面窗口、任务栏跳转、DPI 自适应与中文安装体验
+      - **Top-Layer 浮层体系与同心圆角 + 自研取色器**：`custom-select.js`、`context-menu.js`、`cell-peek.js`、`color-picker.js` 及 `#more-menu`/`#history-popover` 统一采用原生 `popover="manual"`（`inset: auto; margin: 0;`），在 `<dialog open>` 内打开时自动挂载至当前弹窗内防止被 `inert` 屏蔽；全局捕获实现分层 `Esc` 逐层关闭，父滚动/外点击收起并完成四向越界钳位；建立 `6~8 / 10~12 / 16~20px` 三阶同心圆角并以圆角三滑块 HSV 面板取代原生方角 `<input type="color">`
+      - **双重缩放与五档视口自适应**：严格维持根 `rem` + 系统 DPI 无干扰策略（零 CSS `zoom`），最小窗口尺寸调优至 `760×520` 并新增 `select_monitor_work_area` 外接屏拔出居中兜底；支持 `< 960px` 侧栏抽屉遮罩与渐进折叠顶栏、`< 760px` 编辑/结果双区 `120px` 最小高度保护与 `86vh` 弹窗限高、`>= 1600px` 宽屏阅读限宽
+      - **自定义背景透明防护、分档波纹切主题与人性化配方**：`settings.rs` 扩展 `ui_transparency` / `reading_protection`（默认保障 `52%` / `64%+` 可读底色）、`allow_full_transparency`（取消底线保护并显式警告）、`bg_overlay_opacity` 调整为 `0..80%`；主题热切换引入按档位适配的 `startViewTransition`（`liquid` 为基于点击坐标 `320ms` 扩散波纹、`balanced` 为 `200ms` 交叉淡入、`eco` 降至 `120ms` 并关闭模糊）；新增 4 套一键外观配方、低对比度/透明风险实时检测 +「一键优化可读性」、极简微提示与「清除背景 / 恢复默认字色 / 恢复全部外观默认」三级独立重置
+      - **五大工作效率增强与全量联动**：新增三档信息密度（`compact`/`comfortable`/`spacious`）、专注写码模式（`Ctrl+Shift+Z` / Dock / 命令面板 / `#zen-exit-pill` 退回并恢复侧栏）、四色连接环境（含 `orange`）与生产 `red` 库默认开启的 `auto_read_only`（连库后自动切只读并弹居中温和通知，可手动切换）、表格可选斑马纹（`table_zebra_stripes`）与悬停+双击长文/结构化内容速览浮层（`cell-peek.js`）、精选与自定义 UI/代码字体配置；同步打通 `#perf-preview-card`、`spatial-nav.js`、`Ctrl+K`、`F1` 速查手册与空态技巧轮播
+      - **Windows 任务栏 Jump List 与单实例唤醒 + 中文 NSIS 安装包优化（`windows_taskbar.rs`、`main.rs`、`tauri.conf.json`、`nsis/`）**：通过 Windows 系统任务栏接口注册「新建 SQL 查询」「打开设置中心」「显示 / 隐藏窗口」三大跳转任务并联动单实例管道与冷启动待执行动作消费；修复 `PROPVARIANT` 跨堆释放隐患；生成品牌侧边栏/顶栏位图完善 NSIS 简体中文向导视觉，延续受保护目录与根目录拦截、跨盘迁移与零残留卸载逻辑
+      - **全控件透明贯通、点击式主题胶囊与沉浸式 Dock 三态切换（第 2 轮 P1）**：
+        - 补全 6 处背景透明死角（顶栏连接胶囊/默认库定制下拉、状态徽章/三态滑块、激活查询标签、结果集过滤框、底部/左侧 Dock 胶囊）并统一配备 `1px` 自适应明暗轮廓描边；结果表与表数据视图粘性表头按 `--sticky-th-alpha-pct` 混合底色并叠加 `10px` 轻微磨砂防止滚动重影
+        - 顶栏最右主题/护眼胶囊取消悬停自动展开，改为点击展开「浅色 / 暗色 / 护眼」、点选后自动平滑收起（兼容外部点击与分层 `Esc`）；取消顶栏/结果区/Dock 硬分割线并启用底部/左侧 Dock 约 `2.7s` 空闲柔和淡化（`dock_idle_fade` 开关控制）及三布局边缘滑出/滑入动画编排（支持快速连点安全取消）
+      - **自主学习 AST 智能补全系统与全量联动（第 2 轮 P2）**：
+        - 新增 `completion_habits.rs` + CodeMirror 6 补全拦截层（`editor.js`）：后台非阻塞通过 `sqlparser` AST 提取 `db.table` / `db.table.column` / 关键词函数，联动 Tab/Enter/点击采纳上报，基于 7 天半衰期 Frecency 在作用域隔离与「精准前缀匹配永远优先于模糊匹配」约束下提升排序，并对显著常用条目渲染「常用」徽标；记忆防抖落盘至 `data/completion_habits.json`（每桶 800 条上限裁剪、卸载零残留），设置中心提供「智能记忆常用补全」开关与「清空补全习惯」
+        - 同步设置中心预览卡片（含 Dock 淡化/透明条）、`Ctrl+K` 命令面板、`spatial-nav.js`、`F1` 手册、空态 Tips 与文档
+      - **高刷 GPU 合成动效底座与统一浮层栈（第 3 轮 P1 → P3）**：
+        - **P1 底座落地**：新建 [motion.js](ui/js/motion.js) 统一 280Hz 合成动效内核（`runMotion`、`animateFlip`、`runViewTransition`、`animateHeight`/`animateModalHeight`/`animateDetailsToggle`、`createRafThrottled`）与 [overlay-manager.js](ui/js/overlay-manager.js) 统一浮层与展开栈（`aria-expanded` 单一状态源、LIFO `Esc`、模态内挂载与四边夹紧），并删除旧 `modal-motion.js`
+        - **P2 全量迁移与 280Hz 审计**：`dock.js`（点击式主题/护眼胶囊 + 三布局边缘滑出/FLIP + `dock_idle_fade`）、`ui.js`（零 `width` 重排侧边栏 `translate3d` 抽屉与主区补偿、沙盒/标签/Toast 动效、`mousemove` 合帧）、`custom-select.js`、`color-picker.js`、`cell-peek.js`、`context-menu.js`、`settings.js`、`feedback.js`、`modals-v3.js`、`onboarding.js`、`updater.js`、`er-diagram-view.js` 全部迁入统一底座，彻底清除 `void offsetWidth` 与 `transitionend` 状态锁；5 份 CSS 清除 `width`/`padding`/`grid-template-columns`/`box-shadow` 过渡，`liquid` 模糊度限幅 `15px`，为 `.cm-host` 添加 `contain: layout style`、`.result-table-wrap`/`.schema-tree` 添加 `contain: layout style paint`
+        - **P1→P2 顶栏三段式、唯一「更多」菜单、渐变自定义槽位与 iOS 26 圆角/优雅动效**：
+          - 顶栏重构为严格左（运行/连接/默认库/三态分段/沙盒提交回滚）- 中（`flex: 1 1 0%` 动态居中通知胶囊）- 右（仅经典顶栏显示的工具组）三段式，移除顶栏主题胶囊与独立断开按钮，保留唯一「更多功能 (···)」入口并将 `[浅色 | 暗色 | 护眼]` 直点条与红色「断开连接」（含沙盒未提交确认）收编入菜单
+          - 背景「渐变色彩」新增第 5 枚「自定义」槽位、起止色「互换」按钮及 `settings.rs` 向后兼容持久化记忆（`bg_gradient_custom_start`/`end`/`angle`），补齐 4 个背景面板单行引导语
+          - 全局回归 iOS 26（Liquid Glass）圆角体系（`--radius-pill: 999px` 全圆胶囊 + `--radius-lg: 24px` + `corner-shape: squircle` + `--radius-md: 14px`/`--radius-sm: 8px` 同心内圆角），并全局放缓动画时长至 `240–560ms` 苹果优雅曲线；同步更新 [ARCHITECTURE.md](ARCHITECTURE.md) 与 [ui-audit.mjs](scripts/ui-audit.mjs)
+        - **四层统一表面透明度派生体系**：重构 [tokens.css](ui/css/tokens.css)、[settings.js](ui/js/settings.js) 与全部 4 份 CSS，建立 `L1`（骨架控制 `--surface-l1`）→ `L2`（主工作区/空状态小贴士/`<kbd>` `--surface-l2`/`--surface-l2-card`/`--surface-kbd`）→ `L3`（弹窗与浮层 `--surface-l3` + 轻柔 `--dialog-backdrop-bg`）→ `L4`（嵌套子卡片与控件 `--surface-l4`）四层派生体系，彻底消除实色贴片；在 [ui-audit.mjs](scripts/ui-audit.mjs) 新增硬编码纯白/纯黑卡片背景扫描并通过全量验收
+        - **UI 一体化与交互动画精修**：修复 `eco` 档左侧 Dock 裁切实现三档布局几何同源；重构空状态与「实用小贴士」为无框纯文字浮印风（合并顶部提示行、柔和无框键帽、语义圆点与修正位置文案）；修复 `.cs-menu` 外框 `overflow: hidden` + `.cs-menu-scroll` 内滚动实现四角对称圆润；为三态分段器植入 `260ms` WAAPI 滑动胶囊并补齐壁纸淡变、设置切换、标签 FLIP、专注模式三边同步退场及小贴士/执行计划淡变 5 处全链路动画
+        - **全刷新率同构不同质重构、5 项 `liquid` 旗舰光学特效与 Dock 根治**：砍掉 `eco`/`balanced` 全部动画与几何禁用分支，三档共享统一 WAAPI/rAF（60Hz–280Hz+ 自适应）旗舰曲线、圆角与全主题 `560ms` 圆形波纹热切，仅在材质层区分；[custom-select.js](ui/js/custom-select.js) 升级为 WAAPI 按 `transform-origin: top/bottom` 展开，`<dialog>` 补齐遮罩淡入；为 `liquid` 档补齐 5 项旗舰光学特效；以 `.cuesql-dock-rail` 物理 Flex 居中轨道与 `syncDockState` 同状态幂等守卫彻底根治左侧 Dock 裁切与保存消失问题；在 [ui-audit.mjs](scripts/ui-audit.mjs) 新增 JS 禁止按档位分支动画规则并通过全量验收
+      - **第 4 轮界面收口（结构动效 / 背景模式 / 全主题控件统一）**：
+        - **背景 4 模式点击与高度动效**：修复 `animateViewportHeight` 引用未定义缓动常量导致的点击静默失效；4 个分段按钮补充显式 `pointer-events` 层级（高亮滑块 `pointer-events: none`），切换高度完全复用「意见反馈」弹窗的 `animateHeight` 测量/WAAPI 过渡，设置滚动容器固定 `overflow-anchor: none`，无上飘位移与下方字体区抽搐
+        - **结构分栏零过冲**：`motion.js` 新增 `EASE_STRUCTURAL`（`cubic-bezier(0.25, 1, 0.5, 1)`）与 `360ms` 结构时长；侧边栏展开/收起与主工作区补偿改为同帧对称 `translate3d`，位移量精确等于侧栏宽度 + 分栏条宽度，动画终点与最终布局坐标一致，消除命令框/输出框二次重排弹跳；Dock ↔ 顶栏切换中的结构 FLIP 同样改用无过冲曲线
+        - **Dock 三档动画找回**：`syncDockState` 先读取 `data-dock-position` 实际渲染旧值再合并状态；新增 `dockChoreoActive` 编排标记，设置中心即时预览触发的同状态 `activeKeys` 同步不再误取消正在播放的进退场动画，底部/左侧/经典顶栏连续切换完整播放
+        - **全主题控件统一**：背景模式激活态改为「主题浅 tinted 底 + `var(--accent)` 加粗文字 + 1px 主题主色描边」，浅色主题文字清晰；编辑器/结果表字号由数字框改为 `12–22px` 滑块（双点重置 15px），全部滑块进度填充与滑钮绑定 `var(--accent)`/`var(--accent-strong)`；`base.css` 顶层统一 6px 无三角按钮半透明滚动条、隐藏数字输入微调箭头，`cargo test` 45/45 与 `ui-audit` 全绿
+      - **第 5 轮交互收口（双轨 Dock / 安全区浮层 / 分裂运行胶囊 / 三项学习功能）**：
+        - **退场 + 进场双轨并行**：Dock ↔ Dock 时先克隆旧位离场替身向旧屏幕边界滑出（340ms），真实新 Dock 以 `fill:"both"` 从新边界弹出（380ms）；Dock ↔ 经典顶栏时替身退场、保留控件 FLIP 让位（420ms）与工具图标 15ms 错峰下弹；连点中断同步清理替身。所有浮层关闭统一 `scale(0.95)` + 反向 6px + 220ms 退场后再隐藏
+        - **浮层全窗口安全区**：`overlay-manager.js` 统一读取标题栏底边、底部 Dock 顶边与左侧 Dock 右边并预留 12px；底部 Dock 浮层强制在其正上方、左侧 Dock 浮层强制在其右侧；所有浮层动态 `maxHeight = safeBottom - safeTop`，外框圆角完整、内部 6px 细滚动条可滚，彻底消除历史/更多菜单底边截断
+        - **「▶ 运行 | ▾」一体式分裂胶囊**：单绿色 iOS 26 胶囊 + 1px 白色细分隔线，主体直接运行、右侧 ▾ 打开 7 项运行菜单（当前/全部/仅选中/格式化/EXPLAIN/大白话拆解/KILL QUERY）；「更多功能」移除重复的 EXPLAIN 与格式化
+        - **结构分栏零补偿单轨过渡**：删除 `.main-pane` 全部 `translate3d` 补偿，改为仅侧栏外层宽度 340ms 单调曲线过渡，内部容器锁定固定宽度、外层 `overflow:hidden` 裁切，分隔条同步 4px ↔ 0，右侧命令框与结果表单向平移、零回弹收尾
+        - **顶栏通知细腻动效**：旧文案上移 8px/160ms 淡出、新文案下方 8px/260ms 浮入，胶囊宽度随文案呼吸；成功/告警/沙盒进入触发 420ms 语义光晕层
+        - **三项学习功能**：`analyzer::analyze_sql_plain` AST 大白话执行顺序拆解（含外连接退化/分组列冲突提醒）与玻璃浮层；沙盒 UPDATE/DELETE/INSERT 前后行级 `SandboxChange` 采集、`get_sandbox_changes` 与提交前 Diff 确认；`Ctrl+L` 新增 SQL 错题本分段页，本地持久化频次/最近语句/原因/建议并支持两步清空；`cargo test` 与 `ui-audit` 全绿
+        - **第 6 轮布局动画收口（Dock 互切 / 侧栏裁切）**：
+          - **底部 ↔ 左侧 Dock**：移除 `animateFlip` 对主工作区与侧栏的 `translate3d` 补偿；主工作区只通过单一 `padding-left` 轨道（8px → 68px，340ms，`cubic-bezier(0.25, 1, 0.5, 1)`）让位，命令框单向平滑移动、零左右回弹；左侧 Dock 固定 `left:12px`，工作区左留白固定 68px，与侧栏开合解耦，保持 6px 舒适间距。
+          - **侧栏竖线残影与两段式空白停顿**：改为同帧 FLIP 刚性锁步——收起前克隆纯视觉离场层（`z-index:70`，位于左侧 Dock `85` 之下、主工作区之上），同一同步栈内立即提交 0 宽收起布局，再以 `300ms / cubic-bezier(0.25, 1, 0.5, 1)` 双轨播放「克隆层左移淡出 + 主工作区 `translate3d(deltaX→0)`」；展开时同帧提交完整宽度占位，侧栏与主工作区从同一负向 `deltaX` 同步推开。固定宽度 `.sidebar-inner` 保证树文字零折行，分隔条改为 0 宽覆盖细线、工作区 `gap:0`，侧栏右缘与主区左缘全程 0px 紧贴；收起后 `display:none + visibility:hidden`，零竖线残影、零结束瞬跳。
+          - `ui-audit.mjs` 新增同帧 FLIP、300ms 无过冲双轨、固定 68px 左留白、`.sidebar-inner` 固定宽度、0 宽分隔条与 `gap:0` 的契约检查。
+      - **第 7 轮专注写码与胶囊主题同步**：
+        - **运行胶囊主题化**：`▶ 运行 | ▾` 背景/文字/悬停/按压全部改为 `--btn-primary-bg/fg/hover/active` 与 `--accent-contrast` 主题令牌，分割线取对比色半透明，`liquid` 光晕使用主题 `--accent-tint`；七套主题与设置实时预览均同步变色。
+        - **专注模式真正全屏**：仅保留标签栏与编辑器；顶栏、侧栏、分隔条、结果区、结果分隔条与 Dock 轨道全部退出布局；工作区 `padding/gap` 归零，主区 100% 铺满，编辑器纵向 flex 填满剩余高度；底部/左侧/顶栏三种布局下均释放 Dock 预留。
+        - **同帧 FLIP 进退场**：进入前克隆顶栏/侧栏/结果/Dock 离场层并记录主区矩形，同帧提交全屏布局后，克隆层向四边滑出淡隐、主区以 `dx/dy/sx/sy` 320ms 无过冲铺满；退出同帧恢复侧栏/结果/原 Dock 状态并反向滑回归位，结束 `requestMeasure()`。
+        - **8px 边缘呼出**：专注模式上边缘呼出 fixed 顶栏、下/左边缘按 Dock 布局呼出对应悬浮 Dock，覆盖不挤压布局；指针在面板内或任一子浮层打开时锁定，离开 320ms 防抖后 260ms 滑出；Esc 按「浮层 → 临时控制层 → 退出专注」LIFO 执行。
+        - `ui-audit.mjs` 新增专注全屏布局、同帧 FLIP、8px 边缘呼出、浮层锁定与运行胶囊主题令牌契约检查。
+      - **第 8 轮工作台等距卡片与顶部悬浮栏**：
+        - **统一卡片间隙**：新增 `--workbench-gap:10px`；窗口四周、顶部栏与工作区、侧栏与主区、编辑区与结果区全部统一 10px；侧栏/主区/结果区/顶栏统一 `--radius-panel` 圆角、`--border-subtle` 细边与卡片阴影。
+        - **分隔条居中**：左右分隔条改为 10px 透明间隙热区，视觉指示线始终居中并仅悬停/拖拽显示；上下分隔条同步改为 10px 居中覆盖线；侧栏收起 FLIP 位移自动计入「侧栏宽度 + 间隙」，保持零空白停顿。
+        - **顶部悬浮卡片**：顶部栏取消通栏贴边，改为 10px 外边距的圆角卡片；eco 实色、balanced 轻描边、liquid `blur(12px) saturate(145%)` + 镜面高光；保留 `data-tauri-drag-region` 与控件 `no-drag`。
+        - **三段式防溢出**：左区可收缩、连接文本省略、右区在 Dock 模式彻底隐藏；通知槽弹性占满剩余宽度，通知胶囊宽度动画按 `Math.min(naturalWidth, slot.clientWidth)` 钳制，沙盒通知在三种布局下均不被推出卡片。
+        - 专注模式同步改为四周统一 10px 圆角悬浮外边距；边缘呼出顶栏同样为 10px 内缩悬浮卡片。
+      - **第 9 轮性能与「快速连点打断重播」专项精修**：
+        - **通道化打断重播引擎（`motion.js`）**：新增按通道（`runMode` / `focusMode` / `dockLayout` / `sidebar` / `notice` / `overlay:<id>`）注册的 `generationToken` + `activeAnimations` + `activeClones` 台账；统一 `interruptAndReplay` 协议——第 0 帧递增令牌使旧异步回调全部失效、先经 `getComputedStyle` 读取被打断元素的实时插值 transform/opacity 再取消旧动画、新 WAAPI 动画从被打断的视觉状态无缝续播；同状态反馈动画支持 `replayFrom:"start"` 从第 0 帧干净重播；`runMotion` 结算时校验令牌，过期动画静默清理不再触发 `onFinish` 副作用。
+        - **离场替身单实例抢占 + 轻量材质**：`preemptChannelClones` / `trackChannelClone` 保证每通道至多 1 个离场克隆（新建前先取消并移除旧克隆），侧栏/专注/Dock 连点零克隆堆积；`stripCloneGlass` 为克隆树挂 `.exit-clone-lite`（`base.css` 强制剥离 `backdrop-filter`，透明底自动补 `--surface-l3` 半透明实色），连续切换合成带宽大幅下降。
+        - **零阻塞即时响应**：三态模式切换与 `Ctrl+Shift+Z` 专注模式第 0 帧乐观提交视觉（分段胶囊、沙盒按钮组、安全 UI 同步先行），Rust/MySQL IPC 走 Latest-Wins 序号门控（过期响应直接丢弃，失败按当前序号回滚）；红库确认与沙盒脏数据决策两类拦截仍先弹确认再切换；外观类 `save_settings` 持久化统一 300ms 防抖 + 在途守卫 + 挂起补写 + `pagehide` 兜底刷写，显式弹窗保存仍即时。
+        - **顶栏通知读写帧隔离**：`crossSlideNoticeText` 合并进 rAF，先读（`clientWidth` / 实时宽度）后写（钉住宽度、换文案），下一帧再测自然宽度并以 `interruptAndReplay` 续播宽度呼吸，切换帧零强制同步布局、零宽度闪跳；语义光晕同状态可干净重播。
+        - **历史完整弹窗即时打开**：首帧即挂载前 40 条（DocumentFragment 单批），其余 `requestIdleCallback`（rAF 兜底）80 条/批渐进渲染并带打开代数守卫；列表容器自首帧起恒为 `overflow-y:auto + scrollbar-gutter:stable`，条目 `content-visibility:auto + contain-intrinsic-size:58px`，弹窗本体固定高度 + 220ms 纯 GPU（`translate3d(0,8px,0) scale(0.985)` + opacity）入场，滚动条第 0 帧在场、批渲染零几何抖动。
+        - 视觉连续性统一「先取活体状态再取消」：专注进退场、侧栏 FLIP、Dock 编排、浮层开合均先捕获实时矩形/透明度/插值再取消旧动画，克隆按捕获视觉矩形落位（恒等 transform 防二次偏移）；`node scripts/ui-audit.mjs`（24 JS + 5 CSS）与 `cargo check` 全部通过、零新增违规。
+      - **第 10 轮全局降载、悬浮抽屉侧栏、单层结果卡、垂直 Ticker 通知与后端原子落盘**：
+        - **渲染管线降载与休眠**：剥离 `.sidebar`、`.tab-item.active`、`.empty-cat-tray`、`.result-table th`/`.tdv-table th` 与 `balanced` 预览条全部 `backdrop-filter`，仅 `liquid` 小面积浮层保留轻量磨砂；统一 `cubic-bezier(0.25, 1, 0.5, 1)` 单调无过冲曲线；`.editor-pane`/`.result-pane`/`.schema-tree` 启用 `contain: layout paint style`；[dock.js](ui/js/dock.js) 接入 `visibilitychange`/`blur` 后台休眠停表。
+        - **三项结构与视觉缺陷根治**：侧边栏重构为方案 B 独立悬浮圆角抽屉（`position: absolute; 240ms translate3d/opacity`，主区 0px 位移零重排，点击外部与 `Esc` 收起）；移除 `.main-pane` 外框与 `.result-toolbar`/`.result-table-wrap` 底色，由 `.result-pane` 单层绘制并裁切圆角消除双弧月牙缝隙；顶栏通知废除 `notice:width` 宽度测量，改为 `26px` 固定单行垂直滚动 Ticker（`200ms`，最多 2 个行节点）。
+        - **虚拟滚动与 Rust 原子落盘/DDL 缓存**：[ui.js](ui/js/ui.js) >60 行查询结果启用原生虚拟滚动 + `tbody` 事件委托，关闭标签释放引用与实例；[paths.rs](src-tauri/src/paths.rs) 新增 `atomic_write_bytes`（`.tmp.<pid>` + `sync_all()` + `rename`）统一接入配置、连接、历史、习惯与总结导出；[analyzer.rs](src-tauri/src/analyzer.rs) + [db_manager.rs](src-tauri/src/db_manager.rs) 基于 `sqlparser` AST 实现 DDL 自动失效内存元数据缓存；[Cargo.toml](src-tauri/Cargo.toml) 收敛 `[profile.release]` 为 `lto = "thin"`。
+      - **第 11 轮架构定型、清除专注模式、右侧 Dock 迁移、侧栏图钉双态与 7 主题渐变联动**：
+        - **彻底删除专注写码模式**：移除 Dock、经典顶栏、更多功能菜单、`Ctrl+K`、快捷键、`Ctrl+Shift+Z` 与 `ui/css/` / `ui/js/` 中全部 `zen-mode` / `focusMode` / `#zen-exit-pill` 逻辑与样式；补充经典顶栏右侧 `#btn-toggle-sidebar` 按钮并与 `Ctrl+B` / 激活态联动。
+        - **顶栏通知防重影与编辑卡片一体化**：[ui.js](ui/js/ui.js) `applyNoticeText` 每次推入新通知前同步 `.remove()` 全部 `[data-exiting="true"]` 节点，`onfinish`/`oncancel` 均强制清理旧行，彻底根治文字重叠；[index.html](ui/index.html) 与 [layout.css](ui/css/layout.css) 将 `.tabbar-wrap` 收编入 `.editor-card` 单层圆角卡片内。
+        - **右侧 Dock 迁移与防遮挡安全通道**：[settings.rs](src-tauri/src/settings.rs)、[dock.js](ui/js/dock.js)、[overlay-manager.js](ui/js/overlay-manager.js) 与 CSS 将 `left` Dock 全面迁移至 `right`（兼容旧 `"left"` 自动转 `"right"`）；右侧 Dock 改为 `height: auto` 紧凑包裹 + 极矮窗限高滚动，浮层向左锚定展开（`dockLeft - 12px`）、Tooltip 在左侧弹出；常规模式下 `.workspace` 在底部（`+58px`）与右侧（`+62px`）预留安全通道。
+        - **侧栏方案 A 与 7 主题渐变预设联动**：[index.html](ui/index.html) 侧栏标题栏新增图钉 `#btn-pin-sidebar`（持久化 `sidebar_pinned`），支持悬浮抽屉（默认）与左侧静态停靠（零 FLIP 推挤，仅 `120ms` 淡入）双态切换；移除 `system` 主题（旧配置自动回退 `light`），为 7 套主题内置专属低饱和渐变预设并持久化 `gradient_follow_theme`。
+        - **顶栏工具对齐、Dock 冷却锁与新手教程定框**：[index.html](ui/index.html)、[dock.js](ui/js/dock.js) 与 [ui.js](ui/js/ui.js) 将经典顶栏 `.toolbar-dock-managed` 补齐并与 Dock 9 项动作/状态机统一（新增 `#btn-er-diagram`、`#btn-import-export`、`#btn-settings-top` 并统一委托至 `triggerDockAction`）；[dock.js](ui/js/dock.js) 新增 `tryAcquireDockSwitchLock(280)` 冷却锁防止连点切换卡顿；[views.css](ui/css/views.css) 与 [onboarding.js](ui/js/onboarding.js) 将新手教程固定为 `min(660px, 92vw) × min(490px, 86vh)` 外框与 `160ms` 纯内容区切换。
+        - **顶栏/Dock 切出降载、输出框 GPU 收缩、标签居中与空状态排版**：[dock.js](ui/js/dock.js) 对「经典顶栏 ↔ Dock」切换改为 `.toolbar-dock-managed` 单组 `160ms` 轻量 `opacity + translate3d` 过渡，切换底部 Dock 时为 `#result-pane` 增加 `220ms` 纯 GPU `translate3d` 伪位移收缩衔接（`dock:result-shift`）；[layout.css](ui/css/layout.css) 将标签胶囊与 `+` 按钮在 `38px` 标签栏内 `align-self: center` 严格垂直居中；[views.css](ui/css/views.css) 与 [ui.js](ui/js/ui.js) 放宽空状态提示区间距（`16px` 头尾间距、`11px` 列表间距、`1.72` 行高）并按标签去重错开、清理过期词条。
+        - **查询标签自动编号与关闭重排**：[state.js](ui/js/state.js) 与 [ui.js](ui/js/ui.js) 为标签增加 `isCustomTitle` 标记（重命名非空置 `true`、清空置回 `false`），新建查询自动分配最小未占用 `查询 N`（`getNextAutoQueryTitle`），关闭标签后按顺序将所有未自定义 SQL 标签重排为 `查询 1`、`查询 2`…（`renumberAutoQueryTabs`）。
+        - **顶栏动效/圆角统一、反馈框限高与打包核验**：[dock.js](ui/js/dock.js) 将顶栏切换对齐至 `340ms` 退场 / `380ms` 入场 + `EASE_STRUCTURAL`；[layout.css](ui/css/layout.css) 统一 `.toolbar` 内部全部按钮、库选择器、分段与状态徽标为 `var(--radius-pill)`；[views.css](ui/css/views.css) 为 `.fb-textarea` 增加 `min-height: 96px` 与 `max-height: min(280px, 36vh)`；核验 [tauri.conf.json](src-tauri/tauri.conf.json)、[Cargo.toml](src-tauri/Cargo.toml) 与 [hooks.nsh](src-tauri/nsis/hooks.nsh) 发布打包与 `data/` 安全卸载钩子就绪。
+        - **顶栏消息框左移、全局圆角统一、窗口拖拽优化与预打包清理**：[dock.js](ui/js/dock.js) 切入经典顶栏时为 `.toolbar-center-notice` 增加 `380ms` 向左平滑归位（`dock:top-notice` `translate3d(18px,0,0) → 0`，与内部 Ticker 完全隔离）；[components.css](ui/css/components.css) 将菜单项圆角对齐同心 `var(--radius-md)`；[ui.js](ui/js/ui.js) 将两路 `window.resize` 监听合并为单一 `createRafThrottled` 通道并严格执行 `clampWorkspaceSplitters` Read-Then-Write 零回流；[Cargo.toml](src-tauri/Cargo.toml) 将 `tokio` 由 `full` 收敛为 `["rt-multi-thread", "macros", "sync", "time", "net"]`。
+        - **窗口缩放白框、行号错位与底部文字线性修复**：[settings.rs](src-tauri/src/settings.rs) 与 [main.rs](src-tauri/src/main.rs) 为 WebView 宿主设置随主题同步的 `background_color`，[base.css](ui/css/base.css) 为 `html` 同步设置 `background: var(--bg)` 消除缩放白框；[layout.css](ui/css/layout.css) 与 [ui.js](ui/js/ui.js) 将 `.editor-pane`/`.cm-host` 收口为 `flex` + `min-height: 0` 并在 `onWindowResize` 合帧调用 `requestEditorMeasure()`，将 `@media (max-height: 760px)` 修正为作用于 `.editor-card` 修复行号错位；移除 `1600px` 断点对 `.empty-query-hint` 的突变居中使横向拖拽线性平滑。
+        - **设置中心禁止点击遮罩误关闭**：[settings.js](ui/js/settings.js) 移除 `#dlg-settings` 的遮罩点击关闭监听（`ev.target === $("dlg-settings")`），仅保留显式关闭按钮（取消 / `×`）与 `Esc` 键关闭，防止调节主题、背景、Dock 或缩放时误点空白区退出设置面板。
+        - **设置面板零位移、护眼模式重调与圆形 Logo**：[views.css](ui/css/views.css) 与 [settings.js](ui/js/settings.js) 将 `.settings-layout` 左侧栏锁定为固定 `11.25rem`、移除 `animateFlip` 与重复 CSS 面板动画并改用 `160ms` 轻量 `opacity` + `4px` 纵向归位，消除打开/切换右侧设置面板位移；[tokens.css](ui/css/tokens.css) 重调浅色（低蓝光温润米绿纸感）与暗黑/纯黑（暖炭灰低眩光 + `normal` 柔和滤镜）护眼色阶；[views.css](ui/css/views.css) 与 [components.css](ui/css/components.css) 统一将 `.about-logo`、`.onboard-icon-wrap`、`.empty-cat-tray` 与 `.dock-brand-emblem` 收口为 `border-radius: 50%` 圆形视觉。
+        - **钉住侧边栏主体右移动画对齐 Dock 切换**：[ui.js](ui/js/ui.js) `#btn-pin-sidebar` 切换停靠/取消固定时，通过 `animatePinnedMainShift` 在同帧内以纯 GPU `translate3d` 衔接 `.main-pane` 水平位移（`380ms`、`EASE_STRUCTURAL`，与 Dock 切换完全统一），支持连续点击中途打断顺接并保持 `300ms` 防抖落盘。
+        - **命令框居中联动与 NSIS 安装向导美化**：[dock.js](ui/js/dock.js) 切换右侧 Dock 时同帧衔接 `.main-pane` 水平中心纯 GPU `translate3d`（`380ms`、`EASE_STRUCTURAL`，零 `scaleX` 与零同步回流）；[hooks.nsh](src-tauri/nsis/hooks.nsh) 补齐 Win11 浅色 NSIS 向导标题三行、顶栏位图自适应及安装/卸载完成页中文引导文案并严格保留 `data/` 迁移与安全卸载钩子。
+        - **动画降速与位移幅度收敛**：统一将交互与面板过渡时长收敛至稳重的 `260ms~320ms` 区间（保持 `dock.js` 340/380ms 双轨），并明显收小各处 `translate3d` 幅度（`.main-pane` 居中/侧栏钉住阻尼至 `±14px`/`±16px`、输出框伪位移 `±14px`、通知 Ticker `±8px`、侧栏抽屉 `-18px`、新建标签 `-6px`、下拉/设置/引导 `2~6px`），彻底消除弹跳与冲撞感。
+        - **同轴同步与整体动画速率对齐**：[dock.js](ui/js/dock.js) 将 `.main-pane` 居中补偿、`dock:top-notice`、`dock:top-group` 与 `dock:enter` 全链路对齐至同频 `380ms` `EASE_STRUCTURAL` 并恢复精确中心对齐（消除第 0 帧先收缩后位移的断层），`dock:result-shift` 同步为 `320ms`；[ui.js](ui/js/ui.js) `animatePinnedMainShift` 改为基于 `.main-pane` 水平中心点的同帧同轴 `340ms` 同步衔接（与 `sidebar:pin-fade` 同频），[layout.css](ui/css/layout.css) `.sidebar.hidden` 初始位移对齐 `-18px` 消除抽屉开合跳变。
+        - **根除轻微弹跳专项修复**：[tokens.css](ui/css/tokens.css) 将 `--ease-spring` 由过冲曲线 `cubic-bezier(0.22, 1.08, 0.36, 1)` 修正为无过冲 `cubic-bezier(0.25, 1, 0.5, 1)` 并收敛 [components.css](ui/css/components.css) `center-notice-pop` 幅度；[dock.js](ui/js/dock.js) 与 [ui.js](ui/js/ui.js) 清除 `getBoundingClientRect()` 与 `liveTransform` 重复累加位移及 `interruptAndReplay` 覆盖 FLIP 起点的问题（先读含实时插值的视觉矩形 → 取消旧动画 → 提交布局 → 直接 `runMotion` 顺接），彻底消除连点折返与终点轻微弹跳。
+        - **对照左边收缩复刻动画并联动右侧 Dock**：[ui.js](ui/js/ui.js) `animatePinnedMainShift` 与 [dock.js](ui/js/dock.js) `dock:main-center` 直接复用左侧抽屉 `sidebar:drawer` 的纯 GPU 小幅度同向收束机制（`280ms EASE_STRUCTURAL`、`±16px`/`±12px`、先取实时插值再取消顺接，彻底摒弃推动静止边缘的 FLIP 数学）；右侧 Dock 进退场同步调整为 `18px` / `280ms`（镜像左侧 `-18px` / `280ms`），与主容器同频顺滑、不抢戏不拖尾。
+        - **动画速率对齐 Dock 栏收缩速度**：在保持小幅度零弹跳位移（`±12~18px`）的基础上，将 [dock.js](ui/js/dock.js) `dock:main-center`/`dock:result-shift`/右侧 Dock 进退场与 [ui.js](ui/js/ui.js) `sidebar:pin-main`/`sidebar:pin-fade`/`sidebar:drawer` 统一放慢并对齐至 Dock 标准节奏（收缩退场 `340ms`、入场展开 `380ms`、`EASE_STRUCTURAL`）。
+        - **完整复刻 Dock 切换编排**：[ui.js](ui/js/ui.js) `animatePinnedMainShift` 与 [dock.js](ui/js/dock.js) `dock:main-center` 直接复刻 `dock:enter` 的 `fill: "both"` + 通道令牌守卫 `anim.cancel()` 收尾与帧内 `requestEditorMeasure()` 前置机制，配合右侧 Dock 贴边 `18px / 380ms`（退场 `340ms`），彻底消除终点闪动与手感割裂。
+        - **v3.0 文档与仓库同步**：更新 [README.md](README.md)、[ARCHITECTURE.md](ARCHITECTURE.md) 与 [PROGRESS.md](PROGRESS.md) 汇总 `v3.0` 大版本工作台、同轴无弹跳动效、视觉品牌统一、NSIS 美化与核心存储底座特性，完成全量 CLI 校验并提交推送至 GitHub。
 - 待确认 / 尚未落地项：
-  - 等待 `v2.1.1` GitHub Actions 构建完成后，验收双平台安装包与 `latest.json` 更新清单，并在真实数据库下复测带中文注释的 EXPLAIN 性能体检。
-- 当前卡点：无（31/31 单元测试全绿）
-- 下一步：在 https://github.com/HuJunRong1210/CueSQL/actions 确认 `v2.1.1` 双平台构建与自动 Release 发布成功
+  - 真机连接 MySQL 8.4 / 26.7+ 对表数据编辑、表设计器 `ALTER`、`.sql` `DELIMITER` 大脚本及 ER 图完成手测验收，并在本地手动打包生成 Windows NSIS 安装包。
+- 当前卡点：无（Rust 检查/单测 + JS 静态防回归体检全部通过）
+- 下一步：在真实 MySQL 环境验收后合并 `feat/v3-workbench` 至主分支并发布 `v3.0.0`

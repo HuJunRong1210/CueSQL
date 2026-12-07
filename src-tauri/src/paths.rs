@@ -8,8 +8,10 @@ pub struct AppPaths {
     pub data_dir: PathBuf,
     pub wv_dir: PathBuf,
     pub history_dir: PathBuf,
+    pub backgrounds_dir: PathBuf,
     pub connections_file: PathBuf,
     pub settings_file: PathBuf,
+    pub completion_habits_file: PathBuf,
     pub snippets_file: PathBuf,
     pub master_key_file: PathBuf,
 }
@@ -29,22 +31,30 @@ impl AppPaths {
         let data_dir = root_dir.join(data_folder_name);
         let wv_dir = data_dir.join("wv");
         let history_dir = data_dir.join("history");
+        let backgrounds_dir = data_dir.join("backgrounds");
 
         Ok(Self {
             connections_file: data_dir.join("connections.json"),
             settings_file: data_dir.join("settings.json"),
+            completion_habits_file: data_dir.join("completion_habits.json"),
             snippets_file: data_dir.join("snippets.json"),
             master_key_file: data_dir.join(".master.key"),
             root_dir,
             data_dir,
             wv_dir,
             history_dir,
+            backgrounds_dir,
         })
     }
 
-    /// 确保 data/、data/wv/、data/history/ 存在并通过 .perm_check 写入探活
+    /// 确保 data/、data/wv/、data/history/、data/backgrounds/ 存在并通过 .perm_check 写入探活
     pub fn ensure_writable(&self) -> Result<(), String> {
-        for dir in [&self.data_dir, &self.wv_dir, &self.history_dir] {
+        for dir in [
+            &self.data_dir,
+            &self.wv_dir,
+            &self.history_dir,
+            &self.backgrounds_dir,
+        ] {
             fs::create_dir_all(dir).map_err(|e| {
                 format!(
                     "无法创建数据目录（{}）：{}。\n请将 CueSQL 文件夹移动到具有读写权限的目录（如桌面或 D:\\Tools\\CueSQL）后重试。",
@@ -72,8 +82,10 @@ impl AppPaths {
         self.data_dir = strip_unc(&self.data_dir);
         self.wv_dir = strip_unc(&self.wv_dir);
         self.history_dir = strip_unc(&self.history_dir);
+        self.backgrounds_dir = strip_unc(&self.backgrounds_dir);
         self.connections_file = self.data_dir.join("connections.json");
         self.settings_file = self.data_dir.join("settings.json");
+        self.completion_habits_file = self.data_dir.join("completion_habits.json");
         self.snippets_file = self.data_dir.join("snippets.json");
         self.master_key_file = self.data_dir.join(".master.key");
         Ok(self)
@@ -86,6 +98,47 @@ impl AppPaths {
 
 fn strip_unc(path: &Path) -> PathBuf {
     dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// 原子写入：同目录写入 `.tmp.<pid>` → `sync_all()` 落盘 → `rename` 替换，防止断电/崩溃损坏 JSON 或历史文件
+pub fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    let parent = path
+        .parent()
+        .ok_or_else(|| format!("无效的目标路径（缺少父目录）：{}", path.display()))?;
+    if !parent.exists() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("创建目标目录失败（{}）：{}", parent.display(), e))?;
+    }
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("data");
+    let tmp_path = parent.join(format!(".{}.tmp.{}", file_name, std::process::id()));
+    let write_res = (|| -> std::io::Result<()> {
+        let mut f = fs::File::create(&tmp_path)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        Ok(())
+    })();
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("写入临时文件失败（{}）：{}", tmp_path.display(), e));
+    }
+    if let Err(e) = fs::rename(&tmp_path, path) {
+        #[cfg(target_os = "windows")]
+        {
+            if path.exists() {
+                let _ = fs::remove_file(path);
+                if fs::rename(&tmp_path, path).is_ok() {
+                    return Ok(());
+                }
+            }
+        }
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("原子替换文件失败（{}）：{}", path.display(), e));
+    }
+    Ok(())
 }
 
 fn resolve_root_and_data_name() -> Result<(PathBuf, &'static str), String> {
@@ -143,9 +196,11 @@ mod tests {
         assert!(paths.data_dir.ends_with("data"));
         assert!(paths.wv_dir.ends_with("wv"));
         assert!(paths.history_dir.ends_with("history"));
+        assert!(paths.backgrounds_dir.ends_with("backgrounds"));
         assert!(paths.data_dir.exists());
         assert!(paths.wv_dir.exists());
         assert!(paths.history_dir.exists());
+        assert!(paths.backgrounds_dir.exists());
         assert!(!paths.data_dir.join(".perm_check").exists());
 
         let wv_lossy = paths.wv_dir.to_string_lossy();

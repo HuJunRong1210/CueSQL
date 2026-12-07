@@ -98,7 +98,7 @@ function openCleanConfirmDialog(cat) {
 
   let bodyText = "";
   if (cat.id === "webview_cache") {
-    bodyText = `当前占用 ${formatBytesHuman(cat.size_bytes)}（${cat.file_count} 个文件）。清理运行缓存不会影响任何数据库连接、密码或 SQL 历史。\n\n若部分文件正在被运行中的 WebView 占用，将自动预约在下次启动 CueSQL 时完成释放。`;
+    bodyText = `当前占用 ${formatBytesHuman(cat.size_bytes)}（${cat.file_count} 个文件）。清理运行缓存不会影响任何数据库连接、密码或 SQL 历史。\n\n若部分文件正在被运行中的程序占用，将自动预约在下次启动 CueSQL 时完成释放。`;
   } else if (cat.id === "history") {
     bodyText = `将永久删除全部 ${cat.file_count} 个历史 SQL 文件（共 ${formatBytesHuman(cat.size_bytes)}），已打开编辑器标签页中的当前文本不受影响。`;
   } else if (cat.id === "temp") {
@@ -220,7 +220,7 @@ export async function refreshStorageOverview() {
     }
     if ($("storage-total-files")) {
       const pendingTip = overview.pending_cache_clean
-        ? " · 已预约下次启动自动清空 WebView 缓存"
+        ? " · 已预约下次启动自动清空运行缓存"
         : "";
       $("storage-total-files").textContent = `共 ${overview.total_files} 个文件${pendingTip}`;
     }

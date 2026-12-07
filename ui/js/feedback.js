@@ -1,5 +1,11 @@
 import { api } from "./api.js";
 import { appState } from "./state.js";
+import {
+  animateModalHeight,
+  animateDetailsToggle,
+  getDetailsLogicalOpen,
+  cancelModalMotion,
+} from "./motion.js";
 
 export const FEEDBACK_CONFIG = {
   githubIssuesUrl: "https://github.com/HuJunRong1210/CueSQL/issues/new",
@@ -16,6 +22,7 @@ const FEEDBACK_TYPES = {
 const $ = (id) => document.getElementById(id);
 
 let initialized = false;
+let feedbackAc = null;
 let currentType = "bug";
 let currentErrorCode = null;
 let cachedDiag = null;
@@ -124,6 +131,10 @@ export function initFeedback({ onNotify } = {}) {
   const dlg = $("feedback-dialog");
   if (!dlg) return;
 
+  feedbackAc?.abort();
+  feedbackAc = new AbortController();
+  const { signal } = feedbackAc;
+
   if ($("fb-email-text")) {
     $("fb-email-text").textContent = FEEDBACK_CONFIG.supportEmail;
   }
@@ -132,7 +143,7 @@ export function initFeedback({ onNotify } = {}) {
     btn.addEventListener("click", () => {
       currentType = btn.dataset.fbType || "bug";
       syncTypeButtons();
-    });
+    }, { signal });
   });
 
   $("fb-include-diag")?.addEventListener("change", () => {
@@ -140,9 +151,25 @@ export function initFeedback({ onNotify } = {}) {
     if (details) {
       details.classList.toggle("is-muted", !$("fb-include-diag").checked);
     }
+  }, { signal });
+
+  ["fb-extra-details", "fb-diag-details"].forEach((detailsId) => {
+    const details = $(detailsId);
+    const summary = details?.querySelector("summary");
+    const bodyEl = details?.querySelector(".fb-details-body");
+    summary?.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      if (!details || !bodyEl) return;
+      const nextOpen = !getDetailsLogicalOpen(details);
+      animateDetailsToggle(details, bodyEl, dlg, nextOpen);
+    }, { signal });
   });
 
-  $("btn-fb-close-x")?.addEventListener("click", () => dlg.close());
+  dlg.addEventListener("close", () => {
+    cancelModalMotion(dlg);
+  }, { signal });
+
+  $("btn-fb-close-x")?.addEventListener("click", () => dlg.close(), { signal });
 
   // 独立「复制脱敏诊断信息」按钮
   $("btn-fb-copy")?.addEventListener("click", async () => {
@@ -235,17 +262,22 @@ export async function openFeedbackDialog({
   if ($("fb-desc")) $("fb-desc").value = description || "";
   if ($("fb-include-diag")) $("fb-include-diag").checked = true;
 
+  const dlg = $("feedback-dialog");
+  cancelModalMotion(dlg);
+
   const hasPrefill = Boolean(title || description || errorCode);
   if ($("fb-extra-details")) {
     $("fb-extra-details").open = hasPrefill;
+    $("fb-extra-details").classList.toggle("is-expanded", hasPrefill);
   }
   if ($("fb-diag-details")) {
-    $("fb-diag-details").open = Boolean(errorCode);
+    const diagOpen = Boolean(errorCode);
+    $("fb-diag-details").open = diagOpen;
+    $("fb-diag-details").classList.toggle("is-expanded", diagOpen);
     $("fb-diag-details").classList.remove("is-muted");
   }
 
   renderDiagnosticPreview();
-  const dlg = $("feedback-dialog");
   if (dlg && !dlg.open) {
     dlg.showModal();
   }
@@ -260,7 +292,11 @@ export async function openFeedbackDialog({
       mysqlServerVersion: null,
     };
   }
-  renderDiagnosticPreview();
+  if (dlg?.open && $("fb-diag-details")?.open) {
+    animateModalHeight(dlg, renderDiagnosticPreview);
+  } else {
+    renderDiagnosticPreview();
+  }
 
   requestAnimationFrame(() => {
     if (hasPrefill) {

@@ -15,11 +15,14 @@ use mysql_async::consts::ColumnType;
 use mysql_async::prelude::Queryable;
 use mysql_async::{Column, Conn, Opts, OptsBuilder, Params, Row, Value};
 use serde::{Deserialize, Serialize};
+use sqlparser::ast::{Delete, FromTable, Statement, TableFactor};
+use sqlparser::dialect::MySqlDialect;
+use sqlparser::parser::Parser;
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{BufReader, Read};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 use tauri::{AppHandle, Emitter, State};
@@ -86,7 +89,11 @@ fn default_env_tag() -> String {
     "neutral".to_string()
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct StoredConnection {
     pub id: String,
@@ -101,6 +108,24 @@ pub struct StoredConnection {
     pub database: Option<String>,
     #[serde(default = "default_env_tag", alias = "envTag")]
     pub env_tag: String,
+    #[serde(default = "default_true", alias = "autoReadOnly")]
+    pub auto_read_only: bool,
+}
+
+impl Default for StoredConnection {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            host: String::new(),
+            port: default_mysql_port(),
+            user: String::new(),
+            encrypted_password: String::new(),
+            database: None,
+            env_tag: default_env_tag(),
+            auto_read_only: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -114,6 +139,7 @@ pub struct ConnectionSummary {
     pub has_password: bool,
     pub database: Option<String>,
     pub env_tag: String,
+    pub auto_read_only: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -128,6 +154,8 @@ pub struct ConnectionInput {
     pub keep_existing_password: bool,
     pub database: Option<String>,
     pub env_tag: String,
+    #[serde(default = "default_true")]
+    pub auto_read_only: bool,
 }
 
 impl Default for ConnectionInput {
@@ -141,7 +169,8 @@ impl Default for ConnectionInput {
             password: String::new(),
             keep_existing_password: false,
             database: None,
-            env_tag: "neutral".to_string(),
+            env_tag: default_env_tag(),
+            auto_read_only: true,
         }
     }
 }
@@ -175,6 +204,61 @@ pub struct ColumnMeta {
     pub column_type: String,
     pub is_nullable: bool,
     pub column_key: String,
+    #[serde(default)]
+    pub column_default: Option<String>,
+    #[serde(default)]
+    pub extra: String,
+    #[serde(default)]
+    pub column_comment: String,
+    #[serde(default)]
+    pub character_set: Option<String>,
+    #[serde(default)]
+    pub collation: Option<String>,
+    #[serde(default)]
+    pub max_length: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct TableObjectMeta {
+    pub name: String,
+    pub table_type: String, // "BASE TABLE" | "VIEW" | "SYSTEM VIEW"
+    pub engine: String,
+    pub table_rows: u64,
+    pub comment: String,
+    pub collation: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct IndexMeta {
+    pub index_name: String,
+    pub non_unique: bool,
+    pub seq_in_index: u32,
+    pub column_name: String,
+    pub index_type: String,
+    pub nullable: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ForeignKeyMeta {
+    pub constraint_name: String,
+    pub column_name: String,
+    pub referenced_table_schema: String,
+    pub referenced_table_name: String,
+    pub referenced_column_name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct TableStructureDetails {
+    pub database: String,
+    pub table: String,
+    pub table_info: Option<TableObjectMeta>,
+    pub columns: Vec<ColumnMeta>,
+    pub indexes: Vec<IndexMeta>,
+    pub foreign_keys: Vec<ForeignKeyMeta>,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -182,7 +266,10 @@ pub struct ColumnMeta {
 pub struct SchemaMetadata {
     pub databases: Vec<String>,
     pub tables: HashMap<String, Vec<String>>,
+    pub table_infos: HashMap<String, Vec<TableObjectMeta>>,
     pub columns: HashMap<String, Vec<ColumnMeta>>,
+    pub indexes: HashMap<String, Vec<IndexMeta>>,
+    pub foreign_keys: HashMap<String, Vec<ForeignKeyMeta>>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -215,10 +302,36 @@ pub struct QueryExecutionResult {
     pub safety_state: SessionSafetyState,
 }
 
+#[derive(Debug, Clone, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SandboxCellDiff {
+    pub column: String,
+    pub before: String,
+    pub after: String,
+    pub changed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SandboxRowDiff {
+    pub kind: String, // insert | update | delete
+    pub key: String,
+    pub cells: Vec<SandboxCellDiff>,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SandboxChange {
+    pub table: String,
+    pub kind: String,
+    pub sql_preview: String,
+    pub rows: Vec<SandboxRowDiff>,
+    pub message: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ExecuteOutcome {
-    pub status: String, // "ok" | "diagnosis" | "needs_danger_confirm"
+pub struct ExecuteOutcome {    pub status: String, // "ok" | "diagnosis" | "needs_danger_confirm"
     pub result: Option<QueryExecutionResult>,
     pub diagnosis: Option<ErrorDiagnosis>,
     pub dangerous_warnings: Vec<DangerousOp>,
@@ -246,6 +359,9 @@ pub struct DbManagerState {
     pub safety_state: Arc<RwLock<SessionSafetyState>>,
     pub is_executing: Arc<AtomicBool>,
     pub schema_cache: Arc<RwLock<SchemaMetadata>>,
+    pub active_browse_conn_id: Arc<AtomicU64>,
+    pub long_task_cancel: Arc<AtomicBool>,
+    pub sandbox_changes: Arc<RwLock<Vec<SandboxChange>>>,
 }
 
 struct ExecFlagGuard(Arc<AtomicBool>, Arc<RwLock<SessionSafetyState>>);
@@ -273,14 +389,30 @@ pub enum PolicyCheckResult {
     Block(String),
 }
 
-/// 纯函数：根据环境色标与设置项确定连接后的初始执行模式
+/// 纯函数：根据环境色标、单连接自动只读开关与全局设置确定连接后的初始执行模式
+#[cfg(test)]
 pub fn resolve_initial_mode(
     env_tag: &str,
     green_default: &str,
     red_default: &str,
 ) -> ExecutionMode {
+    resolve_connection_initial_mode(env_tag, true, green_default, red_default)
+}
+
+pub fn resolve_connection_initial_mode(
+    env_tag: &str,
+    auto_read_only: bool,
+    green_default: &str,
+    red_default: &str,
+) -> ExecutionMode {
     let raw = match env_tag {
-        "red" => red_default,
+        "red" => {
+            if auto_read_only {
+                red_default
+            } else {
+                "Normal"
+            }
+        }
         "green" => green_default,
         _ => "Normal",
     };
@@ -353,6 +485,9 @@ impl DbManagerState {
             safety_state: Arc::new(RwLock::new(SessionSafetyState::default())),
             is_executing: Arc::new(AtomicBool::new(false)),
             schema_cache: Arc::new(RwLock::new(SchemaMetadata::default())),
+            active_browse_conn_id: Arc::new(AtomicU64::new(0)),
+            long_task_cancel: Arc::new(AtomicBool::new(false)),
+            sandbox_changes: Arc::new(RwLock::new(Vec::new())),
         }
     }
 
@@ -381,12 +516,17 @@ impl DbManagerState {
             }
             PolicyEffect::ClearDirty => {
                 clear_uncommitted_fields(&mut ws);
+                drop(ws);
+                self.sandbox_changes.write().await.clear();
+                return;
             }
             PolicyEffect::None => {}
         }
     }
 
     pub async fn disconnect_gracefully(&self) {
+        self.long_task_cancel.store(true, Ordering::SeqCst);
+        self.active_browse_conn_id.store(0, Ordering::SeqCst);
         let mut guard = self.query_conn.lock().await;
         if let Some(conn) = guard.take() {
             let _ = conn.disconnect().await;
@@ -434,7 +574,7 @@ fn load_stored_connections(paths: &AppPaths) -> Result<Vec<StoredConnection>, St
 fn write_stored_connections(paths: &AppPaths, list: &[StoredConnection]) -> Result<(), String> {
     let json = serde_json::to_string_pretty(list)
         .map_err(|e| format!("序列化 connections.json 失败: {}", e))?;
-    fs::write(&paths.connections_file, json)
+    crate::paths::atomic_write_bytes(&paths.connections_file, json.as_bytes())
         .map_err(|e| format!("写入 connections.json 失败: {}", e))
 }
 
@@ -448,6 +588,7 @@ fn to_summary(c: &StoredConnection) -> ConnectionSummary {
         has_password: !c.encrypted_password.is_empty(),
         database: c.database.clone(),
         env_tag: c.env_tag.clone(),
+        auto_read_only: c.auto_read_only,
     }
 }
 
@@ -494,9 +635,10 @@ pub async fn save_connection(
         encrypted_password,
         database: input.database.filter(|d| !d.trim().is_empty()),
         env_tag: match input.env_tag.as_str() {
-            "green" | "red" | "neutral" => input.env_tag,
+            "green" | "orange" | "red" | "neutral" => input.env_tag,
             _ => "neutral".to_string(),
         },
+        auto_read_only: input.auto_read_only,
     };
 
     if let Some(pos) = list.iter().position(|c| c.id == target_id) {
@@ -632,10 +774,11 @@ pub async fn connect_db(
         })?;
     let (connection_id, server_version) = conn_info.unwrap_or((0, "未知".to_string()));
 
-    // 色标智能联动：读取设置项确定初始执行模式
+    // 色标智能联动：生产环境(red)支持连接级自动只读开关，同时兼容全局红/绿库默认策略
     let safety_cfg = settings_state.get_snapshot().await.safety;
-    let initial_mode = resolve_initial_mode(
+    let initial_mode = resolve_connection_initial_mode(
         &profile.env_tag,
+        profile.auto_read_only,
         &safety_cfg.green_db_default_mode,
         &safety_cfg.red_db_default_mode,
     );
@@ -650,6 +793,9 @@ pub async fn connect_db(
                 profile.database.as_deref(),
             )
         })?;
+    } else if initial_mode == ExecutionMode::ReadOnly {
+        let _ = conn.query_drop("SET autocommit = 1").await;
+        let _ = conn.query_drop("SET SESSION TRANSACTION READ ONLY").await;
     } else {
         let _ = conn.query_drop("SET autocommit = 1").await;
     }
@@ -677,6 +823,7 @@ pub async fn connect_db(
     };
 
     *state.query_conn.lock().await = Some(conn);
+    clear_sandbox_changes(&state).await;
     *state.runtime_meta.write().await = Some(ActiveSessionMeta {
         info: info.clone(),
         opts: opts.clone(),
@@ -688,7 +835,8 @@ pub async fn connect_db(
         .record_connected(&info.id, info.database.clone())
         .await;
 
-    spawn_metadata_fetch(app, opts, state.schema_cache.clone());
+    let initial_db = info.database.clone();
+    spawn_metadata_fetch(app, opts, initial_db, state.schema_cache.clone());
 
     Ok(info)
 }
@@ -716,6 +864,8 @@ async fn resolve_dirty_sandbox_on_conn(
     }
     let mut ws = state.safety_state.write().await;
     clear_uncommitted_fields(&mut ws);
+    drop(ws);
+    clear_sandbox_changes(state).await;
     Ok(())
 }
 
@@ -815,6 +965,9 @@ pub async fn switch_execution_mode(
             clear_uncommitted_fields(&mut ws);
         }
     }
+    if target_mode != ExecutionMode::Sandbox {
+        state.sandbox_changes.write().await.clear();
+    }
 
     let next = state.snapshot_safety().await;
     Ok(ModeSwitchOutcome {
@@ -844,20 +997,61 @@ pub async fn sandbox_rollback(
     Ok(state.snapshot_safety().await)
 }
 
+pub(crate) fn value_to_opt_string(v: &Value) -> Option<String> {
+    match v {
+        Value::NULL => None,
+        Value::Bytes(b) => Some(String::from_utf8_lossy(b).into_owned()),
+        Value::Int(i) => Some(i.to_string()),
+        Value::UInt(u) => Some(u.to_string()),
+        Value::Float(f) => Some(f.to_string()),
+        Value::Double(d) => Some(d.to_string()),
+        Value::Date(y, m, d, hh, mm, ss, micro) => Some(if *hh == 0 && *mm == 0 && *ss == 0 && *micro == 0 {
+            format!("{:04}-{:02}-{:02}", y, m, d)
+        } else {
+            format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}", y, m, d, hh, mm, ss)
+        }),
+        Value::Time(neg, days, hh, mm, ss, _) => {
+            let sign = if *neg { "-" } else { "" };
+            Some(format!("{}{:02}:{:02}:{:02}", sign, days * 24 + u32::from(*hh), mm, ss))
+        }
+    }
+}
+
+pub(crate) fn value_to_string(v: &Value) -> String {
+    value_to_opt_string(v).unwrap_or_default()
+}
+
+pub(crate) fn value_to_u64(v: &Value) -> Option<u64> {
+    match v {
+        Value::NULL => None,
+        Value::UInt(u) => Some(*u),
+        Value::Int(i) => u64::try_from(*i).ok(),
+        Value::Bytes(b) => String::from_utf8_lossy(b).trim().parse::<u64>().ok(),
+        Value::Double(d) if *d >= 0.0 => Some(*d as u64),
+        Value::Float(f) if *f >= 0.0 => Some(*f as u64),
+        _ => None,
+    }
+}
+
 fn spawn_metadata_fetch(
     app: AppHandle,
     opts: Opts,
+    active_db: Option<String>,
     schema_cache: Arc<RwLock<SchemaMetadata>>,
 ) {
     tokio::spawn(async move {
-        if let Ok(meta) = fetch_all_metadata(opts).await {
+        if let Ok(meta) = fetch_initial_metadata(opts, active_db.as_deref()).await {
             *schema_cache.write().await = meta.clone();
             let _ = app.emit("db://metadata-ready", meta);
         }
     });
 }
 
-async fn fetch_all_metadata(opts: Opts) -> Result<SchemaMetadata, String> {
+/// 严格懒加载初始元数据：连接时仅拉取数据库名列表；若已指定默认库，仅按需预拉取当前库表清单（绝不全局扫描所有库表与 COLUMNS）
+async fn fetch_initial_metadata(
+    opts: Opts,
+    active_db: Option<&str>,
+) -> Result<SchemaMetadata, String> {
     let mut conn = Conn::new(opts)
         .await
         .map_err(|e| format!("元数据连接失败：{}", e))?;
@@ -867,47 +1061,216 @@ async fn fetch_all_metadata(opts: Opts) -> Result<SchemaMetadata, String> {
         .await
         .map_err(|e| format!("读取数据库列表失败：{}", e))?;
 
-    let table_rows: Vec<(String, String)> = conn
-        .query(
-            "SELECT TABLE_SCHEMA, TABLE_NAME \
-             FROM information_schema.TABLES \
-             WHERE TABLE_SCHEMA NOT IN ('information_schema', 'performance_schema', 'mysql', 'sys') \
-             ORDER BY TABLE_SCHEMA, TABLE_NAME",
-        )
-        .await
-        .map_err(|e| format!("读取数据表列表失败：{}", e))?;
+    let mut tables = HashMap::new();
+    let mut table_infos = HashMap::new();
 
-    let mut tables: HashMap<String, Vec<String>> = HashMap::new();
-    for (db, tbl) in table_rows {
-        tables.entry(db).or_default().push(tbl);
-    }
-
-    let col_rows: Vec<(String, String, String, String, String, String, String)> = conn
-        .query(
-            "SELECT TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, DATA_TYPE, COLUMN_TYPE, IS_NULLABLE, COLUMN_KEY \
-             FROM information_schema.COLUMNS \
-             WHERE TABLE_SCHEMA NOT IN ('information_schema', 'performance_schema', 'mysql', 'sys') \
-             ORDER BY TABLE_SCHEMA, TABLE_NAME, ORDINAL_POSITION",
-        )
-        .await
-        .map_err(|e| format!("读取字段元数据失败：{}", e))?;
-
-    let mut columns: HashMap<String, Vec<ColumnMeta>> = HashMap::new();
-    for (db, tbl, col_name, data_type, column_type, is_nullable, column_key) in col_rows {
-        columns.entry(format!("{}.{}", db, tbl)).or_default().push(ColumnMeta {
-            name: col_name,
-            data_type,
-            column_type,
-            is_nullable: is_nullable.eq_ignore_ascii_case("YES"),
-            column_key,
-        });
+    if let Some(db) = active_db.filter(|s| !s.trim().is_empty()) {
+        if let Ok(list) = fetch_database_tables_on_conn(&mut conn, db).await {
+            let names: Vec<String> = list.iter().map(|t| t.name.clone()).collect();
+            tables.insert(db.to_string(), names);
+            table_infos.insert(db.to_string(), list);
+        }
     }
 
     let _ = conn.disconnect().await;
     Ok(SchemaMetadata {
         databases,
         tables,
+        table_infos,
+        columns: HashMap::new(),
+        indexes: HashMap::new(),
+        foreign_keys: HashMap::new(),
+    })
+}
+
+pub(crate) async fn fetch_database_tables_on_conn(
+    conn: &mut Conn,
+    database: &str,
+) -> Result<Vec<TableObjectMeta>, String> {
+    let mut res = conn
+        .exec_iter(
+            "SELECT TABLE_NAME, TABLE_TYPE, COALESCE(ENGINE, ''), COALESCE(TABLE_ROWS, 0), COALESCE(TABLE_COMMENT, ''), COALESCE(TABLE_COLLATION, '') \
+             FROM information_schema.TABLES \
+             WHERE TABLE_SCHEMA = ? \
+             ORDER BY TABLE_NAME",
+            (database,),
+        )
+        .await
+        .map_err(|e| format!("读取库 `{}` 表清单失败：{}", database, e))?;
+
+    let mut out = Vec::new();
+    while let Some(mut row) = res.next().await.map_err(|e| format!("读取表元数据行失败：{}", e))? {
+        let name = row.take::<Value, usize>(0).map(|v| value_to_string(&v)).unwrap_or_default();
+        let table_type = row
+            .take::<Value, usize>(1)
+            .map(|v| value_to_string(&v))
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "BASE TABLE".to_string());
+        let engine = row.take::<Value, usize>(2).map(|v| value_to_string(&v)).unwrap_or_default();
+        let table_rows = row.take::<Value, usize>(3).and_then(|v| value_to_u64(&v)).unwrap_or(0);
+        let comment = row.take::<Value, usize>(4).map(|v| value_to_string(&v)).unwrap_or_default();
+        let collation = row.take::<Value, usize>(5).map(|v| value_to_string(&v)).unwrap_or_default();
+        if !name.is_empty() {
+            out.push(TableObjectMeta {
+                name,
+                table_type,
+                engine,
+                table_rows,
+                comment,
+                collation,
+            });
+        }
+    }
+    res.drop_result().await.ok();
+    Ok(out)
+}
+
+pub(crate) async fn fetch_table_structure_on_conn(
+    conn: &mut Conn,
+    database: &str,
+    table: &str,
+) -> Result<TableStructureDetails, String> {
+    let mut table_info: Option<TableObjectMeta> = None;
+    if let Ok(mut tbl_res) = conn
+        .exec_iter(
+            "SELECT TABLE_NAME, TABLE_TYPE, COALESCE(ENGINE, ''), COALESCE(TABLE_ROWS, 0), COALESCE(TABLE_COMMENT, ''), COALESCE(TABLE_COLLATION, '') \
+             FROM information_schema.TABLES \
+             WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? LIMIT 1",
+            (database, table),
+        )
+        .await
+    {
+        if let Ok(Some(mut row)) = tbl_res.next().await {
+            table_info = Some(TableObjectMeta {
+                name: row.take::<Value, usize>(0).map(|v| value_to_string(&v)).unwrap_or_else(|| table.to_string()),
+                table_type: row
+                    .take::<Value, usize>(1)
+                    .map(|v| value_to_string(&v))
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| "BASE TABLE".to_string()),
+                engine: row.take::<Value, usize>(2).map(|v| value_to_string(&v)).unwrap_or_default(),
+                table_rows: row.take::<Value, usize>(3).and_then(|v| value_to_u64(&v)).unwrap_or(0),
+                comment: row.take::<Value, usize>(4).map(|v| value_to_string(&v)).unwrap_or_default(),
+                collation: row.take::<Value, usize>(5).map(|v| value_to_string(&v)).unwrap_or_default(),
+            });
+        }
+        let _ = tbl_res.drop_result().await;
+    }
+
+    let mut col_res = conn
+        .exec_iter(
+            "SELECT COLUMN_NAME, DATA_TYPE, COLUMN_TYPE, IS_NULLABLE, COLUMN_KEY, COLUMN_DEFAULT, COALESCE(EXTRA, ''), COALESCE(COLUMN_COMMENT, ''), CHARACTER_SET_NAME, COLLATION_NAME, CHARACTER_MAXIMUM_LENGTH \
+             FROM information_schema.COLUMNS \
+             WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? \
+             ORDER BY ORDINAL_POSITION",
+            (database, table),
+        )
+        .await
+        .map_err(|e| format!("读取 `{}`.`{}` 字段详情失败：{}", database, table, e))?;
+
+    let mut columns = Vec::new();
+    while let Some(mut row) = col_res.next().await.map_err(|e| format!("解析字段元数据行失败：{}", e))? {
+        let name = row.take::<Value, usize>(0).map(|v| value_to_string(&v)).unwrap_or_default();
+        let data_type = row.take::<Value, usize>(1).map(|v| value_to_string(&v)).unwrap_or_default();
+        let column_type = row.take::<Value, usize>(2).map(|v| value_to_string(&v)).unwrap_or_default();
+        let is_nullable = row
+            .take::<Value, usize>(3)
+            .map(|v| value_to_string(&v).eq_ignore_ascii_case("YES"))
+            .unwrap_or(true);
+        let column_key = row.take::<Value, usize>(4).map(|v| value_to_string(&v)).unwrap_or_default();
+        let column_default = row.take::<Value, usize>(5).and_then(|v| value_to_opt_string(&v));
+        let extra = row.take::<Value, usize>(6).map(|v| value_to_string(&v)).unwrap_or_default();
+        let column_comment = row.take::<Value, usize>(7).map(|v| value_to_string(&v)).unwrap_or_default();
+        let character_set = row.take::<Value, usize>(8).and_then(|v| value_to_opt_string(&v));
+        let collation = row.take::<Value, usize>(9).and_then(|v| value_to_opt_string(&v));
+        let max_length = row.take::<Value, usize>(10).and_then(|v| value_to_u64(&v));
+        if !name.is_empty() {
+            columns.push(ColumnMeta {
+                name,
+                data_type,
+                column_type,
+                is_nullable,
+                column_key,
+                column_default,
+                extra,
+                column_comment,
+                character_set,
+                collation,
+                max_length,
+            });
+        }
+    }
+    let _ = col_res.drop_result().await;
+
+    let mut idx_res = conn
+        .exec_iter(
+            "SELECT INDEX_NAME, NON_UNIQUE, SEQ_IN_INDEX, COLUMN_NAME, COALESCE(INDEX_TYPE, 'BTREE'), COALESCE(NULLABLE, '') \
+             FROM information_schema.STATISTICS \
+             WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? \
+             ORDER BY INDEX_NAME, SEQ_IN_INDEX",
+            (database, table),
+        )
+        .await
+        .map_err(|e| format!("读取索引元数据失败：{}", e))?;
+
+    let mut indexes = Vec::new();
+    while let Some(mut row) = idx_res.next().await.map_err(|e| format!("解析索引元数据行失败：{}", e))? {
+        let index_name = row.take::<Value, usize>(0).map(|v| value_to_string(&v)).unwrap_or_default();
+        let non_unique = row.take::<Value, usize>(1).and_then(|v| value_to_u64(&v)).unwrap_or(1) != 0;
+        let seq_in_index = row.take::<Value, usize>(2).and_then(|v| value_to_u64(&v)).unwrap_or(1) as u32;
+        let column_name = row.take::<Value, usize>(3).map(|v| value_to_string(&v)).unwrap_or_default();
+        let index_type = row.take::<Value, usize>(4).map(|v| value_to_string(&v)).unwrap_or_else(|| "BTREE".to_string());
+        let nullable = row.take::<Value, usize>(5).map(|v| value_to_string(&v)).unwrap_or_default();
+        if !index_name.is_empty() && !column_name.is_empty() {
+            indexes.push(IndexMeta {
+                index_name,
+                non_unique,
+                seq_in_index,
+                column_name,
+                index_type,
+                nullable,
+            });
+        }
+    }
+    let _ = idx_res.drop_result().await;
+
+    let mut fk_res = conn
+        .exec_iter(
+            "SELECT CONSTRAINT_NAME, COLUMN_NAME, REFERENCED_TABLE_SCHEMA, REFERENCED_TABLE_NAME, REFERENCED_COLUMN_NAME \
+             FROM information_schema.KEY_COLUMN_USAGE \
+             WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND REFERENCED_TABLE_NAME IS NOT NULL \
+             ORDER BY CONSTRAINT_NAME, ORDINAL_POSITION",
+            (database, table),
+        )
+        .await
+        .map_err(|e| format!("读取外键元数据失败：{}", e))?;
+
+    let mut foreign_keys = Vec::new();
+    while let Some(mut row) = fk_res.next().await.map_err(|e| format!("解析外键元数据行失败：{}", e))? {
+        let constraint_name = row.take::<Value, usize>(0).map(|v| value_to_string(&v)).unwrap_or_default();
+        let column_name = row.take::<Value, usize>(1).map(|v| value_to_string(&v)).unwrap_or_default();
+        let referenced_table_schema = row.take::<Value, usize>(2).map(|v| value_to_string(&v)).unwrap_or_else(|| database.to_string());
+        let referenced_table_name = row.take::<Value, usize>(3).map(|v| value_to_string(&v)).unwrap_or_default();
+        let referenced_column_name = row.take::<Value, usize>(4).map(|v| value_to_string(&v)).unwrap_or_default();
+        if !column_name.is_empty() && !referenced_table_name.is_empty() && !referenced_column_name.is_empty() {
+            foreign_keys.push(ForeignKeyMeta {
+                constraint_name,
+                column_name,
+                referenced_table_schema,
+                referenced_table_name,
+                referenced_column_name,
+            });
+        }
+    }
+    let _ = fk_res.drop_result().await;
+
+    Ok(TableStructureDetails {
+        database: database.to_string(),
+        table: table.to_string(),
+        table_info,
         columns,
+        indexes,
+        foreign_keys,
     })
 }
 
@@ -921,26 +1284,27 @@ pub async fn refresh_metadata(
     app: AppHandle,
     state: State<'_, DbManagerState>,
 ) -> Result<(), String> {
-    let opts = state
+    let (opts, active_db) = state
         .runtime_meta
         .read()
         .await
         .as_ref()
-        .map(|m| m.opts.clone())
+        .map(|m| (m.opts.clone(), m.info.database.clone()))
         .ok_or_else(|| "当前未连接数据库".to_string())?;
-    spawn_metadata_fetch(app, opts, state.schema_cache.clone());
+    spawn_metadata_fetch(app, opts, active_db, state.schema_cache.clone());
     Ok(())
 }
 
 #[tauri::command]
-pub async fn fetch_table_columns(
+pub async fn fetch_database_tables(
     state: State<'_, DbManagerState>,
     database: String,
-    table: String,
-) -> Result<Vec<ColumnMeta>, String> {
-    let key = format!("{}.{}", database, table);
-    if let Some(cached) = state.schema_cache.read().await.columns.get(&key) {
-        return Ok(cached.clone());
+    force_refresh: Option<bool>,
+) -> Result<Vec<TableObjectMeta>, String> {
+    if !force_refresh.unwrap_or(false) {
+        if let Some(cached) = state.schema_cache.read().await.table_infos.get(&database) {
+            return Ok(cached.clone());
+        }
     }
 
     let meta = state
@@ -959,44 +1323,89 @@ pub async fn fetch_table_columns(
             Some(&database),
         )
     })?;
-    let rows: Vec<(String, String, String, String, String)> = conn
-        .exec(
-            "SELECT COLUMN_NAME, DATA_TYPE, COLUMN_TYPE, IS_NULLABLE, COLUMN_KEY \
-             FROM information_schema.COLUMNS \
-             WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? \
-             ORDER BY ORDINAL_POSITION",
-            (&database, &table),
-        )
-        .await
-        .map_err(|e| {
-            translate_connection_error(
-                &e,
-                &meta.info.host,
-                meta.info.port,
-                &meta.info.user,
-                Some(&database),
-            )
-        })?;
+    let list = fetch_database_tables_on_conn(&mut conn, &database).await?;
     let _ = conn.disconnect().await;
 
-    let cols: Vec<ColumnMeta> = rows
-        .into_iter()
-        .map(|(name, data_type, column_type, is_nullable, column_key)| ColumnMeta {
-            name,
-            data_type,
-            column_type,
-            is_nullable: is_nullable.eq_ignore_ascii_case("YES"),
-            column_key,
-        })
-        .collect();
+    let names: Vec<String> = list.iter().map(|t| t.name.clone()).collect();
+    {
+        let mut cache = state.schema_cache.write().await;
+        cache.tables.insert(database.clone(), names);
+        cache.table_infos.insert(database, list.clone());
+    }
+    Ok(list)
+}
 
-    state
-        .schema_cache
-        .write()
+#[tauri::command]
+pub async fn fetch_table_details(
+    state: State<'_, DbManagerState>,
+    database: String,
+    table: String,
+    force_refresh: Option<bool>,
+) -> Result<TableStructureDetails, String> {
+    let key = format!("{}.{}", database, table);
+    if !force_refresh.unwrap_or(false) {
+        let cache = state.schema_cache.read().await;
+        if let (Some(cols), Some(idxs)) = (cache.columns.get(&key), cache.indexes.get(&key)) {
+            let tbl_info = cache
+                .table_infos
+                .get(&database)
+                .and_then(|v| v.iter().find(|t| t.name == table).cloned());
+            let fks = cache.foreign_keys.get(&key).cloned().unwrap_or_default();
+            return Ok(TableStructureDetails {
+                database,
+                table,
+                table_info: tbl_info,
+                columns: cols.clone(),
+                indexes: idxs.clone(),
+                foreign_keys: fks,
+            });
+        }
+    }
+
+    let meta = state
+        .runtime_meta
+        .read()
         .await
-        .columns
-        .insert(key, cols.clone());
-    Ok(cols)
+        .clone()
+        .ok_or_else(|| "当前未连接数据库".to_string())?;
+
+    let mut conn = Conn::new(meta.opts).await.map_err(|e| {
+        translate_connection_error(
+            &e,
+            &meta.info.host,
+            meta.info.port,
+            &meta.info.user,
+            Some(&database),
+        )
+    })?;
+    let details = fetch_table_structure_on_conn(&mut conn, &database, &table).await?;
+    let _ = conn.disconnect().await;
+
+    {
+        let mut cache = state.schema_cache.write().await;
+        cache.columns.insert(key.clone(), details.columns.clone());
+        cache.indexes.insert(key.clone(), details.indexes.clone());
+        cache.foreign_keys.insert(key, details.foreign_keys.clone());
+        if let Some(ref info) = details.table_info {
+            let entry = cache.table_infos.entry(database.clone()).or_default();
+            if let Some(pos) = entry.iter().position(|t| t.name == info.name) {
+                entry[pos] = info.clone();
+            } else {
+                entry.push(info.clone());
+            }
+        }
+    }
+    Ok(details)
+}
+
+#[tauri::command]
+pub async fn fetch_table_columns(
+    state: State<'_, DbManagerState>,
+    database: String,
+    table: String,
+) -> Result<Vec<ColumnMeta>, String> {
+    let details = fetch_table_details(state, database, table, Some(false)).await?;
+    Ok(details.columns)
 }
 
 #[tauri::command]
@@ -1098,6 +1507,8 @@ pub async fn use_database(
 /// 因此故意与 `query_conn` 解耦，改为从轻量 `runtime_meta` 读取服务端 `connection_id`，并独立新建短连接发送 `KILL QUERY`。
 #[tauri::command]
 pub async fn stop_active_query(state: State<'_, DbManagerState>) -> Result<String, String> {
+    state.long_task_cancel.store(true, Ordering::SeqCst);
+
     let meta = state
         .runtime_meta
         .read()
@@ -1105,7 +1516,16 @@ pub async fn stop_active_query(state: State<'_, DbManagerState>) -> Result<Strin
         .clone()
         .ok_or_else(|| "当前没有活跃连接".to_string())?;
 
-    if meta.info.connection_id == 0 {
+    let browse_id = state.active_browse_conn_id.load(Ordering::SeqCst);
+    let mut target_ids = Vec::new();
+    if meta.info.connection_id != 0 {
+        target_ids.push(meta.info.connection_id);
+    }
+    if browse_id != 0 && browse_id != meta.info.connection_id {
+        target_ids.push(browse_id);
+    }
+
+    if target_ids.is_empty() {
         return Err("未能获取有效的服务端 CONNECTION_ID".to_string());
     }
 
@@ -1118,21 +1538,18 @@ pub async fn stop_active_query(state: State<'_, DbManagerState>) -> Result<Strin
             meta.info.database.as_deref(),
         )
     })?;
-    killer
-        .query_drop(format!("KILL QUERY {}", meta.info.connection_id))
-        .await
-        .map_err(|e| {
-            translate_connection_error(
-                &e,
-                &meta.info.host,
-                meta.info.port,
-                &meta.info.user,
-                meta.info.database.as_deref(),
-            )
-        })?;
+    let mut killed = Vec::new();
+    for tid in target_ids {
+        if killer.query_drop(format!("KILL QUERY {}", tid)).await.is_ok() {
+            killed.push(tid.to_string());
+        }
+    }
     let _ = killer.disconnect().await;
 
-    Ok(format!("已发送中断信号 KILL QUERY {}", meta.info.connection_id))
+    if killed.is_empty() {
+        return Err("发送 KILL QUERY 中断信号失败（查询可能已结束）".to_string());
+    }
+    Ok(format!("已发送中断信号 KILL QUERY {}", killed.join(", ")))
 }
 
 fn first_keyword_upper(sql: &str) -> String {
@@ -1144,12 +1561,12 @@ fn first_keyword_upper(sql: &str) -> String {
 }
 
 #[derive(Debug, Clone)]
-struct MysqlExecError {
-    code: Option<u16>,
-    raw_error: String,
+pub(crate) struct MysqlExecError {
+    pub code: Option<u16>,
+    pub raw_error: String,
 }
 
-fn map_mysql_error(err: mysql_async::Error) -> MysqlExecError {
+pub(crate) fn map_mysql_error(err: mysql_async::Error) -> MysqlExecError {
     let raw_error = err.to_string();
     match err {
         mysql_async::Error::Server(server_err) => MysqlExecError {
@@ -1266,6 +1683,7 @@ pub async fn execute_sql(
     state: State<'_, DbManagerState>,
     settings_state: State<'_, SettingsState>,
     learning_state: State<'_, LearningState>,
+    habit_state: State<'_, crate::completion_habits::CompletionHabitState>,
     sql: String,
     confirm_dangerous: Option<bool>,
     start_line: Option<u32>,
@@ -1519,12 +1937,43 @@ pub async fn execute_sql(
         res.safety_state = state.snapshot_safety().await;
     }
 
-    // 全部语句成功执行后，记录至学习统计（AST 频次）
+    // 全部语句成功执行后，记录至学习统计与自主补全习惯（后台非阻塞 AST 解析）
+    let mut active_db_for_habits = state
+        .runtime_meta
+        .read()
+        .await
+        .as_ref()
+        .and_then(|m| m.info.database.clone());
+    let smart_habits_enabled = cfg.editor.smart_completion_habits;
     let mut switched_db: Option<String> = None;
+    let mut ddl_hit = false;
+    let mut db_level_ddl = false;
     for (stmt_sql, _, _) in &plan {
         learning_state.record_sql(stmt_sql).await;
+        let (is_ddl, is_db_ddl) = crate::analyzer::detect_ddl_invalidation(stmt_sql);
+        if is_ddl {
+            ddl_hit = true;
+            db_level_ddl |= is_db_ddl;
+        }
         if let Some(db) = extract_use_database_name(stmt_sql) {
+            active_db_for_habits = Some(db.clone());
             switched_db = Some(db);
+        } else if smart_habits_enabled {
+            habit_state.spawn_record_sql_ast(stmt_sql.clone(), active_db_for_habits.clone());
+        }
+    }
+
+    if ddl_hit {
+        let mut cache = state.schema_cache.write().await;
+        if db_level_ddl {
+            *cache = SchemaMetadata::default();
+        } else if let Some(ref db) = active_db_for_habits {
+            cache.tables.remove(db);
+            cache.table_infos.remove(db);
+            let prefix = format!("{}.", db);
+            cache.columns.retain(|k, _| !k.starts_with(&prefix));
+            cache.indexes.retain(|k, _| !k.starts_with(&prefix));
+            cache.foreign_keys.retain(|k, _| !k.starts_with(&prefix));
         }
     }
 
@@ -2553,14 +3002,14 @@ pub async fn execute_csv_import(
 
     drop(conn_guard);
 
-    if let Some(opts) = state
+    let opts_for_refresh = state
         .runtime_meta
         .read()
         .await
         .as_ref()
-        .map(|m| m.opts.clone())
-    {
-        spawn_metadata_fetch(app, opts, state.schema_cache.clone());
+        .map(|m| (m.opts.clone(), m.info.database.clone()));
+    if let Some((opts, active_db)) = opts_for_refresh {
+        spawn_metadata_fetch(app, opts, active_db, state.schema_cache.clone());
     }
 
     Ok(CsvImportResult {
@@ -2571,7 +3020,7 @@ pub async fn execute_csv_import(
     })
 }
 
-async fn run_plan_internal(
+pub(crate) async fn run_plan_internal(
     state: &DbManagerState,
     plan: &[(String, PolicyEffect, Option<u32>)],
     max_rows: usize,
@@ -2643,6 +3092,8 @@ async fn run_plan_internal(
                     })?;
                     let mut ws = state.safety_state.write().await;
                     clear_uncommitted_fields(&mut ws);
+                    drop(ws);
+                    state.sandbox_changes.write().await.clear();
                     sandbox_reconnected = true;
                 } else {
                     let _ = new_conn.query_drop("SET autocommit = 1").await;
@@ -2655,10 +3106,28 @@ async fn run_plan_internal(
 
     let conn = conn_guard.as_mut().unwrap();
     let mut last_result: Option<QueryExecutionResult> = None;
+    let sandbox_mode = state.safety_state.read().await.mode == ExecutionMode::Sandbox;
 
     for (idx, (stmt_sql, effect, stmt_line)) in plan.iter().enumerate() {
+        let capture = if sandbox_mode && *effect == PolicyEffect::MarkDirty {
+            begin_sandbox_capture(conn, stmt_sql, *stmt_line).await
+        } else {
+            None
+        };
         match execute_single_streaming(conn, stmt_sql, max_rows).await {
             Ok(res) => {
+                if let Some(cap) = capture {
+                    if let Some(change) =
+                        finish_sandbox_capture(conn, cap, res.affected_rows).await
+                    {
+                        let mut changes = state.sandbox_changes.write().await;
+                        changes.push(change);
+                        let len = changes.len();
+                        if len > 30 {
+                            changes.drain(0..len - 30);
+                        }
+                    }
+                }
                 state
                     .apply_policy_effect(*effect, *stmt_line, stmt_sql)
                     .await;
@@ -2679,6 +3148,342 @@ async fn run_plan_internal(
     }
 
     Ok((last_result, sandbox_reconnected, None))
+}
+
+#[derive(Debug, Clone)]
+enum SandboxDmlInfo {
+    Update { table: String, where_sql: Option<String> },
+    Delete { table: String, where_sql: Option<String> },
+    Insert { table: String },
+}
+
+#[derive(Debug, Clone)]
+struct SandboxCapture {
+    info: SandboxDmlInfo,
+    table: String,
+    before_rows: Vec<HashMap<String, String>>,
+    columns: Vec<String>,
+    primary_keys: Vec<String>,
+    sql_preview: String,
+}
+
+fn parse_sandbox_dml(sql: &str) -> Option<SandboxDmlInfo> {
+    let dialect = MySqlDialect {};
+    let mut stmts = Parser::parse_sql(&dialect, sql).ok()?;
+    if stmts.len() != 1 {
+        return None;
+    }
+    match stmts.remove(0) {
+        Statement::Update {
+            table, selection, ..
+        } => {
+            let table_name = match &table.relation {
+                TableFactor::Table { name, .. } => name.to_string(),
+                _ => return None,
+            };
+            Some(SandboxDmlInfo::Update {
+                table: table_name,
+                where_sql: selection.map(|e| e.to_string()),
+            })
+        }
+        Statement::Delete(Delete { from, selection, .. }) => {
+            let list = match from {
+                FromTable::WithFromKeyword(v) | FromTable::WithoutKeyword(v) => v,
+            };
+            let table_name = match list.first().map(|t| &t.relation) {
+                Some(TableFactor::Table { name, .. }) => name.to_string(),
+                _ => return None,
+            };
+            Some(SandboxDmlInfo::Delete {
+                table: table_name,
+                where_sql: selection.map(|e| e.to_string()),
+            })
+        }
+        Statement::Insert(ins) => Some(SandboxDmlInfo::Insert {
+            table: ins.table_name.to_string(),
+        }),
+        _ => None,
+    }
+}
+
+fn bare_table_name(name: &str) -> String {
+    name.split('.')
+        .last()
+        .unwrap_or(name)
+        .trim()
+        .trim_matches('`')
+        .trim_matches('"')
+        .to_string()
+}
+
+fn quote_mysql_table(name: &str) -> String {
+    let bare = bare_table_name(name);
+    format!("`{}`", bare.replace('`', "``"))
+}
+
+fn sql_string_literal(value: &str) -> String {
+    format!("'{}'", value.replace('\\', "\\\\").replace('\'', "''"))
+}
+
+fn result_to_maps(result: &QueryExecutionResult) -> (Vec<String>, Vec<HashMap<String, String>>) {
+    let columns = result.columns.iter().map(|c| c.name.clone()).collect::<Vec<_>>();
+    let rows = result
+        .rows
+        .iter()
+        .map(|row| {
+            let mut map = HashMap::new();
+            for (idx, col) in result.columns.iter().enumerate() {
+                let cell = row.get(idx);
+                let text = match cell {
+                    Some(c) if c.kind == "null" => "<NULL>".to_string(),
+                    Some(c) if c.kind == "blob" => format!("<{}>", c.value),
+                    Some(c) => c.value.clone(),
+                    None => String::new(),
+                };
+                map.insert(col.name.clone(), text);
+            }
+            map
+        })
+        .collect();
+    (columns, rows)
+}
+
+async fn sandbox_primary_keys(conn: &mut Conn, table: &str) -> Vec<String> {
+    let sql = format!(
+        "SELECT COLUMN_NAME FROM information_schema.COLUMNS \
+         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = {} AND COLUMN_KEY = 'PRI' \
+         ORDER BY ORDINAL_POSITION",
+        sql_string_literal(&bare_table_name(table))
+    );
+    match conn.query::<String, _>(sql).await {
+        Ok(cols) => cols,
+        Err(_) => Vec::new(),
+    }
+}
+
+async fn sandbox_select_rows(conn: &mut Conn, sql: &str) -> Option<QueryExecutionResult> {
+    execute_single_streaming(conn, sql, 100).await.ok()
+}
+
+async fn begin_sandbox_capture(
+    conn: &mut Conn,
+    sql: &str,
+    _line: Option<u32>,
+) -> Option<SandboxCapture> {
+    let info = parse_sandbox_dml(sql)?;
+    let table = match &info {
+        SandboxDmlInfo::Update { table, .. }
+        | SandboxDmlInfo::Delete { table, .. }
+        | SandboxDmlInfo::Insert { table } => table.clone(),
+    };
+    let primary_keys = sandbox_primary_keys(conn, &table).await;
+    let mut before_rows = Vec::new();
+    let mut columns = Vec::new();
+    if let SandboxDmlInfo::Update { where_sql, .. } | SandboxDmlInfo::Delete { where_sql, .. } = &info {
+        let where_clause = where_sql.as_deref().unwrap_or("1 = 1");
+        let select_sql = format!(
+            "SELECT * FROM {} WHERE {} LIMIT 100",
+            quote_mysql_table(&table),
+            where_clause
+        );
+        if let Some(result) = sandbox_select_rows(conn, &select_sql).await {
+            let (cols, rows) = result_to_maps(&result);
+            columns = cols;
+            before_rows = rows;
+        }
+    }
+    Some(SandboxCapture {
+        info,
+        table,
+        before_rows,
+        columns,
+        primary_keys,
+        sql_preview: make_sql_preview(sql),
+    })
+}
+
+fn row_key(row: &HashMap<String, String>, keys: &[String]) -> String {
+    keys.iter()
+        .map(|k| row.get(k).cloned().unwrap_or_default())
+        .collect::<Vec<_>>()
+        .join("\u{1f}")
+}
+
+fn where_from_key(keys: &[String], row: &HashMap<String, String>) -> Option<String> {
+    if keys.is_empty() {
+        return None;
+    }
+    Some(
+        keys.iter()
+            .map(|k| {
+                let v = row.get(k).cloned().unwrap_or_default();
+                if v == "<NULL>" {
+                    format!("{} IS NULL", escape_mysql_ident(k))
+                } else {
+                    format!("{} = {}", escape_mysql_ident(k), sql_string_literal(&v))
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" AND "),
+    )
+}
+
+async fn finish_sandbox_capture(
+    conn: &mut Conn,
+    capture: SandboxCapture,
+    affected_rows: u64,
+) -> Option<SandboxChange> {
+    let table = capture.table.clone();
+    let mut rows: Vec<SandboxRowDiff> = Vec::new();
+    let mut message: Option<String> = None;
+
+    match &capture.info {
+        SandboxDmlInfo::Delete { .. } => {
+            for row in capture.before_rows.iter().take(100) {
+                let cells = capture
+                    .columns
+                    .iter()
+                    .map(|col| SandboxCellDiff {
+                        column: col.clone(),
+                        before: row.get(col).cloned().unwrap_or_default(),
+                        after: String::new(),
+                        changed: true,
+                    })
+                    .collect();
+                rows.push(SandboxRowDiff {
+                    kind: "delete".to_string(),
+                    key: row_key(row, &capture.primary_keys),
+                    cells,
+                });
+            }
+            if rows.is_empty() {
+                message = Some("没有抓到可对比的删除前数据（可能 WHERE 未命中或表无读取权限）。".to_string());
+            }
+        }
+        SandboxDmlInfo::Update { .. } => {
+            if capture.primary_keys.is_empty() {
+                message = Some("该表没有主键，无法精确匹配修改后的行；下方仅展示修改前快照。".to_string());
+            }
+            for row in capture.before_rows.iter().take(100) {
+                let after_row = match where_from_key(&capture.primary_keys, row) {
+                    Some(where_clause) => {
+                        let select_sql = format!(
+                            "SELECT * FROM {} WHERE {} LIMIT 1",
+                            quote_mysql_table(&table),
+                            where_clause
+                        );
+                        sandbox_select_rows(conn, &select_sql)
+                            .await
+                            .and_then(|r| result_to_maps(&r).1.into_iter().next())
+                    }
+                    None => None,
+                };
+                let mut columns = capture.columns.clone();
+                if let Some(after) = &after_row {
+                    for col in after.keys() {
+                        if !columns.contains(col) {
+                            columns.push(col.clone());
+                        }
+                    }
+                }
+                let cells = columns
+                    .iter()
+                    .map(|col| {
+                        let before = row.get(col).cloned().unwrap_or_default();
+                        let after = after_row
+                            .as_ref()
+                            .and_then(|r| r.get(col).cloned())
+                            .unwrap_or_default();
+                        SandboxCellDiff {
+                            column: col.clone(),
+                            changed: before != after,
+                            before,
+                            after,
+                        }
+                    })
+                    .collect();
+                rows.push(SandboxRowDiff {
+                    kind: "update".to_string(),
+                    key: row_key(row, &capture.primary_keys),
+                    cells,
+                });
+            }
+            if rows.is_empty() {
+                message = Some("WHERE 未命中任何行，本次 UPDATE 没有可对比的数据。".to_string());
+            }
+        }
+        SandboxDmlInfo::Insert { .. } => {
+            let mut after_row: Option<HashMap<String, String>> = None;
+            if !capture.primary_keys.is_empty() {
+                let pk = capture.primary_keys.first().cloned().unwrap_or_default();
+                let select_sql = format!(
+                    "SELECT * FROM {} WHERE {} = LAST_INSERT_ID() LIMIT 1",
+                    quote_mysql_table(&table),
+                    escape_mysql_ident(&pk)
+                );
+                after_row = sandbox_select_rows(conn, &select_sql)
+                    .await
+                    .and_then(|r| result_to_maps(&r).1.into_iter().next());
+                if after_row.is_none() {
+                    let fallback_sql = format!(
+                        "SELECT * FROM {} ORDER BY {} DESC LIMIT 1",
+                        quote_mysql_table(&table),
+                        escape_mysql_ident(&pk)
+                    );
+                    after_row = sandbox_select_rows(conn, &fallback_sql)
+                        .await
+                        .and_then(|r| result_to_maps(&r).1.into_iter().next());
+                }
+            }
+            if let Some(after) = after_row {
+                let cells = after
+                    .iter()
+                    .map(|(col, val)| SandboxCellDiff {
+                        column: col.clone(),
+                        before: String::new(),
+                        after: val.clone(),
+                        changed: true,
+                    })
+                    .collect();
+                rows.push(SandboxRowDiff {
+                    kind: "insert".to_string(),
+                    key: "new".to_string(),
+                    cells,
+                });
+            } else {
+                message = Some(format!(
+                    "已影响 {} 行，但未能自动定位新增行的完整字段（表没有主键或使用批量插入）。",
+                    affected_rows
+                ));
+            }
+        }
+    }
+
+    if rows.is_empty() && message.is_none() {
+        return None;
+    }
+    Some(SandboxChange {
+        table: bare_table_name(&table),
+        kind: match capture.info {
+            SandboxDmlInfo::Update { .. } => "update".to_string(),
+            SandboxDmlInfo::Delete { .. } => "delete".to_string(),
+            SandboxDmlInfo::Insert { .. } => "insert".to_string(),
+        },
+        sql_preview: capture.sql_preview,
+        rows,
+        message,
+    })
+}
+
+#[tauri::command]
+pub async fn get_sandbox_changes(
+    state: State<'_, DbManagerState>,
+) -> Result<Vec<SandboxChange>, String> {
+    Ok(state.sandbox_changes.read().await.clone())
+}
+
+async fn clear_sandbox_changes(state: &DbManagerState) {
+    state.sandbox_changes.write().await.clear();
 }
 
 async fn execute_single_streaming(
@@ -2775,7 +3580,7 @@ fn is_binary_blob_type(ct: ColumnType, character_set: u16) -> bool {
         )
 }
 
-fn format_column_type(col: &Column) -> String {
+pub(crate) fn format_column_type(col: &Column) -> String {
     match col.column_type() {
         ColumnType::MYSQL_TYPE_LONGLONG => "BIGINT".to_string(),
         ColumnType::MYSQL_TYPE_LONG => "INT".to_string(),
@@ -2827,7 +3632,7 @@ fn format_blob_size(len: usize) -> String {
     }
 }
 
-fn decode_row(mut row: Row, cols: &[Column]) -> Vec<CellValue> {
+pub(crate) fn decode_row(mut row: Row, cols: &[Column]) -> Vec<CellValue> {
     let mut cells = Vec::with_capacity(cols.len());
     for (idx, col) in cols.iter().enumerate() {
         let val = row.take::<Value, usize>(idx).unwrap_or(Value::NULL);
@@ -2933,7 +3738,8 @@ pub async fn save_history_sql(
         .collect::<String>();
     let filename = format!("{}_{}.sql", stamp, suffix);
     let target = state.paths.history_dir.join(&filename);
-    fs::write(&target, &sql).map_err(|e| format!("保存历史文件失败：{}", e))?;
+    crate::paths::atomic_write_bytes(&target, sql.as_bytes())
+        .map_err(|e| format!("保存历史文件失败：{}", e))?;
 
     let max_records = settings_state
         .get_snapshot()
@@ -3092,9 +3898,29 @@ mod tests {
             ExecutionMode::ReadOnly
         );
         assert_eq!(
+            resolve_connection_initial_mode("red", true, "Normal", "ReadOnly"),
+            ExecutionMode::ReadOnly
+        );
+        assert_eq!(
+            resolve_connection_initial_mode("red", false, "Normal", "ReadOnly"),
+            ExecutionMode::Normal
+        );
+        assert_eq!(
+            resolve_connection_initial_mode("orange", true, "Normal", "ReadOnly"),
+            ExecutionMode::Normal
+        );
+        assert_eq!(
             resolve_initial_mode("neutral", "Sandbox", "ReadOnly"),
             ExecutionMode::Normal
         );
+
+        // 旧版 connections.json 缺少 auto_read_only 字段时向后兼容，默认 true
+        let legacy: StoredConnection = serde_json::from_str(
+            r#"{"id":"c1","name":"prod","host":"10.0.0.1","user":"ro","env_tag":"red"}"#,
+        )
+        .unwrap();
+        assert!(legacy.auto_read_only);
+        assert_eq!(legacy.env_tag, "red");
     }
 
     #[test]
@@ -3248,6 +4074,7 @@ mod tests {
             encrypted_password: String::new(),
             database: None,
             env_tag: "green".to_string(),
+            ..Default::default()
         }];
         let json = serde_json::to_string_pretty(&empty_pwd_conn).unwrap();
         assert!(json.contains("\"encrypted_password\": \"\""));
@@ -3576,5 +4403,32 @@ mod tests {
         assert_eq!(report.steps[0].key, "idx_age");
         assert_eq!(report.steps[0].rows, "128");
         assert_eq!(report.steps[0].extra, "Using index condition; Using where");
+    }
+
+    #[test]
+    fn test_parse_sandbox_dml_and_primary_key_where() {
+        let update = parse_sandbox_dml("UPDATE students SET name = '李四' WHERE id = 1").unwrap();
+        match update {
+            SandboxDmlInfo::Update { table, where_sql } => {
+                assert_eq!(table, "students");
+                assert!(where_sql.unwrap().contains("id = 1"));
+            }
+            _ => panic!("应识别为 UPDATE"),
+        }
+        let delete = parse_sandbox_dml("DELETE FROM `orders` WHERE user_id = 9").unwrap();
+        match delete {
+            SandboxDmlInfo::Delete { table, .. } => assert_eq!(table, "`orders`"),
+            _ => panic!("应识别为 DELETE"),
+        }
+        let insert = parse_sandbox_dml("INSERT INTO students (name) VALUES ('QA')").unwrap();
+        assert!(matches!(insert, SandboxDmlInfo::Insert { .. }));
+
+        let row = HashMap::from([
+            ("id".to_string(), "7".to_string()),
+            ("name".to_string(), "张三".to_string()),
+        ]);
+        let where_clause = where_from_key(&["id".to_string()], &row).unwrap();
+        assert_eq!(where_clause, "`id` = '7'");
+        assert_eq!(row_key(&row, &["id".to_string()]), "7");
     }
 }

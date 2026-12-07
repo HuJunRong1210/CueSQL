@@ -15,7 +15,7 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["nsis", "appimage"],
+    "targets": ["nsis"],
     "createUpdaterArtifacts": true,
     "icon": [
       "icons/32x32.png",
@@ -27,9 +27,13 @@
     "windows": {
       "nsis": {
         "languages": ["SimpChinese"],
+        "displayLanguageSelector": false,
         "installMode": "currentUser",
         "compression": "lzma",
         "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico",
+        "headerImage": "nsis/header.bmp",
+        "sidebarImage": "nsis/sidebar.bmp",
         "installerHooks": "./nsis/hooks.nsh"
       }
     }

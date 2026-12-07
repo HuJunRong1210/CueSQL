@@ -1,5 +1,6 @@
 import { api } from "./api.js";
 import { appState } from "./state.js";
+import { runMotion } from "./motion.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -38,13 +39,13 @@ const ONBOARDING_PAGES = [
   {
     badge: "第 3 / 5 页 · 安全护栏",
     title: "三态安全执行引擎",
-    subtitle: "基于 AST 语法树全量校验，防误删、防误改、支持沙盒随时反悔",
+    subtitle: "执行前自动完成全量 SQL 语法安全校验，防误删、防误改、支持沙盒随时回滚",
     icon: `<svg viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
       <path d="M24 7L38 12.5V23.5C38 31.8 31.9 38.6 24 41C16.1 38.6 10 31.8 10 23.5V12.5L24 7Z" stroke="currentColor" stroke-width="2.4" stroke-linejoin="round"/>
       <path d="M18.5 24L22.5 28L30 20" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
     </svg>`,
     points: [
-      { label: "正常 / 只读 / 沙盒", text: "只读拦截一切写入；沙盒关闭 autocommit，拦截不可逆 DDL 并可随时回滚。" },
+      { label: "正常 / 只读 / 沙盒", text: "只读拦截一切修改；沙盒暂存草稿并拦截不可逆变更，支持随时回滚。" },
       { label: "红绿环境色标联动", text: "重要生产库自动设红标默认只读，练习库绿标畅写，顶部色条清晰提示。" },
       { label: "沙盒计数与高危确认", text: "未提交修改实时计数并支持悬停预览 SQL 行；DROP / 无 WHERE 删改二次拦截。" },
     ],
@@ -161,8 +162,16 @@ function renderPage(direction = "none") {
   `;
 
   if (direction === "next" || direction === "prev") {
-    void stage.offsetWidth;
-    stage.classList.add(direction === "next" ? "onboard-enter-next" : "onboard-enter-prev");
+    const dx = direction === "next" ? 6 : -6;
+    runMotion(
+      "onboard:stage",
+      stage,
+      [
+        { opacity: 0.4, transform: `translate3d(${dx}px, 0, 0)` },
+        { opacity: 1, transform: "translate3d(0, 0, 0)" },
+      ],
+      { duration: 260, easing: "cubic-bezier(0.25, 1, 0.5, 1)" }
+    );
   }
 
   prevBtn.disabled = isFirst;

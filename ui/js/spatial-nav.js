@@ -30,10 +30,12 @@ const TEXT_INPUT_TYPES = new Set([
 ]);
 
 const FLOATING_POPUP_IDS = [
+  "cuesql-color-picker",
+  "cuesql-cell-peek",
   "more-menu",
   "history-popover",
   "editor-context-menu",
-  "tree-context-menu",
+  "dynamic-context-menu",
 ];
 
 /**
@@ -43,7 +45,10 @@ const FLOATING_POPUP_IDS = [
  */
 function shouldBypassSpatialNav(activeEl, key) {
   if (!activeEl || !(activeEl instanceof Element)) return false;
-  if (activeEl.closest('.cm-editor, [contenteditable="true"]')) {
+  if (activeEl.closest('.cm-editor, .cs-menu, [contenteditable="true"]')) {
+    return true;
+  }
+  if (activeEl.getAttribute("role") === "combobox" && activeEl.getAttribute("aria-expanded") === "true") {
     return true;
   }
 
@@ -70,18 +75,16 @@ function shouldBypassSpatialNav(activeEl, key) {
  * 否则在主界面非编辑区中收集候选控件。
  */
 function getNavigationScope(activeEl, eventTarget) {
-  const openDialogs = Array.from(document.querySelectorAll("dialog[open]"));
-  if (openDialogs.length > 0) {
-    return openDialogs[openDialogs.length - 1];
-  }
-
   for (const id of FLOATING_POPUP_IDS) {
     const popup = document.getElementById(id);
     if (popup && !popup.classList.contains("hidden")) {
-      if ((activeEl && popup.contains(activeEl)) || (eventTarget instanceof Element && popup.contains(eventTarget))) {
-        return popup;
-      }
+      return popup;
     }
+  }
+
+  const openDialogs = Array.from(document.querySelectorAll("dialog[open]"));
+  if (openDialogs.length > 0) {
+    return openDialogs[openDialogs.length - 1];
   }
 
   return document.body;
@@ -89,6 +92,7 @@ function getNavigationScope(activeEl, eventTarget) {
 
 function isElementVisiblyFocusable(el, scope) {
   if (!el || !(el instanceof HTMLElement)) return false;
+  if (el.classList.contains("cs-native-hidden") || el.getAttribute("aria-hidden") === "true") return false;
   if (el.disabled || el.getAttribute("aria-disabled") === "true") return false;
   if (el.tabIndex < 0 && el.tagName !== "SUMMARY") return false;
   if (el.closest('.cm-editor, [aria-hidden="true"], .hidden, dialog:not([open])')) {
