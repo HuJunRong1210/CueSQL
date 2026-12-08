@@ -508,24 +508,6 @@ export function animateElementHeight(el, fromH, toH, opts = {}) {
   return anim;
 }
 
-/**
- * 局部视口高度平顺过渡（专用于设置内联面板切换，不改变外层 dialog 尺寸，避免滚动锚点跳动）
- */
-export function animateViewportHeight(viewportEl, innerEl, mutateFn, opts = {}) {
-  if (!viewportEl || typeof mutateFn !== "function") {
-    if (typeof mutateFn === "function") mutateFn();
-    return null;
-  }
-  // 与「意见反馈」弹窗完全同源的测量/过渡机制：
-  // 读取旧高度 → 同步提交 DOM → 以 auto 测量新高度 → WAAPI 插值 height → 结束清理内联高度。
-  // 滚动容器在 CSS 中固定 overflow-anchor: none，杜绝下方内容抽搐与 translateY 上飘。
-  return animateHeight(viewportEl, mutateFn, {
-    duration: opts.duration ?? DEFAULT_HEIGHT_MS,
-    minDelta: opts.minDelta ?? HEIGHT_MIN_DELTA_PX,
-    onFinish: opts.onFinish,
-  });
-}
-
 export function animateHeight(el, mutateFn, opts = {}) {
   if (!el) return typeof mutateFn === "function" ? mutateFn() : undefined;
   const isDialog = el.tagName === "DIALOG";

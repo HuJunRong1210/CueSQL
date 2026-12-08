@@ -783,6 +783,7 @@ dialog.modal#dlg-settings {
   min-width: 0;
   min-height: 0;
   overflow-y: auto;
+  scrollbar-gutter: stable;
 }
 
 .settings-nav button {
@@ -1321,9 +1322,9 @@ dialog.modal#dlg-settings {
 /* 个性外观定制控件（全局背景 / 字体颜色 / 终端视觉强化） */
 .custom-mode-pills {
   position: relative;
-  display: inline-flex;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   align-items: center;
-  flex-wrap: wrap;
   gap: 0.25rem;
   padding: 3px;
   border-radius: var(--radius-pill);
@@ -1335,6 +1336,13 @@ dialog.modal#dlg-settings {
 .custom-mode-pills .btn {
   position: relative;
   z-index: 2;
+  min-width: 0;
+  justify-content: center;
+  padding: 0.5625rem 0.625rem;
+  min-height: 2.15rem;
+  line-height: 1.25;
+  white-space: normal;
+  text-align: center;
   border-color: transparent;
   background: transparent;
   pointer-events: auto;
@@ -1351,12 +1359,17 @@ dialog.modal#dlg-settings {
 :root .custom-mode-pills .seg-thumb {
   top: 3px;
   bottom: 3px;
+  left: 0;
   z-index: 0;
-  opacity: 1;
+  opacity: 0;
   pointer-events: none;
   background: var(--segment-active-bg);
   border: 1px solid var(--segment-active-border);
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08);
+}
+
+:root .custom-mode-pills .seg-thumb.is-ready {
+  opacity: 1;
 }
 
 .bg-mode-viewport {
@@ -1364,13 +1377,13 @@ dialog.modal#dlg-settings {
 }
 
 .bg-mode-inner {
-  display: flex;
-  flex-direction: column;
-  gap: 0.5rem;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
   padding: 2px 0;
 }
 
 .custom-panel-subbox {
+  grid-area: 1 / 1;
   display: flex;
   flex-direction: column;
   gap: 0.55rem;
@@ -1378,6 +1391,14 @@ dialog.modal#dlg-settings {
   border-radius: var(--radius-md);
   border: 1px solid var(--surface-l4-border);
   background: var(--surface-l4);
+  opacity: 1;
+  visibility: visible;
+}
+
+.custom-panel-subbox[aria-hidden="true"] {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
 }
 
 .custom-bg-presets {
@@ -1470,18 +1491,25 @@ dialog.modal#dlg-settings {
 
 .custom-range-row input[type="range"] {
   flex: 1;
+  min-width: 0;
   accent-color: var(--accent);
 }
 
 .custom-range-val {
-  min-width: 2.75rem;
+  flex: 0 0 2.75rem;
+  width: 2.75rem;
   text-align: right;
   font-family: var(--mono);
   font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
   color: var(--text-muted);
 }
 
 .contrast-warning-banner {
+  display: flex;
+  align-items: center;
+  min-height: 2.8rem;
   padding: 0.45rem 0.65rem;
   border-radius: var(--radius-sm);
   border: 1px solid color-mix(in srgb, var(--warn-text) 32%, transparent);
@@ -1489,6 +1517,28 @@ dialog.modal#dlg-settings {
   color: var(--warn-text);
   font-size: 0.75rem;
   line-height: 1.45;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.contrast-warning-banner.is-visible {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+}
+
+.contrast-warning-banner .readability-opt-bar {
+  width: 100%;
+  min-height: 1.85rem;
+  flex-wrap: nowrap;
+}
+
+.contrast-warning-banner #set-contrast-warning-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .terminal-effect-grid {

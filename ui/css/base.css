@@ -77,6 +77,33 @@ body {
   display: flex;
   flex-direction: column;
   position: relative;
+  cursor: default;
+}
+
+/* 输入区保持系统 I 型指针与高对比文本光标，非输入区使用默认指针。 */
+input[type="text"],
+input[type="number"],
+input[type="password"],
+input[type="search"],
+textarea,
+select,
+[contenteditable="true"],
+.cm-content {
+  cursor: text;
+  caret-color: var(--accent-strong, var(--accent));
+}
+
+select,
+button,
+a,
+label,
+[role="button"],
+[role="tab"] {
+  cursor: pointer;
+}
+
+.cm-cursor {
+  border-left-color: var(--accent-strong, var(--accent)) !important;
 }
 
 /* 顶部极细柔和环境指示线 */
@@ -384,11 +411,11 @@ svg.icon-stroke line {
 @keyframes fluent-modal-in {
   from {
     opacity: 0;
-    transform: scale(0.96) translateY(4px);
+    transform: translate3d(0, 4px, 0);
   }
   to {
     opacity: 1;
-    transform: scale(1) translateY(0);
+    transform: translate3d(0, 0, 0);
   }
 }
 

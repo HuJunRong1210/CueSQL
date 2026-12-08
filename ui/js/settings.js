@@ -6,7 +6,6 @@ import {
   runMotion,
   animateFlip,
   animateModalHeight,
-  animateViewportHeight,
   shouldSkipMotion,
 } from "./motion.js";
 import { initStoragePanel, refreshStorageOverview } from "./storage.js";
@@ -200,6 +199,8 @@ let systemThemeWatcherAttached = false;
 let cachedBgImageName = "";
 let cachedBgImageDataUrl = "";
 let bgLoadSeq = 0;
+let bgPreviewLoadSeq = 0;
+let bgPreviewLoadingName = "";
 
 function sanitizeHexColor(val) {
   const s = String(val || "").trim();
@@ -353,6 +354,7 @@ function triggerBgCrossfade(prevColor, prevImage, prevCustomOn) {
 
 function applyBackgroundVisuals(ap, onImageLoaded = null) {
   const root = document.documentElement;
+  const applySeq = ++bgLoadSeq;
   const prevCustomOn = root.getAttribute("data-custom-bg");
   const prevBgColor = root.style.getPropertyValue("--custom-bg-color");
   const prevBgImage = root.style.getPropertyValue("--custom-bg-image");
@@ -398,18 +400,19 @@ function applyBackgroundVisuals(ap, onImageLoaded = null) {
       root.style.setProperty("--custom-bg-image", `url("${cachedBgImageDataUrl}")`);
       return;
     }
-    const seq = ++bgLoadSeq;
     api
       .loadBackgroundImage(imageFile)
       .then((dataUrl) => {
-        if (seq !== bgLoadSeq || !dataUrl) return;
+        if (applySeq !== bgLoadSeq || !dataUrl) return;
         cachedBgImageName = imageFile;
         cachedBgImageDataUrl = dataUrl;
         root.style.setProperty("--custom-bg-image", `url("${dataUrl}")`);
         onImageLoaded?.();
       })
       .catch(() => {
-        if (seq !== bgLoadSeq) return;
+        if (applySeq !== bgLoadSeq) return;
+        cachedBgImageName = "";
+        cachedBgImageDataUrl = "";
         root.style.setProperty("--custom-bg-image", "none");
         root.setAttribute("data-custom-bg", "off");
       });
@@ -433,7 +436,8 @@ function updateContrastWarning(settings) {
   const textRgb = parseHexRgb(textHex);
   const baseBgRgb = parseHexRgb(base.bg);
   if (!textRgb || !baseBgRgb) {
-    warnEl.classList.add("hidden");
+    warnEl.classList.remove("is-visible");
+    warnEl.setAttribute("aria-hidden", "true");
     return;
   }
 
@@ -478,9 +482,11 @@ function updateContrastWarning(settings) {
       "当前文字颜色与背景明暗接近，可能影响阅读清晰度，可点击右侧按钮一键优化。";
     if (warnTxt) warnTxt.textContent = msg;
     else warnEl.textContent = msg;
-    warnEl.classList.remove("hidden");
+    warnEl.classList.add("is-visible");
+    warnEl.setAttribute("aria-hidden", "false");
   } else {
-    warnEl.classList.add("hidden");
+    warnEl.classList.remove("is-visible");
+    warnEl.setAttribute("aria-hidden", "true");
   }
 }
 
@@ -509,10 +515,31 @@ function syncCustomizationPreview(settings) {
     card.style.backgroundColor = "";
     card.style.setProperty("--preview-bg-image", resolveBgGradientCss(ap).css);
     card.style.setProperty("--preview-scrim-opacity", String(overlayPct / 100));
-  } else if (bgMode === "image" && imageFile && cachedBgImageName === imageFile && cachedBgImageDataUrl) {
+  } else if (bgMode === "image" && imageFile) {
     card.style.backgroundColor = "";
-    card.style.setProperty("--preview-bg-image", `url("${cachedBgImageDataUrl}")`);
     card.style.setProperty("--preview-scrim-opacity", String(overlayPct / 100));
+    if (cachedBgImageName === imageFile && cachedBgImageDataUrl) {
+      card.style.setProperty("--preview-bg-image", `url("${cachedBgImageDataUrl}")`);
+    } else {
+      card.style.setProperty("--preview-bg-image", "none");
+      if (bgPreviewLoadingName !== imageFile) {
+        bgPreviewLoadSeq += 1;
+        bgPreviewLoadingName = imageFile;
+        const seq = ++bgPreviewLoadSeq;
+        api
+          .loadBackgroundImage(imageFile)
+          .then((dataUrl) => {
+            if (seq !== bgPreviewLoadSeq || !dataUrl) return;
+            cachedBgImageName = imageFile;
+            cachedBgImageDataUrl = dataUrl;
+            if ($("dlg-settings")?.open && draftSettings) syncCustomizationPreview(draftSettings);
+          })
+          .catch(() => {})
+          .finally(() => {
+            if (bgPreviewLoadingName === imageFile) bgPreviewLoadingName = "";
+          });
+      }
+    }
   } else {
     card.style.backgroundColor = "";
     card.style.removeProperty("--preview-bg-image");
@@ -719,41 +746,69 @@ function syncBgModeSegThumb(bgMode, { immediate = false } = {}) {
   const pills = $("set-bg-mode-pills");
   const thumb = $("bg-mode-seg-thumb");
   if (!pills || !thumb) return;
+  thumb.classList.remove("is-ready");
   const activeBtn = pills.querySelector(`[data-bg-mode="${bgMode}"]`) || pills.querySelector("[data-bg-mode]");
   if (!activeBtn) return;
 
-  const pillsRect = pills.getBoundingClientRect();
-  const btnRect = activeBtn.getBoundingClientRect();
-  if (pillsRect.width <= 0 || btnRect.width <= 0) {
+  const targetX = activeBtn.offsetLeft;
+  const targetW = activeBtn.offsetWidth;
+  if (targetW <= 0) {
     requestAnimationFrame(() => syncBgModeSegThumb(bgMode, { immediate: true }));
     return;
   }
 
-  const targetX = btnRect.left - pillsRect.left;
-  const targetW = btnRect.width;
   const prevX = lastBgModeThumbX;
   lastBgModeThumbX = targetX;
 
   thumb.style.width = `${targetW}px`;
   if (immediate || prevX === null || shouldSkipMotion()) {
     thumb.style.transform = `translate3d(${targetX}px, 0, 0)`;
+    thumb.classList.add("is-ready");
     return;
   }
-  const prevW = parseFloat(thumb.dataset.prevW || String(targetW));
-  thumb.dataset.prevW = String(targetW);
   thumb.style.transform = `translate3d(${targetX}px, 0, 0)`;
+  thumb.classList.add("is-ready");
   runMotion(
     "settings:bg-mode-thumb",
     thumb,
     [
-      { transform: `translate3d(${prevX}px, 0, 0)`, width: `${prevW}px` },
-      { transform: `translate3d(${targetX}px, 0, 0)`, width: `${targetW}px` },
+      { transform: `translate3d(${prevX}px, 0, 0)` },
+      { transform: `translate3d(${targetX}px, 0, 0)` },
     ],
     { duration: 280, easing: "cubic-bezier(0.25, 1, 0.5, 1)", fill: "none" }
   );
 }
 
-function syncCustomizationControls(s) {
+function syncBgModePanelState(bgMode, { animate = false } = {}) {
+  const panelByMode = {
+    default: "set-bg-default-box",
+    solid: "set-bg-solid-box",
+    gradient: "set-bg-gradient-box",
+    image: "set-bg-image-box",
+  };
+  Object.entries(panelByMode).forEach(([mode, id]) => {
+    const panel = $(id);
+    if (!panel) return;
+    const active = mode === bgMode;
+    panel.classList.remove("hidden");
+    panel.classList.toggle("is-active", active);
+    panel.setAttribute("aria-hidden", active ? "false" : "true");
+    panel.inert = !active;
+    if (active && animate && !shouldSkipMotion()) {
+      runMotion(
+        "settings:bg-mode-panel",
+        panel,
+        [
+          { opacity: 0, transform: "translate3d(0, 6px, 0)" },
+          { opacity: 1, transform: "translate3d(0, 0, 0)" },
+        ],
+        { duration: 240, easing: "cubic-bezier(0.25, 1, 0.5, 1)", fill: "none" }
+      );
+    }
+  });
+}
+
+function syncCustomizationControls(s, { animateBgMode = false } = {}) {
   const ap = s.appearance || {};
   const bgMode = VALID_BG_MODES.has(ap.bg_mode) ? ap.bg_mode : "default";
   document.querySelectorAll("#set-bg-mode-pills [data-bg-mode]").forEach((btn) => {
@@ -762,10 +817,7 @@ function syncCustomizationControls(s) {
     btn.setAttribute("aria-pressed", active ? "true" : "false");
   });
   syncBgModeSegThumb(bgMode);
-  $("set-bg-default-box")?.classList.toggle("hidden", bgMode !== "default");
-  $("set-bg-solid-box")?.classList.toggle("hidden", bgMode !== "solid");
-  $("set-bg-gradient-box")?.classList.toggle("hidden", bgMode !== "gradient");
-  $("set-bg-image-box")?.classList.toggle("hidden", bgMode !== "image");
+  syncBgModePanelState(bgMode, { animate: animateBgMode });
   $("set-bg-overlay-box")?.classList.toggle("hidden", bgMode === "default");
 
   if ($("set-bg-color")) {
@@ -913,7 +965,7 @@ function bindControlValues(s) {
   syncCustomSelectsIn($("dlg-settings"));
 }
 
-function switchSection(section, force = false) {
+function switchSection(section, force = false, { animate = true } = {}) {
   const currentPanel = document.querySelector(`.settings-panel[data-panel="${section}"]`);
   if (!force && activeSection === section && currentPanel?.classList.contains("active")) {
     return;
@@ -943,23 +995,25 @@ function switchSection(section, force = false) {
       panel.classList.toggle("hidden", !isTarget);
       if (isTarget) {
         panel.classList.add("active");
-        runMotion(
-          "settings:panel",
-          panel,
-          [
-            { opacity: 0.4, transform: "translate3d(0, 2px, 0)" },
-            { opacity: 1, transform: "translate3d(0, 0, 0)" },
-          ],
-          {
-            duration: 260,
-            easing: "cubic-bezier(0.25, 1, 0.5, 1)",
-            fill: "none",
-            onFinish: () => {
-              panel.style.removeProperty("opacity");
-              panel.style.removeProperty("transform");
-            },
-          }
-        );
+        if (animate) {
+          runMotion(
+            "settings:panel",
+            panel,
+            [
+              { opacity: 0.4, transform: "translate3d(0, 2px, 0)" },
+              { opacity: 1, transform: "translate3d(0, 0, 0)" },
+            ],
+            {
+              duration: 260,
+              easing: "cubic-bezier(0.25, 1, 0.5, 1)",
+              fill: "none",
+              onFinish: () => {
+                panel.style.removeProperty("opacity");
+                panel.style.removeProperty("transform");
+              },
+            }
+          );
+        }
       }
     });
   }
@@ -977,12 +1031,15 @@ export async function openSettingsDialog(targetSection = null) {
   backupSettings = cloneObj(fresh);
   draftSettings = cloneObj(fresh);
 
+  lastBgModeThumbX = null;
+  bgPreviewLoadSeq += 1;
+  bgPreviewLoadingName = "";
   bindControlValues(draftSettings);
   resetResetConfirmState();
   $("set-storage-feedback")?.classList.add("hidden");
   $("about-update-status")?.classList.add("hidden");
   $("about-update-fallback")?.classList.add("hidden");
-  switchSection(activeSection, true);
+  switchSection(activeSection, true, { animate: false });
   $("dlg-settings").showModal();
   requestAnimationFrame(() => {
     syncBgModeSegThumb(draftSettings.appearance?.bg_mode || "default", { immediate: true });
@@ -1207,7 +1264,12 @@ export function initSettingsCenter({ onStatus, onToast, onOpenOnboarding, onOpen
   // 清除背景（背景区独立重置）
   $("btn-clear-bg-all")?.addEventListener("click", () => {
     if (!draftSettings) return;
+    bgPreviewLoadSeq += 1;
+    cachedBgImageName = "";
+    cachedBgImageDataUrl = "";
+    bgPreviewLoadingName = "";
     draftSettings.appearance.bg_mode = "default";
+    draftSettings.appearance.bg_image_file = "";
     draftSettings.appearance.ui_transparency = 18;
     draftSettings.appearance.bg_overlay_opacity = 35;
     draftSettings.appearance.reading_protection = true;
@@ -1216,18 +1278,15 @@ export function initSettingsCenter({ onStatus, onToast, onOpenOnboarding, onOpen
     previewDraft({ skipPerfTier: true });
   });
 
-  // 自定义全局背景模式切换：与「意见反馈」弹窗完全同源的高度测量/过渡机制，
-  // 仅在局部视口容器内伸缩，配合 .settings-content{overflow-anchor:none} 杜绝下方字体区抽搐。
+  // 自定义全局背景模式切换：四个子面板共享稳定网格轨道，只做透明度/位移交接，
+  // 不写入内联高度，避免重开设置时残留旧尺寸或控件错位。
   $("set-bg-mode-pills")?.addEventListener("click", (ev) => {
     const btn = ev.target.closest("[data-bg-mode]");
     if (!btn || !draftSettings) return;
     const mode = btn.dataset.bgMode;
     if (!VALID_BG_MODES.has(mode)) return;
     if (draftSettings.appearance.bg_mode === mode) {
-      // 重复点击当前模式也确保视口高度回到内容高度，避免上一次动画被打断后残留内联高度。
-      animateViewportHeight($("bg-mode-viewport"), $("bg-mode-inner"), () => {
-        syncCustomizationControls(draftSettings);
-      });
+      syncCustomizationControls(draftSettings);
       return;
     }
     draftSettings.appearance.bg_mode = mode;
@@ -1239,9 +1298,7 @@ export function initSettingsCenter({ onStatus, onToast, onOpenOnboarding, onOpen
       draftSettings.appearance.bg_gradient_end = themeGrad.end;
       draftSettings.appearance.bg_gradient_angle = themeGrad.angle;
     }
-    animateViewportHeight($("bg-mode-viewport"), $("bg-mode-inner"), () => {
-      syncCustomizationControls(draftSettings);
-    });
+    syncCustomizationControls(draftSettings, { animateBgMode: true });
     previewDraft({ skipPerfTier: true });
   });
 
@@ -1341,8 +1398,10 @@ export function initSettingsCenter({ onStatus, onToast, onOpenOnboarding, onOpen
     try {
       const updated = await api.pickAndSaveBackgroundImage();
       if (!updated) return;
+      bgPreviewLoadSeq += 1;
       cachedBgImageName = "";
       cachedBgImageDataUrl = "";
+      bgPreviewLoadingName = "";
       draftSettings.appearance.bg_mode = updated.appearance?.bg_mode || "image";
       draftSettings.appearance.bg_image_file = updated.appearance?.bg_image_file || "";
       if (appState.settings?.appearance) {
@@ -1366,8 +1425,10 @@ export function initSettingsCenter({ onStatus, onToast, onOpenOnboarding, onOpen
     if (!draftSettings) return;
     try {
       const updated = await api.clearCustomBackgroundImage();
+      bgPreviewLoadSeq += 1;
       cachedBgImageName = "";
       cachedBgImageDataUrl = "";
+      bgPreviewLoadingName = "";
       draftSettings.appearance.bg_mode = updated.appearance?.bg_mode || "default";
       draftSettings.appearance.bg_image_file = "";
       if (appState.settings?.appearance) {
@@ -1388,15 +1449,19 @@ export function initSettingsCenter({ onStatus, onToast, onOpenOnboarding, onOpen
 
   $("set-bg-overlay-opacity")?.addEventListener("input", (ev) => {
     if (!draftSettings) return;
-    draftSettings.appearance.bg_overlay_opacity = Math.min(80, Math.max(0, Number(ev.target.value ?? 35)));
-    syncCustomizationControls(draftSettings);
+    const overlayPct = Math.min(80, Math.max(0, Number(ev.target.value ?? 35)));
+    draftSettings.appearance.bg_overlay_opacity = overlayPct;
+    if ($("set-bg-overlay-val")) $("set-bg-overlay-val").textContent = `${overlayPct}%`;
+    syncRangeFill(ev.target);
     previewDraft({ skipPerfTier: true });
   });
 
   $("set-ui-transparency")?.addEventListener("input", (ev) => {
     if (!draftSettings) return;
-    draftSettings.appearance.ui_transparency = Math.min(100, Math.max(0, Number(ev.target.value ?? 18)));
-    syncCustomizationControls(draftSettings);
+    const transPct = Math.min(100, Math.max(0, Number(ev.target.value ?? 18)));
+    draftSettings.appearance.ui_transparency = transPct;
+    if ($("set-ui-transparency-val")) $("set-ui-transparency-val").textContent = `${transPct}%`;
+    syncRangeFill(ev.target);
     previewDraft({ skipPerfTier: true });
   });
 
