@@ -278,7 +278,7 @@ CueSQL/
    - **同轴同步复刻 Dock 切换编排**：全局统一无过冲曲线 `cubic-bezier(0.25, 1, 0.5, 1)`（`--ease-spring` 同步修正无过冲），清除 `getBoundingClientRect()` 与中断位移重复累加及推动静止边缘的 FLIP 计算；`sidebar:pin-main` 与 `dock:main-center` 完整复刻 `dock:enter` 的 `380ms` `fill: "both"` + 通道令牌守卫 `anim.cancel()` 收尾机制（`±12~16px` 克制纯 GPU `translate3d` + `opacity`），右侧 Dock 同步 `18px` 贴边位移（退场 `340ms` / 入场 `380ms`、保留 `280ms` 冷却锁与单实例无模糊清理），切换顶栏时 `.toolbar-center-notice` 左移归位且垂直 Ticker 固定 `26px` 单行切换防重影。
    - **缩放零白框、设置零位移与品牌视觉统一**：WebView 宿主 `background_color` 随主题同步 + `html` 底色匹配消除缩放白框，单一 `rAF` 合帧触发 `requestEditorMeasure()` 与 `clampWorkspaceSplitters` 修复行号错位与横向非线性跳变；设置中心禁用点击空白遮罩误关闭，锁定左侧栏 `11.25rem` 实现右侧详细面板零位移切换；重调浅/暗护眼色阶，统一全局圆角与圆形应用 Logo，完善 Win11 浅色风格 NSIS 安装/卸载中文引导文案并严格保留 `data/` 安全迁移与非递归卸载红线。
 
-13. **《v3.0.1 稳定性补丁与文档同步》（回滚至 v3.0.0 基线后收口）**：
+13. **《v3.0 主版本更新修复与文档同步》（回滚至 v3.0.0 基线后收口）**：
    - **本地图片上传闭环**：设置中心背景面板提供明确的本地图片上传入口，支持 PNG / JPG / WebP 选择、数据目录持久化、预览与文件名回填；重开设置、清除图片、清除背景和恢复默认均通过代际缓存保护同步状态，避免旧图片或旧按钮状态残留。
    - **背景柔和遮罩防列表跳动**：`bg_overlay_opacity` 30 / 35 高频切换时不再整块刷新设置控件，数值槽位固定并使用 `tabular-nums`，滑块只更新数值、`--range-progress` 与背景视觉；对比度警告保留固定高度透明占位，通过 `opacity + visibility` 显隐，稳定下方列表几何。
    - **渲染底线保持**：设置弹窗和面板位移继续只使用 `transform: translate3d` 与 `opacity`，沿用 `cubic-bezier(0.25, 1, 0.5, 1)`，不引入宽度/高度/内边距动画、`transition: all`、大面积卡片 `backdrop-filter` 或同步回流；`data/` 集中存储、路径规范化、三态执行引擎和 NSIS 安全卸载红线保持不变。

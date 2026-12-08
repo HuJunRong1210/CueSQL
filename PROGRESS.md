@@ -1,6 +1,6 @@
 # CueSQL 开发进度交接单
 
-- 当前阶段：**`v3.0.1`（`feat/v3-workbench` 分支）已完成回滚至 `v3.0.0` 基线后的稳定性修复与文档同步**（Windows / WebView2 唯一优先路线，暂缓 Linux 新特性适配）
+- 当前阶段：**`v3.0` 主版本更新（基于 `v3.0.0` 基线）已完成回滚后的稳定性修复与文档同步**（Windows / WebView2 唯一优先路线，暂缓 Linux 新特性适配）
 - 已完成：
   - 阶段一（V1.0 核心骨架）：`paths.rs`、`settings.rs`、`crypto.rs`、`env_check.rs`、`db_manager.rs` 基础连接/流式截断/强停、纯原生前端与离线 CodeMirror 6（`ui/vendor/codemirror-sql.bundle.mjs`）
   - 阶段二（V1.1 安全引擎与报错医生）：
@@ -138,10 +138,10 @@
         - **动画速率对齐 Dock 栏收缩速度**：在保持小幅度零弹跳位移（`±12~18px`）的基础上，将 [dock.js](ui/js/dock.js) `dock:main-center`/`dock:result-shift`/右侧 Dock 进退场与 [ui.js](ui/js/ui.js) `sidebar:pin-main`/`sidebar:pin-fade`/`sidebar:drawer` 统一放慢并对齐至 Dock 标准节奏（收缩退场 `340ms`、入场展开 `380ms`、`EASE_STRUCTURAL`）。
         - **完整复刻 Dock 切换编排**：[ui.js](ui/js/ui.js) `animatePinnedMainShift` 与 [dock.js](ui/js/dock.js) `dock:main-center` 直接复刻 `dock:enter` 的 `fill: "both"` + 通道令牌守卫 `anim.cancel()` 收尾与帧内 `requestEditorMeasure()` 前置机制，配合右侧 Dock 贴边 `18px / 380ms`（退场 `340ms`），彻底消除终点闪动与手感割裂。
         - **v3.0 文档与仓库同步**：更新 [README.md](README.md)、[ARCHITECTURE.md](ARCHITECTURE.md) 与 [PROGRESS.md](PROGRESS.md) 汇总 `v3.0` 大版本工作台、同轴无弹跳动效、视觉品牌统一、NSIS 美化与核心存储底座特性，完成全量 CLI 校验并提交推送至 GitHub。
-        - **`v3.0.1` 本地图片上传闭环收口**：补齐设置中心「上传本地图片」入口，贯通 PNG / JPG / WebP 选择、壁纸预览、文件名回填、重开状态同步与清除图片/恢复默认清理，补充异步预览缓存失效保护，确保渐变/本地图片状态不残留。
-        - **`v3.0.1` 设置中心几何稳定性收口**：设置弹窗入场改为纯 `translate3d + opacity`，首次分组切换关闭瞬时内移动画，左右栏滚动槽位统一 `scrollbar-gutter: stable`，分段选中框定位完成前隐藏，消除打开瞬间缩放、槽位与选中框跳动。
-        - **`v3.0.1` 背景柔和遮罩防跳动**：为 30 / 35 等数值预留等宽 `tabular-nums` 槽位，滑块高频输入只更新数值、填充与视觉预览；可读性警告改为固定高度透明占位，显隐不再推动下方设置列表。
+        - **`v3.0` 主版本本地图片上传闭环收口**：补齐设置中心「上传本地图片」入口，贯通 PNG / JPG / WebP 选择、壁纸预览、文件名回填、重开状态同步与清除图片/恢复默认清理，补充异步预览缓存失效保护，确保渐变/本地图片状态不残留。
+        - **`v3.0` 主版本设置中心几何稳定性收口**：设置弹窗入场改为纯 `translate3d + opacity`，首次分组切换关闭瞬时内移动画，左右栏滚动槽位统一 `scrollbar-gutter: stable`，分段选中框定位完成前隐藏，消除打开瞬间缩放、槽位与选中框跳动。
+        - **`v3.0` 主版本背景柔和遮罩防跳动**：为 30 / 35 等数值预留等宽 `tabular-nums` 槽位，滑块高频输入只更新数值、填充与视觉预览；可读性警告改为固定高度透明占位，显隐不再推动下方设置列表。
 - 待确认 / 尚未落地项：
   - 真机连接 MySQL 8.4 / 26.7+ 对表数据编辑、表设计器 `ALTER`、`.sql` `DELIMITER` 大脚本及 ER 图完成手测验收，并在本地手动打包生成 Windows NSIS 安装包。
 - 当前卡点：无（Rust 检查/单测 + JS 静态防回归体检全部通过）
-- 下一步：在真实 MySQL 环境验收后合并 `feat/v3-workbench` 至主分支并发布 `v3.0.1`
+- 下一步：在真实 MySQL 环境验收后发布 `v3.0` 主版本更新
