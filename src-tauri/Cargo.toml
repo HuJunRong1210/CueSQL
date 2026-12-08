@@ -1,6 +1,6 @@
 [package]
 name = "cuesql"
-version = "3.0.0"
+version = "3.1.0"
 description = "极致轻量、高颜值、跨平台、全中文学习型 MySQL 桌面客户端"
 authors = ["HuJunRong1210"]
 license = "MIT"

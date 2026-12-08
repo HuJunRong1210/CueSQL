@@ -37,7 +37,7 @@ function notify(msg, kind = "info") {
 function getDiagnosticLines(diag) {
   const ap = appState.settings?.appearance || {};
   const lines = [
-    `应用版本: v${diag?.appVersion || "0.1.0"}`,
+    `应用版本: v${diag?.appVersion || "3.1.0"}`,
     `操作系统: ${diag?.osInfo || "未知"}`,
     `运行模式: ${diag?.installMode || "普通安装"}`,
     `MySQL 大版本: ${diag?.mysqlServerVersion || "未连接"}`,
@@ -286,7 +286,7 @@ export async function openFeedbackDialog({
     cachedDiag = await api.getDiagnosticInfo();
   } catch {
     cachedDiag = cachedDiag || {
-      appVersion: "0.1.0",
+      appVersion: "3.1.0",
       osInfo: "未知",
       installMode: "普通安装",
       mysqlServerVersion: null,

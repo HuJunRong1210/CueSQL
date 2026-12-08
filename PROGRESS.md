@@ -1,6 +1,6 @@
 # CueSQL 开发进度交接单
 
-- 当前阶段：**`v3.0` 主版本更新（基于 `v3.0.0` 基线）已完成回滚后的稳定性修复与文档同步**（Windows / WebView2 唯一优先路线，暂缓 Linux 新特性适配）
+- 当前阶段：**`v3.1.0` 版本更新（基于 `v3.0.0` 基线）已完成回滚后的稳定性修复与版本同步**（Windows / WebView2 唯一优先路线，暂缓 Linux 新特性适配）
 - 已完成：
   - 阶段一（V1.0 核心骨架）：`paths.rs`、`settings.rs`、`crypto.rs`、`env_check.rs`、`db_manager.rs` 基础连接/流式截断/强停、纯原生前端与离线 CodeMirror 6（`ui/vendor/codemirror-sql.bundle.mjs`）
   - 阶段二（V1.1 安全引擎与报错医生）：
@@ -144,4 +144,4 @@
 - 待确认 / 尚未落地项：
   - 真机连接 MySQL 8.4 / 26.7+ 对表数据编辑、表设计器 `ALTER`、`.sql` `DELIMITER` 大脚本及 ER 图完成手测验收，并在本地手动打包生成 Windows NSIS 安装包。
 - 当前卡点：无（Rust 检查/单测 + JS 静态防回归体检全部通过）
-- 下一步：在真实 MySQL 环境验收后发布 `v3.0` 主版本更新
+- 下一步：推送 `v3.1.0` 标签触发 GitHub Actions 正式打包

@@ -66,7 +66,7 @@
 
 ### 获取安装包
 
-前往 [GitHub Releases](https://github.com/HuJunRong1210/CueSQL/releases) 下载对应平台最新安装包（当前 **`v3.0` 主版本更新**已就绪，基于 `v3.0.0` 基线并自 `v2.0.0` 起采用 [MIT License](LICENSE) 开源）：
+前往 [GitHub Releases](https://github.com/HuJunRong1210/CueSQL/releases) 下载对应平台最新安装包（当前 **`v3.1.0` 版本更新**已就绪，基于 `v3.0.0` 基线并自 `v2.0.0` 起采用 [MIT License](LICENSE) 开源）：
 - **Windows**：`CueSQL_<version>_x64-setup.exe`（Win11 浅色风格 NSIS 中文向导安装版，自动创建快捷方式与 `data/` 数据目录，支持跨盘安全迁移与零残留精准卸载）
 - **Linux**：`.AppImage` / `.deb`
 
