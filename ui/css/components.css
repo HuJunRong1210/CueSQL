@@ -1294,9 +1294,9 @@ dialog.modal[open]::backdrop {
   align-items: flex-end;
 }
 
-:root[data-dock-position="right"] .cuesql-dock-rail {
-  right: 12px;
-  left: auto;
+:root[data-dock-position="left"] .cuesql-dock-rail {
+  left: 12px;
+  right: auto;
   top: calc(3rem + 18px);
   bottom: 12px;
   width: 50px;
@@ -1362,7 +1362,7 @@ dialog.modal[open]::backdrop {
 }
 
 :root[data-dock-position="bottom"] .cuesql-dock::-webkit-scrollbar,
-:root[data-dock-position="right"] .cuesql-dock::-webkit-scrollbar {
+:root[data-dock-position="left"] .cuesql-dock::-webkit-scrollbar {
   display: none;
 }
 
@@ -1373,7 +1373,7 @@ dialog.modal[open]::backdrop {
   }
 }
 
-:root[data-dock-position="right"] .cuesql-dock {
+:root[data-dock-position="left"] .cuesql-dock {
   width: 50px;
   height: auto;
   max-height: calc(100vh - 3rem - 32px);
@@ -1398,7 +1398,7 @@ dialog.modal[open]::backdrop {
   gap: 4px;
 }
 
-:root[data-dock-position="right"] .dock-top-cluster {
+:root[data-dock-position="left"] .dock-top-cluster {
   flex-direction: column;
   width: 100%;
   gap: 5px;
@@ -1419,7 +1419,7 @@ dialog.modal[open]::backdrop {
   margin-bottom: 4px;
 }
 
-:root[data-dock-position="right"] .dock-brand-emblem {
+:root[data-dock-position="left"] .dock-brand-emblem {
   display: inline-flex;
 }
 
@@ -1427,7 +1427,7 @@ dialog.modal[open]::backdrop {
   display: none;
 }
 
-:root[data-dock-position="right"] .dock-flex-spacer {
+:root[data-dock-position="left"] .dock-flex-spacer {
   display: none;
 }
 
@@ -1437,7 +1437,7 @@ dialog.modal[open]::backdrop {
   gap: 3px;
 }
 
-:root[data-dock-position="right"] .dock-group {
+:root[data-dock-position="left"] .dock-group {
   flex-direction: column;
   gap: 4px;
 }
@@ -1451,7 +1451,7 @@ dialog.modal[open]::backdrop {
   flex-shrink: 0;
 }
 
-:root[data-dock-position="right"] .dock-divider {
+:root[data-dock-position="left"] .dock-divider {
   width: 24px;
   height: 1px;
   margin: 4px 0;
@@ -1495,9 +1495,9 @@ dialog.modal[open]::backdrop {
   transform: translate3d(0, -2px, 0) scale(1.08);
 }
 
-:root[data-dock-position="right"] .dock-btn:hover .dock-btn-visual,
-:root[data-dock-position="right"] .dock-btn:focus-visible .dock-btn-visual {
-  transform: translate3d(-2px, 0, 0) scale(1.08);
+:root[data-dock-position="left"] .dock-btn:hover .dock-btn-visual,
+:root[data-dock-position="left"] .dock-btn:focus-visible .dock-btn-visual {
+  transform: translate3d(2px, 0, 0) scale(1.08);
 }
 
 :root[data-perf-tier="liquid"] .dock-btn:hover .dock-btn-visual,
@@ -1530,15 +1530,15 @@ dialog.modal[open]::backdrop {
   transform: translateX(-50%) scale(1);
 }
 
-:root[data-dock-position="right"] .dock-active-dot {
+:root[data-dock-position="left"] .dock-active-dot {
   bottom: auto;
-  left: auto;
-  right: 2px;
+  right: auto;
+  left: 2px;
   top: 50%;
   transform: translateY(-50%) scale(0.4);
 }
 
-:root[data-dock-position="right"] .dock-btn.is-active .dock-active-dot {
+:root[data-dock-position="left"] .dock-btn.is-active .dock-active-dot {
   transform: translateY(-50%) scale(1);
 }
 

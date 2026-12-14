@@ -6,11 +6,82 @@ import { syncCustomSelectsIn } from "./custom-select.js";
 const $ = (id) => document.getElementById(id);
 
 let initialized = false;
+let sqlImportHydrated = false;
+let mockDataHydrated = false;
+let exportDataHydrated = false;
 let hooks = {};
 let mockCtx = null;
 let mockRules = [];
 let exportState = null;
 let sqlImportPreflight = null;
+
+export function hydrateDialogTemplate(dialogId) {
+  const dlg = document.getElementById(dialogId);
+  if (!dlg) return null;
+  const tpl = dlg.querySelector(":scope > template");
+  if (tpl && tpl.content) {
+    dlg.appendChild(tpl.content.cloneNode(true));
+    tpl.remove();
+  }
+  return dlg;
+}
+
+function showSqlImportSummaryDialog(out, filePath, targetDb, mode) {
+  const dlg = $("dlg-sql-import-summary");
+  if (!dlg) return;
+  const fileName = String(filePath || "").split(/[\\/]/).pop() || filePath;
+  const dbLabel = targetDb || "脚本内置 USE / 当前默认库";
+  if ($("sqlimp-sum-meta")) {
+    $("sqlimp-sum-meta").textContent =
+      `目标数据库：${dbLabel} · 文件：${fileName} · 成功执行：${out.executedCount} 条 · 总耗时：${out.elapsedMs} ms` +
+      (out.errorCount > 0 ? ` · 跳过失败：${out.errorCount} 条` : "");
+  }
+  const sandboxEl = $("sqlimp-sum-sandbox");
+  if (sandboxEl) {
+    if (mode === "Sandbox" && out.executedCount > 0) {
+      sandboxEl.textContent = "当前处于沙盒模式，变更尚未提交（可通过顶栏「提交 / 回滚」控制）。";
+      sandboxEl.classList.remove("hidden");
+    } else {
+      sandboxEl.classList.add("hidden");
+    }
+  }
+  const errBox = $("sqlimp-sum-errors");
+  if (errBox) {
+    if (out.errors?.length) {
+      errBox.innerHTML = out.errors
+        .slice(0, 50)
+        .map(
+          (er) =>
+            `<div><strong>第 ${er.statementIndex} 条失败：</strong>${escapeHtml(er.error)}<br/><code>${escapeHtml(er.preview)}</code></div>`
+        )
+        .join("<hr style='border:none;border-top:1px solid var(--border);margin:4px 0'/>");
+      errBox.classList.remove("hidden");
+    } else {
+      errBox.innerHTML = "";
+      errBox.classList.add("hidden");
+    }
+  }
+  if (!dlg.dataset.boundSummary) {
+    dlg.dataset.boundSummary = "1";
+    const closeAndFocus = () => {
+      if (dlg.open) dlg.close();
+      hooks.onFocusEditor?.();
+    };
+    $("btn-sqlimp-sum-ok")?.addEventListener("click", closeAndFocus);
+    dlg.addEventListener("cancel", (ev) => {
+      ev.preventDefault();
+      closeAndFocus();
+    });
+    dlg.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter" && dlg.open) {
+        ev.preventDefault();
+        closeAndFocus();
+      }
+    });
+  }
+  dlg.showModal();
+  requestAnimationFrame(() => $("btn-sqlimp-sum-ok")?.focus());
+}
 
 function formatBytesHuman(bytes) {
   const n = Number(bytes || 0);
@@ -128,6 +199,7 @@ export async function openSqlImportDialog(initialFilePath = "", preferredDb = nu
     hooks.onMessage?.("请先连接数据库", "流式执行 .sql 脚本前，请先连接到 MySQL 数据库。", true);
     return;
   }
+  ensureSqlImportHydrated();
 
   $("sqlimp-file-path").value = initialFilePath || "";
   populateDbSelect($("sqlimp-target-db"), preferredDb);
@@ -252,6 +324,7 @@ export async function openMockDataDialog(database, table) {
     hooks.onMessage?.("只读模式保护", "只读模式下禁止向数据表插入模拟测试数据，请先切换至「正常」或「沙盒」模式。", true);
     return;
   }
+  ensureMockDataHydrated();
 
   hooks.onStatus?.(`正在读取 ${database}.${table} 字段与外键上下文...`);
   try {
@@ -333,6 +406,7 @@ function syncExportDialogUI() {
 }
 
 export function openExportDataDialog(payload) {
+  ensureExportDataHydrated();
   exportState = payload;
   const isDbOrTable = payload.mode === "db-or-table";
   const fmtSel = $("export-format-select");
@@ -361,10 +435,10 @@ export function openExportDataDialog(payload) {
 }
 
 /* ==================== 初始化事件绑定 ==================== */
-export function initV3Modals(callbacks = {}) {
-  hooks = callbacks;
-  if (initialized) return;
-  initialized = true;
+function ensureSqlImportHydrated() {
+  if (sqlImportHydrated) return;
+  sqlImportHydrated = true;
+  hydrateDialogTemplate("dlg-sql-import");
 
   // .sql 文件选择
   $("btn-sqlimp-pick")?.addEventListener("click", async () => {
@@ -398,6 +472,7 @@ export function initV3Modals(callbacks = {}) {
     const startBtn = $("btn-sqlimp-start");
     const stopBtn = $("btn-sqlimp-stop");
     const dlgImport = $("dlg-sql-import");
+    const modeAtStart = appState.safetyState?.mode || "Normal";
     startBtn.disabled = true;
     stopBtn?.classList.remove("hidden");
     animateModalHeight(dlgImport, () => {
@@ -431,6 +506,10 @@ export function initV3Modals(callbacks = {}) {
       });
       hooks.onStatus?.(`SQL 脚本导入${out.cancelled ? "已中止" : "完成"}：成功 ${out.executedCount} 条，失败 ${out.errorCount} 条`);
       hooks.onRefreshMeta?.();
+      if (!out.cancelled) {
+        if (dlgImport?.open) dlgImport.close();
+        showSqlImportSummaryDialog(out, filePath, targetDb, out.safetyState?.mode || modeAtStart);
+      }
     } catch (e) {
       hooks.onMessage?.("流式导入 .sql 失败", String(e), true);
     } finally {
@@ -438,25 +517,12 @@ export function initV3Modals(callbacks = {}) {
       updateSqlImportModeGuard();
     }
   });
+}
 
-  api.onSqlImportProgress((ev) => {
-    if (!ev) return;
-    const progWrap = $("sqlimp-progress-wrap");
-    const needExpand = Boolean(progWrap?.classList.contains("hidden"));
-    const applyProg = () => {
-      progWrap?.classList.remove("hidden");
-      if ($("sqlimp-progress-fill")) $("sqlimp-progress-fill").style.width = `${ev.percent}%`;
-      if ($("sqlimp-progress-pct")) $("sqlimp-progress-pct").textContent = `${ev.percent}%`;
-      if ($("sqlimp-progress-text")) {
-        $("sqlimp-progress-text").textContent = `已执行 ${ev.executedCount} 条（错误 ${ev.errorCount}）${ev.currentPreview ? ` · ${ev.currentPreview}` : ""}`;
-      }
-    };
-    if (needExpand) {
-      animateModalHeight($("dlg-sql-import"), applyProg);
-    } else {
-      applyProg();
-    }
-  });
+function ensureMockDataHydrated() {
+  if (mockDataHydrated) return;
+  mockDataHydrated = true;
+  hydrateDialogTemplate("dlg-mock-data");
 
   // 规则委托编辑
   $("mock-rules-tbody")?.addEventListener("change", (ev) => {
@@ -498,16 +564,12 @@ export function initV3Modals(callbacks = {}) {
       btn.disabled = false;
     }
   });
+}
 
-  api.onMockProgress((ev) => {
-    if (!ev) return;
-    $("mock-progress-wrap")?.classList.remove("hidden");
-    if ($("mock-progress-fill")) $("mock-progress-fill").style.width = `${ev.percent}%`;
-    if ($("mock-progress-pct")) $("mock-progress-pct").textContent = `${ev.percent}%`;
-    if ($("mock-progress-text")) {
-      $("mock-progress-text").textContent = `已插入 ${ev.insertedRows} / ${ev.totalRows} 行`;
-    }
-  });
+function ensureExportDataHydrated() {
+  if (exportDataHydrated) return;
+  exportDataHydrated = true;
+  hydrateDialogTemplate("dlg-export-data");
 
   // 导出文件弹窗
   $("export-format-select")?.addEventListener("change", () => {
@@ -518,18 +580,6 @@ export function initV3Modals(callbacks = {}) {
     try {
       await api.stopActiveQuery();
     } catch {}
-  });
-
-  api.onTransferExportProgress((ev) => {
-    if (!ev) return;
-    $("export-progress-wrap")?.classList.remove("hidden");
-    if ($("export-progress-fill")) $("export-progress-fill").style.width = `${ev.percent}%`;
-    if ($("export-progress-pct")) $("export-progress-pct").textContent = `${ev.percent}%`;
-    if ($("export-progress-text")) {
-      $("export-progress-text").textContent = ev.done
-        ? `导出完成：共 ${ev.rowsExported} 行`
-        : `正在导出 ${ev.currentObject || ""}（${ev.completedObjects}/${ev.totalObjects}）· 已写入 ${ev.rowsExported} 行`;
-    }
   });
 
   $("btn-export-copy")?.addEventListener("click", async () => {
@@ -647,6 +697,54 @@ export function initV3Modals(callbacks = {}) {
     } finally {
       if ($("btn-export-save-file")) $("btn-export-save-file").disabled = false;
       $("btn-export-cancel-task")?.classList.add("hidden");
+    }
+  });
+}
+
+export function initV3Modals(callbacks = {}) {
+  hooks = callbacks;
+  if (initialized) return;
+  initialized = true;
+
+  api.onSqlImportProgress((ev) => {
+    if (!ev) return;
+    const progWrap = $("sqlimp-progress-wrap");
+    if (!progWrap) return;
+    const needExpand = Boolean(progWrap.classList.contains("hidden"));
+    const applyProg = () => {
+      progWrap.classList.remove("hidden");
+      if ($("sqlimp-progress-fill")) $("sqlimp-progress-fill").style.width = `${ev.percent}%`;
+      if ($("sqlimp-progress-pct")) $("sqlimp-progress-pct").textContent = `${ev.percent}%`;
+      if ($("sqlimp-progress-text")) {
+        $("sqlimp-progress-text").textContent = `已执行 ${ev.executedCount} 条（错误 ${ev.errorCount}）${ev.currentPreview ? ` · ${ev.currentPreview}` : ""}`;
+      }
+    };
+    if (needExpand) {
+      animateModalHeight($("dlg-sql-import"), applyProg);
+    } else {
+      applyProg();
+    }
+  });
+
+  api.onMockProgress((ev) => {
+    if (!ev) return;
+    $("mock-progress-wrap")?.classList.remove("hidden");
+    if ($("mock-progress-fill")) $("mock-progress-fill").style.width = `${ev.percent}%`;
+    if ($("mock-progress-pct")) $("mock-progress-pct").textContent = `${ev.percent}%`;
+    if ($("mock-progress-text")) {
+      $("mock-progress-text").textContent = `已插入 ${ev.insertedRows} / ${ev.totalRows} 行`;
+    }
+  });
+
+  api.onTransferExportProgress((ev) => {
+    if (!ev) return;
+    $("export-progress-wrap")?.classList.remove("hidden");
+    if ($("export-progress-fill")) $("export-progress-fill").style.width = `${ev.percent}%`;
+    if ($("export-progress-pct")) $("export-progress-pct").textContent = `${ev.percent}%`;
+    if ($("export-progress-text")) {
+      $("export-progress-text").textContent = ev.done
+        ? `导出完成：共 ${ev.rowsExported} 行`
+        : `正在导出 ${ev.currentObject || ""}（${ev.completedObjects}/${ev.totalObjects}）· 已写入 ${ev.rowsExported} 行`;
     }
   });
 }

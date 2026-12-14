@@ -407,16 +407,6 @@
   --surface-l3: color-mix(in srgb, var(--surface-card) 98%, transparent);
 }
 
-:root[data-perf-tier="balanced"] {
-  --glass-blur: 10px;
-  --glass-saturate: 130%;
-  --glass-blur-shell: 0px;
-  --glass-saturate-shell: 100%;
-  --glass-shadow: var(--shadow-flyout);
-  --dock-bg: var(--overlay-bg);
-  --surface-l3: color-mix(in srgb, var(--surface-card) 96%, transparent);
-}
-
 :root[data-perf-tier="liquid"] {
   --glass-blur: 18px;
   --glass-saturate: 160%;

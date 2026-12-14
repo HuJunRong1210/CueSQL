@@ -132,14 +132,24 @@ function finishMetadataLoading() {
   }
 }
 
+let pendingTreeSnapshot = null;
+
 async function refreshSchemaMetadata() {
   if (!appState.activeConnection) return;
+  const treeEl = $("schema-tree");
+  pendingTreeSnapshot = {
+    expandedDbs: new Set(expandedDbs),
+    expandedTables: new Set(expandedTables),
+    selectedKey: selectedTreeKey,
+    scrollTop: treeEl ? treeEl.scrollTop : 0,
+  };
   beginMetadataLoading();
   renderSchemaTree();
   setStatus("正在刷新元数据...");
   try {
     await api.refreshMetadata();
   } catch (e) {
+    pendingTreeSnapshot = null;
     finishMetadataLoading();
     renderSchemaTree();
     showMessageDialog("刷新元数据失败", String(e));
@@ -203,6 +213,7 @@ function toggleSidebarVisibility(forceOpen = null) {
   if (shouldOpen) {
     setSidebarWidth(targetW);
     sidebar.classList.remove("hidden");
+    document.documentElement.setAttribute("data-sidebar-collapsed", "false");
     sidebar.style.visibility = "visible";
     sidebar.style.pointerEvents = "auto";
     syncDockActiveIndicators();
@@ -244,6 +255,7 @@ function toggleSidebarVisibility(forceOpen = null) {
   const measuredW = Math.round(sidebar.getBoundingClientRect().width);
   if (measuredW >= 170) sidebarLastExpandedWidth = measuredW;
   sidebar.classList.add("hidden");
+  document.documentElement.setAttribute("data-sidebar-collapsed", "true");
   syncDockActiveIndicators();
   if (shouldSkipMotion()) {
     sidebar.style.removeProperty("transform");
@@ -4811,12 +4823,41 @@ async function bootstrap() {
     openOnboardingDialog(0);
   }
 
-  await api.onMetadataReady((meta) => {
+  await api.onMetadataReady(async (meta) => {
     finishMetadataLoading();
+    const snap = pendingTreeSnapshot;
+    pendingTreeSnapshot = null;
     appState.metadata = meta;
+    if (snap) {
+      const validDbs = new Set(meta.databases || []);
+      expandedDbs = new Set([...snap.expandedDbs].filter((db) => validDbs.has(db)));
+      for (const db of expandedDbs) {
+        if (!appState.metadata.tables?.[db]) {
+          try {
+            const infos = await api.fetchDatabaseTables(db, false);
+            appState.metadata.tableInfos = appState.metadata.tableInfos || {};
+            appState.metadata.tableInfos[db] = infos;
+            appState.metadata.tables[db] = infos.map((t) => t.name);
+          } catch {}
+        }
+      }
+      expandedTables = new Set(
+        [...snap.expandedTables].filter((key) => {
+          const [db, tbl] = String(key).split(".");
+          return validDbs.has(db) && (appState.metadata.tables?.[db] || []).includes(tbl);
+        })
+      );
+      selectedTreeKey = snap.selectedKey || selectedTreeKey;
+    }
     renderDatabaseSelector();
     renderSchemaTree();
-    updateEditorSchema(meta, appState.activeConnection?.database);
+    if (snap) {
+      requestAnimationFrame(() => {
+        const treeEl = $("schema-tree");
+        if (treeEl) treeEl.scrollTop = snap.scrollTop;
+      });
+    }
+    updateEditorSchema(appState.metadata, appState.activeConnection?.database);
     setStatus(`数据库列表加载完成（${meta.databases.length} 个库，展开时按需懒加载表与字段）`);
   });
 
@@ -5033,6 +5074,12 @@ async function bootstrap() {
       eyeOpt.classList.toggle("is-active", isEyeNow);
       eyeOpt.setAttribute("aria-pressed", isEyeNow ? "true" : "false");
     }
+    const curDock = document.documentElement.getAttribute("data-dock-position") || "bottom";
+    menu.querySelectorAll("button[data-more-dock]").forEach((btn) => {
+      const act = btn.dataset.moreDock === curDock;
+      btn.classList.toggle("is-active", act);
+      btn.setAttribute("aria-pressed", act ? "true" : "false");
+    });
     const discBtn = $("more-menu-disconnect");
     if (discBtn) discBtn.disabled = !appState.activeConnection;
 
@@ -5119,6 +5166,18 @@ async function bootstrap() {
       if (opt === "light") await selectAppearancePolarity(false, origin);
       else if (opt === "dark") await selectAppearancePolarity(true, origin);
       else if (opt === "eye-care") await toggleEyeCareMode();
+      return;
+    }
+    const dockBtn = ev.target.closest("button[data-more-dock]");
+    if (dockBtn) {
+      const nextDock = dockBtn.dataset.moreDock;
+      hideAllContextMenus();
+      if (!nextDock || !tryAcquireDockSwitchLock()) return;
+      if (appState.settings?.appearance) {
+        appState.settings.appearance.dock_position = nextDock;
+        applyVisualSettings(appState.settings);
+        api.updateSettings(appState.settings).catch(() => {});
+      }
       return;
     }
     const btn = ev.target.closest("button[data-more]");
@@ -5772,6 +5831,11 @@ async function bootstrap() {
 
   initSplitResizers();
   initSpatialNavigation();
+  document.documentElement.setAttribute(
+    "data-sidebar-collapsed",
+    $("sidebar")?.classList.contains("hidden") ? "true" : "false"
+  );
+  $("btn-sidebar-micro-expand")?.addEventListener("click", () => toggleSidebarVisibility(true));
   initV3Modals({
     onStatus: setStatus,
     onToast: showFluentToast,
@@ -5779,6 +5843,7 @@ async function bootstrap() {
     onSafetySync: (s) => updateSafetyUI(s),
     onRefreshMeta: refreshSchemaMetadata,
     onSwitchToNormal: () => handleModeSwitch("Normal", false, null),
+    onFocusEditor: () => focusEditor(),
   });
   updateConnectionUI();
   try {

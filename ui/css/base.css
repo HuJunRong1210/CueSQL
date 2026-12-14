@@ -558,9 +558,28 @@ body.app-ready {
   .sidebar,
   .main-pane,
   .theme-card,
-  .perf-preview-card,
   .update-toast,
   .cm-tooltip-autocomplete {
     corner-shape: squircle;
   }
 }
+
+/* 原 tailwind-lite.css 基础工具类内联收口 */
+.flex { display: flex; }
+.inline-flex { display: inline-flex; }
+.flex-col { flex-direction: column; }
+.items-center { align-items: center; }
+.justify-between { justify-content: space-between; }
+.gap-1 { gap: 4px; }
+.gap-2 { gap: 8px; }
+.gap-3 { gap: 12px; }
+.w-full { width: 100%; }
+.mt-2 { margin-top: 8px; }
+.mt-3 { margin-top: 12px; }
+.mb-2 { margin-bottom: 8px; }
+.text-xs { font-size: 11.5px; }
+.text-sm { font-size: 12.5px; }
+.font-semibold { font-weight: 600; }
+.font-mono { font-family: var(--mono); }
+.rounded { border-radius: var(--radius-sm); }
+.truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

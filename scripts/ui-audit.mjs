@@ -142,10 +142,10 @@ for (const file of cssFiles) {
   }
 
   // Ban perf-tier overrides that alter transform, animation, transition, or layout geometry
-  for (const m of stripped.matchAll(/:root\[data-perf-tier="(?:eco|balanced)"\][^{]*\{([^}]*)\}/g)) {
+  for (const m of stripped.matchAll(/:root\[data-perf-tier="eco"\][^{]*\{([^}]*)\}/g)) {
     const body = m[1];
     if (/\b(transform|animation|transition|width|height|top|bottom|left|right|padding|border-radius)\s*:/.test(body)) {
-      errors.push(`[PerfTier Parity] ${rel} overrides motion/geometry inside [data-perf-tier="eco|balanced"]: "${body.trim().slice(0, 80)}"`);
+      errors.push(`[PerfTier Parity] ${rel} overrides motion/geometry inside [data-perf-tier="eco"]: "${body.trim().slice(0, 80)}"`);
     }
   }
 }
@@ -271,14 +271,24 @@ if (!/function setSidebarWidth/.test(uiJs)) {
   errors.push("[Sidebar Width Var] ui.js sidebar width writes must go through setSidebarWidth(--sidebar-width)");
 }
 const layoutCssText = fs.readFileSync(path.join(CSS_DIR, "layout.css"), "utf8");
-if (!/:root\[data-dock-position="right"\] \.workspace\s*\{[^}]*calc\(var\(--workbench-gap\) \+ 62px\)/.test(layoutCssText)) {
-  errors.push("[Right Dock Safe Gap] layout.css right-dock workspace padding-right must use workbench gap + dock rail");
+if (!/:root\[data-dock-position="left"\] \.workspace\s*\{[^}]*calc\(var\(--workbench-gap\) \+ 62px\)/.test(layoutCssText)) {
+  errors.push("[Left Dock Safe Gap] layout.css left-dock workspace padding-left must use workbench gap + 62px");
 }
-if (/data-dock-position="left"/.test(layoutCssText) || /data-dock-position="left"/.test(componentsCss)) {
-  errors.push("[Right Dock Migration] CSS must not retain legacy data-dock-position=\"left\" selectors");
+if (/data-dock-position="right"/.test(layoutCssText) || /data-dock-position="right"/.test(componentsCss)) {
+  errors.push("[Left Dock Migration] CSS must not retain legacy data-dock-position=\"right\" selectors");
 }
-if (/data-dock-pos-opt="left"/.test(htmlText) || /data-theme-opt="system"/.test(htmlText)) {
-  errors.push("[Settings Parity] index.html must not retain legacy dock \"left\" or theme \"system\" options");
+if (/data-dock-pos-opt="right"/.test(htmlText) || /data-perf-tier-opt="balanced"/.test(htmlText) || /data-theme-opt="system"/.test(htmlText)) {
+  errors.push("[Settings Parity] index.html must not retain legacy dock \"right\", tier \"balanced\", or theme \"system\" options");
+}
+if (!/id="btn-sidebar-micro-expand"/.test(htmlText) || !/data-more-dock="left"/.test(htmlText)) {
+  errors.push("[Scheme A & More Menu] index.html must include #btn-sidebar-micro-expand and #more-menu Dock switcher");
+}
+const hooksPath = path.join(ROOT, "src-tauri", "nsis", "hooks.nsh");
+if (fs.existsSync(hooksPath)) {
+  const buf = fs.readFileSync(hooksPath);
+  if (buf.length < 3 || buf[0] !== 0xef || buf[1] !== 0xbb || buf[2] !== 0xbf) {
+    errors.push("[NSIS Encoding] src-tauri/nsis/hooks.nsh must keep UTF-8 with BOM");
+  }
 }
 if (!/\.sidebar\s*\{[^}]*position:\s*absolute/.test(layoutCssText)) {
   errors.push("[Sidebar Overlay Drawer] layout.css .sidebar must use position: absolute overlay drawer");

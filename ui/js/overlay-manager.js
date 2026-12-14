@@ -42,6 +42,9 @@ export function getOverlaySafeArea() {
       const rr = rail.getBoundingClientRect();
       layoutTop = rr.bottom - dockEl.offsetHeight;
       layoutLeft = rr.right - dockEl.offsetWidth;
+      if (dockPos === "left") {
+        safeLeft = Math.max(OVERLAY_SAFE_MARGIN, Math.round(rr.left + dockEl.offsetWidth + 10));
+      }
     } else {
       try {
         const t = getComputedStyle(dockEl).transform;
@@ -56,8 +59,8 @@ export function getOverlaySafeArea() {
     if (visible && dockPos === "bottom") {
       safeBottom = Math.max(safeTop + 120, Math.round(layoutTop - OVERLAY_SAFE_MARGIN));
     }
-    if (visible && dockPos === "right") {
-      safeRight = Math.max(safeLeft + 180, Math.round(layoutLeft - OVERLAY_SAFE_MARGIN));
+    if (visible && dockPos === "left" && !rail) {
+      safeLeft = Math.max(OVERLAY_SAFE_MARGIN, Math.round(layoutLeft + dockEl.offsetWidth + 10));
     }
   }
 
@@ -276,8 +279,8 @@ export function clampPopoverToViewport(popEl, { anchorEl = null, x = null, y = n
     if (inDock && safe.dockPos === "bottom") {
       left = ar.left + ar.width / 2 - pw / 2;
       top = safe.bottom - ph;
-    } else if (inDock && safe.dockPos === "right") {
-      left = safe.right - pw;
+    } else if (inDock && safe.dockPos === "left") {
+      left = safe.left;
       top = ar.top + ar.height / 2 - ph / 2;
     } else {
       const spaceBelow = safe.bottom - ar.bottom - safeMargin;
@@ -333,12 +336,12 @@ export function computeAnchoredPopoverLayout(popEl, anchorBtn, { gap = 10, margi
     top = safe.bottom - boxH;
     transformOrigin = "bottom center";
     startTranslate = "translate3d(0, 12px, 0)";
-  } else if (inDock && dockPos === "right") {
-    // 右侧 Dock：右缘锚定 dockLeft - 12px 向左展开，垂直居中并受上下安全区夹紧
-    left = safe.right - pw;
+  } else if (inDock && dockPos === "left") {
+    // 左侧 Dock：左缘锚定 dockRight + 10px 向右展开，垂直居中并受上下安全区夹紧
+    left = safe.left;
     top = ar.top + ar.height / 2 - boxH / 2;
-    transformOrigin = "right center";
-    startTranslate = "translate3d(10px, 0, 0)";
+    transformOrigin = "left center";
+    startTranslate = "translate3d(-10px, 0, 0)";
   } else {
     const below = safe.bottom - (ar.bottom + 8);
     const above = ar.top - 8 - safe.top;

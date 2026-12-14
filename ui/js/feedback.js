@@ -6,6 +6,7 @@ import {
   getDetailsLogicalOpen,
   cancelModalMotion,
 } from "./motion.js";
+import { hydrateDialogTemplate } from "./modals-v3.js";
 
 export const FEEDBACK_CONFIG = {
   githubIssuesUrl: "https://github.com/HuJunRong1210/CueSQL/issues/new",
@@ -124,9 +125,13 @@ async function copyTextSafely(text) {
 }
 
 export function initFeedback({ onNotify } = {}) {
+  notifyFn = onNotify || null;
+}
+
+function ensureFeedbackHydrated() {
   if (initialized) return;
   initialized = true;
-  notifyFn = onNotify || null;
+  hydrateDialogTemplate("feedback-dialog");
 
   const dlg = $("feedback-dialog");
   if (!dlg) return;
@@ -254,6 +259,7 @@ export async function openFeedbackDialog({
   description = "",
   errorCode = null,
 } = {}) {
+  ensureFeedbackHydrated();
   currentType = FEEDBACK_TYPES[type] ? type : "bug";
   currentErrorCode = errorCode || null;
 

@@ -124,11 +124,11 @@ pub fn sanitize_single_filename(raw: &str) -> String {
 }
 
 fn is_valid_perf_tier(t: &str) -> bool {
-    matches!(t, "eco" | "balanced" | "liquid")
+    matches!(t, "eco" | "liquid")
 }
 
 fn is_valid_dock_position(p: &str) -> bool {
-    matches!(p, "bottom" | "right" | "top")
+    matches!(p, "bottom" | "left" | "top")
 }
 
 fn is_valid_close_action(a: &str) -> bool {
@@ -232,7 +232,7 @@ impl Default for AppearanceSettings {
             sidebar_width: 260,
             sidebar_pinned: false,
             editor_height_ratio: 56,
-            perf_tier: "balanced".to_string(),
+            perf_tier: "eco".to_string(),
             dock_position: "bottom".to_string(),
             dock_idle_fade: true,
             eye_care: false,
@@ -406,11 +406,11 @@ impl AppSettings {
         {
             self.appearance.preferred_theme = self.appearance.theme.clone();
         }
-        if !is_valid_perf_tier(&self.appearance.perf_tier) {
-            self.appearance.perf_tier = "balanced".to_string();
+        if self.appearance.perf_tier == "balanced" || !is_valid_perf_tier(&self.appearance.perf_tier) {
+            self.appearance.perf_tier = "eco".to_string();
         }
-        if self.appearance.dock_position == "left" {
-            self.appearance.dock_position = "right".to_string();
+        if self.appearance.dock_position == "right" {
+            self.appearance.dock_position = "left".to_string();
         } else if !is_valid_dock_position(&self.appearance.dock_position) {
             self.appearance.dock_position = "bottom".to_string();
         }
@@ -1234,24 +1234,24 @@ mod tests {
         .unwrap();
         let legacy = load_settings_from_disk(&paths);
         assert_eq!(legacy.appearance.theme, "lavender-mist");
-        assert_eq!(legacy.appearance.perf_tier, "balanced");
+        assert_eq!(legacy.appearance.perf_tier, "eco");
         assert_eq!(legacy.appearance.dock_position, "bottom");
         assert!(!legacy.appearance.eye_care);
         assert_eq!(legacy.appearance.bg_mode, "default");
         assert_eq!(legacy.appearance.terminal_font_weight, "normal");
         assert_eq!(legacy.appearance.terminal_effect, "standard");
 
-        // 2. 旧版液态特调主题平滑迁移至全主题统一磨砂体系，并支持 camelCase 别名
+        // 2. 旧版液态特调主题与 right Dock / balanced 档位平滑迁移，并支持 camelCase 别名
         fs::write(
             &paths.settings_file,
-            r##"{"appearance":{"theme":"liquid-obsidian","preferred_theme":"liquid-sky","perfTier":"liquid","dockPosition":"left","eyeCare":true,"bgMode":"gradient","bgOverlayOpacity":45,"textColorCustom":"#1A2B3C","terminalFontWeight":"bold","terminalEffect":"shadow"}}"##,
+            r##"{"appearance":{"theme":"liquid-obsidian","preferred_theme":"liquid-sky","perfTier":"balanced","dockPosition":"right","eyeCare":true,"bgMode":"gradient","bgOverlayOpacity":45,"textColorCustom":"#1A2B3C","terminalFontWeight":"bold","terminalEffect":"shadow"}}"##,
         )
         .unwrap();
         let camel = load_settings_from_disk(&paths);
         assert_eq!(camel.appearance.theme, "dark");
         assert_eq!(camel.appearance.preferred_theme, "ocean-blue");
-        assert_eq!(camel.appearance.perf_tier, "liquid");
-        assert_eq!(camel.appearance.dock_position, "right");
+        assert_eq!(camel.appearance.perf_tier, "eco");
+        assert_eq!(camel.appearance.dock_position, "left");
         assert!(camel.appearance.eye_care);
         assert_eq!(camel.appearance.bg_mode, "gradient");
         assert_eq!(camel.appearance.bg_overlay_opacity, 45);
@@ -1283,7 +1283,7 @@ mod tests {
         bad.appearance.terminal_font_size = 99;
         bad.appearance.terminal_effect = "blur_crazy".to_string();
         bad.sanitize();
-        assert_eq!(bad.appearance.perf_tier, "balanced");
+        assert_eq!(bad.appearance.perf_tier, "eco");
         assert_eq!(bad.appearance.dock_position, "bottom");
         assert_eq!(bad.appearance.theme, "light");
         assert_eq!(bad.appearance.bg_mode, "default");

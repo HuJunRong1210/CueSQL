@@ -50,7 +50,7 @@ let dockHandlers = {};
 let currentState = {
   dockPosition: "bottom",
   dockIdleFade: true,
-  perfTier: "balanced",
+  perfTier: "eco",
   isDark: false,
   eyeCare: false,
   showTooltips: true,
@@ -172,8 +172,8 @@ function showDockTooltipFor(btn) {
 
   let left = r.left + r.width / 2 - tw / 2;
   let top = r.top - th - 10;
-  if (currentState.dockPosition === "right") {
-    left = Math.max(8, r.left - tw - 10);
+  if (currentState.dockPosition === "left") {
+    left = Math.min(window.innerWidth - tw - 8, r.right + 10);
     top = Math.max(8, Math.min(r.top + r.height / 2 - th / 2, window.innerHeight - th - 8));
   } else {
     left = Math.max(8, Math.min(left, window.innerWidth - tw - 8));
@@ -186,7 +186,7 @@ function showDockTooltipFor(btn) {
 function updateLiquidMagnification(dockEl, clientX, clientY) {
   if (shouldSkipMotion()) return;
 
-  const isVertical = currentState.dockPosition === "right";
+  const isVertical = currentState.dockPosition === "left";
   const pointerCoord = isVertical ? clientY : clientX;
   const sigma = 46;
   const maxExtraScale = 0.22;
@@ -505,7 +505,7 @@ function runDockSwitchChoreography(dockEl, prevPos, nextPos) {
   const resPane = document.getElementById("result-pane");
   const prevResBottom = resPane ? resPane.getBoundingClientRect().bottom : 0;
   const mainPane =
-    prevPos === "right" || nextPos === "right" ? document.querySelector(".main-pane") : null;
+    prevPos === "left" || nextPos === "left" ? document.querySelector(".main-pane") : null;
   const curMainStyle =
     mainPane && hasActiveMotion("dock:main-center")
       ? captureInterruptedState(mainPane)
@@ -531,7 +531,7 @@ function runDockSwitchChoreography(dockEl, prevPos, nextPos) {
 
   // 第一步（写前创建离场视觉替身）：零模糊单实例
   const dockClone =
-    prevPos === "bottom" || prevPos === "right" ? createDockExitClone(dockEl, dockLive) : null;
+    prevPos === "bottom" || prevPos === "left" ? createDockExitClone(dockEl, dockLive) : null;
   const topbarClone = prevPos === "top" ? createTopbarManagedClone() : null;
 
   // 第二步（同一同步帧内）：提交新布局并仅读取一次输出框底边偏移差
@@ -539,14 +539,14 @@ function runDockSwitchChoreography(dockEl, prevPos, nextPos) {
   const nextResBottom = resPane ? resPane.getBoundingClientRect().bottom : 0;
   bindDockEvents(dockEl);
 
-  // 右侧 Dock 切换时完整复刻 Dock 入场编排（380ms EASE_STRUCTURAL + fill:"both" + token 守卫 anim.cancel()）
+  // 左侧 Dock 切换时完整复刻 Dock 入场编排（380ms EASE_STRUCTURAL + fill:"both" + token 守卫 anim.cancel()）
   if (mainPane) {
     const startTransform =
       curMainStyle?.transform && curMainStyle.transform !== "none"
         ? curMainStyle.transform
-        : nextPos === "right"
-          ? "translate3d(12px, 0, 0)"
-          : "translate3d(-12px, 0, 0)";
+        : nextPos === "left"
+          ? "translate3d(-12px, 0, 0)"
+          : "translate3d(12px, 0, 0)";
     const startOpacity =
       curMainStyle?.transform && curMainStyle.transform !== "none"
         ? curMainStyle.opacity || "0.94"
@@ -604,8 +604,8 @@ function runDockSwitchChoreography(dockEl, prevPos, nextPos) {
 
   if (dockClone) {
     const outEnd =
-      prevPos === "right"
-        ? "translate3d(18px, 0, 0)"
+      prevPos === "left"
+        ? "translate3d(-18px, 0, 0)"
         : "translate3d(0, calc(100% + 12px), 0)";
     runMotion(
       "dock:exit-clone",
@@ -695,8 +695,8 @@ function runDockSwitchChoreography(dockEl, prevPos, nextPos) {
   }
 
   const fromTx =
-    nextPos === "right"
-      ? "translate3d(18px, 0, 0)"
+    nextPos === "left"
+      ? "translate3d(-18px, 0, 0)"
       : "translate3d(0, calc(100% + 12px), 0)";
   const toTx = "translate3d(0, 0, 0)";
   const enterEasing = EASE_STRUCTURAL;

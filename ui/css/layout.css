@@ -41,12 +41,6 @@
   border-radius: var(--radius-pill);
 }
 
-:root[data-perf-tier="balanced"] .toolbar {
-  background: var(--overlay-bg);
-  border-color: var(--border-subtle);
-  box-shadow: var(--shadow-flyout);
-}
-
 :root[data-perf-tier="liquid"] .toolbar {
   background: var(--glass-bg);
   backdrop-filter: blur(12px) saturate(145%);
@@ -193,30 +187,49 @@
   padding-bottom: calc(var(--workbench-gap) + 58px);
 }
 
-:root[data-dock-position="right"] .workspace {
-  padding: var(--workbench-gap) calc(var(--workbench-gap) + 62px) var(--workbench-gap) var(--workbench-gap);
-  gap: 0;
-  background: transparent;
+:root[data-dock-position="left"] .workspace {
+  padding-left: calc(var(--workbench-gap) + 62px);
 }
 
-:root[data-perf-tier="liquid"] .workspace,
-:root[data-custom-bg="on"] .workspace {
-  padding: var(--workbench-gap);
-  gap: 0;
-  background: transparent;
+:root:not([data-dock-position="left"])[data-sidebar-collapsed="true"] .workspace {
+  padding-left: calc(var(--workbench-gap) + 36px);
 }
 
-:root[data-perf-tier="liquid"][data-dock-position="bottom"] .workspace,
-:root[data-custom-bg="on"][data-dock-position="bottom"] .workspace {
-  padding-bottom: calc(var(--workbench-gap) + 58px);
+/* 方案 A：底部/顶栏模式下侧栏收起时的左侧 36px 微通道悬浮展开钮 */
+.sidebar-micro-expand {
+  position: absolute;
+  left: var(--workbench-gap);
+  top: calc(var(--workbench-gap) + 4px);
+  z-index: 44;
+  width: 28px;
+  height: 36px;
+  padding: 0;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--control-outline);
+  background: var(--surface-l1);
+  color: var(--text-muted);
+  display: none;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  box-shadow: var(--shadow-flyout);
+  transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease, transform var(--dur-fast) ease;
 }
 
-:root[data-perf-tier="liquid"][data-dock-position="right"] .workspace,
-:root[data-custom-bg="on"][data-dock-position="right"] .workspace {
-  padding: var(--workbench-gap) calc(var(--workbench-gap) + 62px) var(--workbench-gap) var(--workbench-gap);
+.sidebar-micro-expand:hover {
+  color: var(--accent);
+  background: var(--surface-card);
 }
 
-/* 方案 A：默认悬浮抽屉 + 图钉固定静态停靠（永久左锚点，与右侧 Dock 物理隔离） */
+:root:not([data-dock-position="left"])[data-sidebar-collapsed="true"] .sidebar-micro-expand {
+  display: inline-flex;
+}
+
+:root[data-dock-position="left"] .sidebar-micro-expand {
+  display: none !important;
+}
+
+/* 方案 A：默认悬浮抽屉 + 图钉固定静态停靠（left Dock 下避让左 Dock 62px 通道） */
 .sidebar {
   position: absolute;
   top: var(--workbench-gap);
@@ -238,6 +251,10 @@
 
 :root[data-dock-position="bottom"] .sidebar {
   bottom: calc(var(--workbench-gap) + 58px);
+}
+
+:root[data-dock-position="left"] .sidebar {
+  left: calc(var(--workbench-gap) + 62px);
 }
 
 :root[data-sidebar-pinned="true"] .sidebar:not(.hidden) {

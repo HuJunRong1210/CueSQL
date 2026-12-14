@@ -12,6 +12,7 @@ import { initStoragePanel, refreshStorageOverview } from "./storage.js";
 import { syncDockState, tryAcquireDockSwitchLock } from "./dock.js";
 import { syncCustomSelectsIn } from "./custom-select.js";
 import { initColorPickers, syncColorPickerButtonsIn } from "./color-picker.js";
+import { hydrateDialogTemplate } from "./modals-v3.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -73,10 +74,14 @@ const VALID_THEMES = new Set([
   "lavender-mist",
 ]);
 
-const VALID_PERF_TIERS = new Set(["eco", "balanced", "liquid"]);
-const VALID_DOCK_POSITIONS = new Set(["bottom", "right", "top"]);
+const VALID_PERF_TIERS = new Set(["eco", "liquid"]);
+function normalizePerfTier(tier) {
+  if (tier === "balanced") return "eco";
+  return VALID_PERF_TIERS.has(tier) ? tier : "eco";
+}
+const VALID_DOCK_POSITIONS = new Set(["bottom", "left", "top"]);
 function normalizeDockPosition(pos) {
-  if (pos === "left") return "right";
+  if (pos === "right") return "left";
   return VALID_DOCK_POSITIONS.has(pos) ? pos : "bottom";
 }
 const VALID_BG_MODES = new Set(["default", "solid", "gradient", "image"]);
@@ -90,12 +95,11 @@ export const APPEARANCE_RECIPES = {
   minimal: {
     label: "极简办公",
     patch: {
-      perf_tier: "balanced",
+      perf_tier: "eco",
       bg_mode: "default",
       ui_transparency: 0,
       bg_overlay_opacity: 20,
       reading_protection: true,
-      allow_full_transparency: false,
       eye_care: false,
       density: "compact",
       table_zebra_stripes: true,
@@ -109,7 +113,6 @@ export const APPEARANCE_RECIPES = {
       ui_transparency: 34,
       bg_overlay_opacity: 35,
       reading_protection: true,
-      allow_full_transparency: false,
       eye_care: false,
       density: "comfortable",
       table_zebra_stripes: true,
@@ -124,7 +127,6 @@ export const APPEARANCE_RECIPES = {
       ui_transparency: 24,
       bg_overlay_opacity: 45,
       reading_protection: true,
-      allow_full_transparency: false,
       eye_care: false,
       density: "comfortable",
       table_zebra_stripes: true,
@@ -135,11 +137,10 @@ export const APPEARANCE_RECIPES = {
     label: "护眼学习",
     patch: {
       theme: "warm-paper",
-      perf_tier: "balanced",
+      perf_tier: "eco",
       ui_transparency: 12,
       bg_overlay_opacity: 30,
       reading_protection: true,
-      allow_full_transparency: false,
       eye_care: true,
       density: "spacious",
       table_zebra_stripes: true,
@@ -264,23 +265,15 @@ function computeSurfaceAlphas(ap) {
   const transPct = Math.min(100, Math.max(0, Number(ap.ui_transparency ?? 18)));
   const controlAlpha = Math.max(0, 100 - transPct);
   const readingProtection = ap.reading_protection !== false;
-  const allowFull = Boolean(ap.allow_full_transparency);
-  let readingAlpha = controlAlpha;
-  if (!allowFull) {
-    readingAlpha = readingProtection
-      ? Math.max(64, Math.min(100, controlAlpha + 18))
-      : Math.max(52, controlAlpha);
-  }
-  const tier = VALID_PERF_TIERS.has(ap.perf_tier) ? ap.perf_tier : "balanced";
-  const stickyThAlpha = allowFull
-    ? Math.max(tier === "eco" ? 82 : 58, controlAlpha)
-    : Math.max(76, Math.min(96, readingAlpha + 6));
+  const readingAlpha = readingProtection
+    ? Math.max(64, Math.min(100, controlAlpha + 18))
+    : Math.max(52, controlAlpha);
+  const tier = normalizePerfTier(ap.perf_tier);
+  const stickyThAlpha = Math.max(76, Math.min(96, readingAlpha + 6));
   const overlayAlpha =
-    tier === "eco"
-      ? Math.max(98, controlAlpha)
-      : tier === "liquid"
+    tier === "liquid"
       ? Math.max(52, Math.min(94, controlAlpha + 10))
-      : Math.max(96, Math.min(98, controlAlpha + 14));
+      : Math.max(96, controlAlpha);
   return {
     transPct,
     controlAlpha,
@@ -288,7 +281,6 @@ function computeSurfaceAlphas(ap) {
     stickyThAlpha,
     overlayAlpha,
     readingProtection,
-    allowFull,
   };
 }
 
@@ -309,11 +301,11 @@ export function resolveIsDark(theme) {
 }
 
 export function resolveEffectivePerfTier(configuredTier) {
-  const raw = VALID_PERF_TIERS.has(configuredTier) ? configuredTier : "balanced";
+  const raw = normalizePerfTier(configuredTier);
   const reducedMotion = Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches);
   const reducedTrans = Boolean(window.matchMedia?.("(prefers-reduced-transparency: reduce)")?.matches);
   if (raw === "liquid" && (reducedMotion || reducedTrans)) {
-    return "balanced";
+    return "eco";
   }
   return raw;
 }
@@ -425,159 +417,6 @@ function applyBackgroundVisuals(ap, onImageLoaded = null) {
   root.style.setProperty("--custom-bg-overlay", "0");
 }
 
-function updateContrastWarning(settings) {
-  const warnEl = $("set-contrast-warning");
-  const warnTxt = $("set-contrast-warning-text");
-  if (!warnEl || !settings?.appearance) return;
-  const ap = settings.appearance;
-  const effectiveTheme = resolveEffectiveTheme(ap.theme);
-  const base = THEME_BASE_PAIR[effectiveTheme] || THEME_BASE_PAIR.light;
-  const textHex = sanitizeHexColor(ap.text_color_custom) || base.text;
-  const textRgb = parseHexRgb(textHex);
-  const baseBgRgb = parseHexRgb(base.bg);
-  if (!textRgb || !baseBgRgb) {
-    warnEl.classList.remove("is-visible");
-    warnEl.setAttribute("aria-hidden", "true");
-    return;
-  }
-
-  const bgMode = VALID_BG_MODES.has(ap.bg_mode) ? ap.bg_mode : "default";
-  const overlayAlpha = Math.min(80, Math.max(0, Number(ap.bg_overlay_opacity ?? 35))) / 100;
-  const alphas = computeSurfaceAlphas(ap);
-  let ratio = contrastRatio(textRgb, baseBgRgb);
-  let lowContrast = ratio < 4.5;
-  let reasonMsg = "";
-
-  if (bgMode === "solid") {
-    const rawBg = parseHexRgb(sanitizeHexColor(ap.bg_color) || "#1e222b");
-    if (rawBg) {
-      const effectiveBg = blendRgb(rawBg, baseBgRgb, overlayAlpha);
-      const rBg = contrastRatio(textRgb, effectiveBg);
-      ratio = Math.min(ratio, rBg);
-      if (ratio < 4.5) lowContrast = true;
-    }
-  } else if (bgMode === "gradient") {
-    const g = resolveBgGradientCss(ap);
-    const sRgb = parseHexRgb(g.start);
-    const eRgb = parseHexRgb(g.end);
-    if (sRgb && eRgb) {
-      const r1 = contrastRatio(textRgb, blendRgb(sRgb, baseBgRgb, overlayAlpha));
-      const r2 = contrastRatio(textRgb, blendRgb(eRgb, baseBgRgb, overlayAlpha));
-      ratio = Math.min(ratio, r1, r2);
-      if (ratio < 4.3) lowContrast = true;
-    }
-  } else if (bgMode === "image" && ap.bg_image_file && overlayAlpha < 0.25) {
-    lowContrast = true;
-    reasonMsg = "当前背景遮罩偏低，建议适当提高遮罩或点击右侧一键优化。";
-  }
-
-  if (bgMode !== "default" && alphas.allowFull && alphas.transPct >= 65) {
-    lowContrast = true;
-    reasonMsg = "当前界面几乎全透，复杂壁纸下建议提高柔和遮罩或恢复阅读区保护。";
-  }
-
-  if (lowContrast) {
-    const msg =
-      reasonMsg ||
-      "当前文字颜色与背景明暗接近，可能影响阅读清晰度，可点击右侧按钮一键优化。";
-    if (warnTxt) warnTxt.textContent = msg;
-    else warnEl.textContent = msg;
-    warnEl.classList.add("is-visible");
-    warnEl.setAttribute("aria-hidden", "false");
-  } else {
-    warnEl.classList.remove("is-visible");
-    warnEl.setAttribute("aria-hidden", "true");
-  }
-}
-
-function syncCustomizationPreview(settings) {
-  const card = $("perf-preview-card");
-  if (!card || !settings?.appearance) return;
-  const ap = settings.appearance;
-  const bgMode = VALID_BG_MODES.has(ap.bg_mode) ? ap.bg_mode : "default";
-  const imageFile = String(ap.bg_image_file || "").trim();
-  const hasCustom = bgMode === "solid" || bgMode === "gradient" || (bgMode === "image" && Boolean(imageFile));
-  const overlayPct = Math.min(80, Math.max(0, Number(ap.bg_overlay_opacity ?? 35)));
-  const alphas = computeSurfaceAlphas(ap);
-
-  card.dataset.previewCustomBg = hasCustom ? "on" : "off";
-  card.dataset.previewZebra = ap.table_zebra_stripes !== false ? "on" : "off";
-  card.style.setProperty("--control-alpha-pct", `${alphas.controlAlpha}%`);
-  card.style.setProperty("--reading-alpha-pct", `${alphas.readingAlpha}%`);
-  const tierForIdle = VALID_PERF_TIERS.has(ap.perf_tier) ? ap.perf_tier : "balanced";
-  card.dataset.previewIdleFade =
-    ap.dock_idle_fade !== false && tierForIdle !== "eco" && ap.dock_position !== "top" ? "on" : "off";
-  if (bgMode === "solid") {
-    card.style.backgroundColor = sanitizeHexColor(ap.bg_color) || "#1e222b";
-    card.style.setProperty("--preview-bg-image", "none");
-    card.style.setProperty("--preview-scrim-opacity", String(overlayPct / 100));
-  } else if (bgMode === "gradient") {
-    card.style.backgroundColor = "";
-    card.style.setProperty("--preview-bg-image", resolveBgGradientCss(ap).css);
-    card.style.setProperty("--preview-scrim-opacity", String(overlayPct / 100));
-  } else if (bgMode === "image" && imageFile) {
-    card.style.backgroundColor = "";
-    card.style.setProperty("--preview-scrim-opacity", String(overlayPct / 100));
-    if (cachedBgImageName === imageFile && cachedBgImageDataUrl) {
-      card.style.setProperty("--preview-bg-image", `url("${cachedBgImageDataUrl}")`);
-    } else {
-      card.style.setProperty("--preview-bg-image", "none");
-      if (bgPreviewLoadingName !== imageFile) {
-        bgPreviewLoadSeq += 1;
-        bgPreviewLoadingName = imageFile;
-        const seq = ++bgPreviewLoadSeq;
-        api
-          .loadBackgroundImage(imageFile)
-          .then((dataUrl) => {
-            if (seq !== bgPreviewLoadSeq || !dataUrl) return;
-            cachedBgImageName = imageFile;
-            cachedBgImageDataUrl = dataUrl;
-            if ($("dlg-settings")?.open && draftSettings) syncCustomizationPreview(draftSettings);
-          })
-          .catch(() => {})
-          .finally(() => {
-            if (bgPreviewLoadingName === imageFile) bgPreviewLoadingName = "";
-          });
-      }
-    }
-  } else {
-    card.style.backgroundColor = "";
-    card.style.removeProperty("--preview-bg-image");
-    card.style.setProperty("--preview-scrim-opacity", "0");
-  }
-
-  const tc = sanitizeHexColor(ap.text_color_custom);
-  const mc = sanitizeHexColor(ap.text_muted_custom);
-  if (tc) card.style.setProperty("--preview-text", tc);
-  else card.style.removeProperty("--preview-text");
-  if (mc) card.style.setProperty("--preview-text-muted", mc);
-  else card.style.removeProperty("--preview-text-muted");
-
-  const tSize = Math.min(28, Math.max(11, Number(ap.terminal_font_size || ap.editor_font_size || 14)));
-  card.style.setProperty("--preview-term-size", `${Math.min(16, Math.max(11, tSize - 1))}px`);
-  const tColor = sanitizeHexColor(ap.terminal_text_color);
-  if (tColor) card.style.setProperty("--preview-term-color", tColor);
-  else card.style.removeProperty("--preview-term-color");
-  card.style.setProperty("--preview-term-weight", ap.terminal_font_weight === "bold" ? "700" : "400");
-
-  const tier = VALID_PERF_TIERS.has(ap.perf_tier) ? ap.perf_tier : "balanced";
-  const eff = VALID_TERMINAL_EFFECTS.has(ap.terminal_effect) ? ap.terminal_effect : "standard";
-  if (tier === "eco" || eff === "standard") {
-    card.style.setProperty("--preview-term-shadow", "none");
-    card.style.removeProperty("--preview-term-bg");
-  } else if (eff === "shadow") {
-    card.style.setProperty("--preview-term-shadow", "0 1px 2px rgba(0, 0, 0, 0.28)");
-    card.style.removeProperty("--preview-term-bg");
-  } else if (eff === "glow") {
-    card.style.setProperty("--preview-term-shadow", "0 0 8px color-mix(in srgb, var(--accent) 42%, transparent)");
-    card.style.removeProperty("--preview-term-bg");
-  } else if (eff === "contrast") {
-    card.style.setProperty("--preview-term-shadow", "none");
-    card.style.setProperty("--preview-term-weight", "700");
-    card.style.setProperty("--preview-term-bg", "var(--surface)");
-  }
-}
-
 export function applyVisualSettings(settings, { skipPerfTier = false } = {}) {
   if (!settings) return;
   const ap = settings.appearance || {};
@@ -589,7 +428,7 @@ export function applyVisualSettings(settings, { skipPerfTier = false } = {}) {
   const isDark = resolveIsDark(effectiveTheme);
   document.documentElement.setAttribute("data-theme", effectiveTheme);
 
-  const dockPosition = VALID_DOCK_POSITIONS.has(ap.dock_position) ? ap.dock_position : "bottom";
+  const dockPosition = normalizeDockPosition(ap.dock_position);
   const dockIdleFade = ap.dock_idle_fade !== false;
   document.documentElement.setAttribute("data-dock-idle-fade", dockIdleFade ? "on" : "off");
 
@@ -646,12 +485,8 @@ export function applyVisualSettings(settings, { skipPerfTier = false } = {}) {
   else rootStyle.removeProperty("--font-ui");
   if (termFont) rootStyle.setProperty("--font-terminal", `"${termFont}", var(--mono)`);
   else rootStyle.removeProperty("--font-terminal");
-  const textColorCustom = sanitizeHexColor(ap.text_color_custom);
-  const textMutedCustom = sanitizeHexColor(ap.text_muted_custom);
-  if (textColorCustom) rootStyle.setProperty("--text", textColorCustom);
-  else rootStyle.removeProperty("--text");
-  if (textMutedCustom) rootStyle.setProperty("--text-muted", textMutedCustom);
-  else rootStyle.removeProperty("--text-muted");
+  rootStyle.removeProperty("--text");
+  rootStyle.removeProperty("--text-muted");
 
   const terminalSize = Math.min(28, Math.max(11, Number(ap.terminal_font_size || fontSize)));
   rootStyle.setProperty("--terminal-font-size", `${terminalSize}px`);
@@ -669,13 +504,7 @@ export function applyVisualSettings(settings, { skipPerfTier = false } = {}) {
   const termEffect = VALID_TERMINAL_EFFECTS.has(ap.terminal_effect) ? ap.terminal_effect : "standard";
   document.documentElement.setAttribute("data-terminal-effect", termEffect);
 
-  applyBackgroundVisuals(ap, () => {
-    if ($("dlg-settings")?.open && draftSettings) {
-      syncCustomizationPreview(draftSettings);
-    }
-  });
-  syncCustomizationPreview(settings);
-  updateContrastWarning(settings);
+  applyBackgroundVisuals(ap);
 
   updateEditorAppearance({
     isDark,
@@ -704,7 +533,7 @@ export function applyVisualSettings(settings, { skipPerfTier = false } = {}) {
     pinBtn.title = sidebarPinned ? "取消固定（恢复悬浮抽屉）" : "固定侧边栏到左侧";
   }
 
-  const activeTier = document.documentElement.getAttribute("data-perf-tier") || "balanced";
+  const activeTier = document.documentElement.getAttribute("data-perf-tier") || "eco";
   syncDockState({
     dockPosition,
     dockIdleFade,
@@ -724,14 +553,10 @@ function syncThemeCardSelection(theme) {
 }
 
 function syncPerfTierSelectionAndPreview(tier) {
-  const safeTier = VALID_PERF_TIERS.has(tier) ? tier : "balanced";
+  const safeTier = normalizePerfTier(tier);
   document.querySelectorAll("#set-perf-tier-grid [data-perf-tier-opt]").forEach((card) => {
     card.classList.toggle("active", card.dataset.perfTierOpt === safeTier);
   });
-  const previewCard = $("perf-preview-card");
-  if (previewCard) {
-    previewCard.dataset.previewTier = safeTier;
-  }
 }
 
 function syncDockPosSelection(pos) {
@@ -855,9 +680,6 @@ function syncCustomizationControls(s, { animateBgMode = false } = {}) {
   if ($("set-ui-transparency")) $("set-ui-transparency").value = String(transPct);
   if ($("set-ui-transparency-val")) $("set-ui-transparency-val").textContent = `${transPct}%`;
   if ($("set-reading-protection")) $("set-reading-protection").checked = ap.reading_protection !== false;
-  const allowFull = Boolean(ap.allow_full_transparency);
-  if ($("set-allow-full-transparency")) $("set-allow-full-transparency").checked = allowFull;
-  $("set-full-trans-warning")?.classList.toggle("hidden", !allowFull);
 
   const curDensity = VALID_DENSITIES.has(ap.density) ? ap.density : "comfortable";
   document.querySelectorAll("#set-density-grid [data-density-opt]").forEach((btn) => {
@@ -884,12 +706,6 @@ function syncCustomizationControls(s, { animateBgMode = false } = {}) {
 
   const effectiveTheme = resolveEffectiveTheme(ap.theme);
   const base = THEME_BASE_PAIR[effectiveTheme] || THEME_BASE_PAIR.light;
-  if ($("set-text-color")) {
-    $("set-text-color").value = sanitizeHexColor(ap.text_color_custom) || base.text;
-  }
-  if ($("set-text-muted-color")) {
-    $("set-text-muted-color").value = sanitizeHexColor(ap.text_muted_custom) || base.muted;
-  }
 
   const tSize = Math.min(28, Math.max(11, Number(ap.terminal_font_size || ap.editor_font_size || 14)));
   if ($("set-terminal-font-size")) $("set-terminal-font-size").value = String(tSize);
@@ -897,7 +713,7 @@ function syncCustomizationControls(s, { animateBgMode = false } = {}) {
     $("set-terminal-weight").value = ap.terminal_font_weight === "bold" ? "bold" : "normal";
   }
   if ($("set-terminal-text-color")) {
-    $("set-terminal-text-color").value = sanitizeHexColor(ap.terminal_text_color) || sanitizeHexColor(ap.text_color_custom) || base.text;
+    $("set-terminal-text-color").value = sanitizeHexColor(ap.terminal_text_color) || base.text;
   }
   const tEff = VALID_TERMINAL_EFFECTS.has(ap.terminal_effect) ? ap.terminal_effect : "standard";
   document.querySelectorAll("#set-terminal-effect-grid [data-terminal-effect]").forEach((btn) => {
@@ -905,9 +721,7 @@ function syncCustomizationControls(s, { animateBgMode = false } = {}) {
   });
 
   syncColorPickerButtonsIn($("dlg-settings"));
-  syncCustomizationPreview(s);
   syncRangeFills($("dlg-settings") || document);
-  updateContrastWarning(s);
 }
 
 function bindControlValues(s) {
@@ -1023,6 +837,7 @@ function switchSection(section, force = false, { animate = true } = {}) {
 }
 
 export async function openSettingsDialog(targetSection = null) {
+  ensureSettingsHydrated();
   if (typeof targetSection === "string" && targetSection) {
     activeSection = targetSection;
   }
@@ -1099,11 +914,19 @@ function previewDraft({ skipPerfTier = true } = {}) {
   applyVisualSettings(draftSettings, { skipPerfTier });
 }
 
+let settingsHydrated = false;
+
 export function initSettingsCenter({ onStatus, onToast, onOpenOnboarding, onOpenFeedback }) {
   onStatusCallback = onStatus;
   onToastCallback = onToast;
   onOpenOnboardingCallback = onOpenOnboarding;
   onOpenFeedbackCallback = onOpenFeedback;
+}
+
+function ensureSettingsHydrated() {
+  if (settingsHydrated) return;
+  settingsHydrated = true;
+  hydrateDialogTemplate("dlg-settings");
   initColorPickers();
 
   // 左侧 6 组导航（支持点击与 ArrowUp / ArrowDown / Home / End 键盘切换）
@@ -1145,29 +968,7 @@ export function initSettingsCenter({ onStatus, onToast, onOpenOnboarding, onOpen
     }
   });
 
-  // 一键优化可读性
-  $("btn-fix-readability")?.addEventListener("click", () => {
-    if (!draftSettings) return;
-    draftSettings.appearance.allow_full_transparency = false;
-    draftSettings.appearance.reading_protection = true;
-    draftSettings.appearance.text_color_custom = "";
-    draftSettings.appearance.text_muted_custom = "";
-    if (Number(draftSettings.appearance.ui_transparency ?? 18) > 35) {
-      draftSettings.appearance.ui_transparency = 25;
-    }
-    if (
-      draftSettings.appearance.bg_mode &&
-      draftSettings.appearance.bg_mode !== "default" &&
-      Number(draftSettings.appearance.bg_overlay_opacity ?? 35) < 40
-    ) {
-      draftSettings.appearance.bg_overlay_opacity = 40;
-    }
-    bindControlValues(draftSettings);
-    previewDraft({ skipPerfTier: true });
-    if (onStatusCallback) onStatusCallback("已一键优化背景遮罩与阅读对比度");
-  });
-
-  // 性能档位（仅更新设置内实时交互预览卡，保存后再全局生效）
+  // 性能档位（仅更新设置内实时选中态，保存后再全局生效）
   $("set-perf-tier-grid")?.addEventListener("click", (ev) => {
     const card = ev.target.closest("[data-perf-tier-opt]");
     if (!card || !draftSettings) return;
@@ -1175,7 +976,6 @@ export function initSettingsCenter({ onStatus, onToast, onOpenOnboarding, onOpen
     if (!VALID_PERF_TIERS.has(tier)) return;
     draftSettings.appearance.perf_tier = tier;
     syncPerfTierSelectionAndPreview(tier);
-    syncCustomizationPreview(draftSettings);
   });
 
   // 信息密度切换（紧凑 / 舒适 / 宽松）
@@ -1195,25 +995,6 @@ export function initSettingsCenter({ onStatus, onToast, onOpenOnboarding, onOpen
     draftSettings.appearance.table_zebra_stripes = ev.target.checked;
     syncCustomizationControls(draftSettings);
     previewDraft({ skipPerfTier: true });
-  });
-
-  // 性能迷你交互预览卡内部体验（行选中 + 按钮点击反馈）
-  $("perf-preview-card")?.addEventListener("click", (ev) => {
-    const row = ev.target.closest(".perf-preview-row");
-    if (row) {
-      $("perf-preview-card")
-        ?.querySelectorAll(".perf-preview-row")
-        .forEach((r) => r.classList.toggle("is-selected", r === row));
-      return;
-    }
-    const pill = ev.target.closest("#perf-preview-pill-btn");
-    if (pill) {
-      const prevText = pill.textContent;
-      pill.textContent = "已响应 ✓";
-      setTimeout(() => {
-        pill.textContent = prevText;
-      }, 700);
-    }
   });
 
   // 悬浮工作台快捷栏布局切换（280ms 切换冷却锁防连续狂点堆积替身与卡顿）
@@ -1472,13 +1253,6 @@ export function initSettingsCenter({ onStatus, onToast, onOpenOnboarding, onOpen
     previewDraft({ skipPerfTier: true });
   });
 
-  $("set-allow-full-transparency")?.addEventListener("change", (ev) => {
-    if (!draftSettings) return;
-    draftSettings.appearance.allow_full_transparency = ev.target.checked;
-    syncCustomizationControls(draftSettings);
-    previewDraft({ skipPerfTier: true });
-  });
-
   // 精选字体与自定义字体输入
   $("set-ui-font-select")?.addEventListener("change", (ev) => {
     if (!draftSettings) return;
@@ -1496,7 +1270,6 @@ export function initSettingsCenter({ onStatus, onToast, onOpenOnboarding, onOpen
   $("set-ui-font-custom")?.addEventListener("input", (ev) => {
     if (!draftSettings) return;
     draftSettings.appearance.ui_font_family = sanitizeFontName(ev.target.value);
-    syncCustomizationPreview(draftSettings);
     previewDraft({ skipPerfTier: true });
   });
   $("set-terminal-font-select")?.addEventListener("change", (ev) => {
@@ -1515,27 +1288,12 @@ export function initSettingsCenter({ onStatus, onToast, onOpenOnboarding, onOpen
   $("set-terminal-font-custom")?.addEventListener("input", (ev) => {
     if (!draftSettings) return;
     draftSettings.appearance.terminal_font_family = sanitizeFontName(ev.target.value);
-    syncCustomizationPreview(draftSettings);
     previewDraft({ skipPerfTier: true });
   });
 
-  // 全局字体颜色与恢复默认字色（字体区独立重置）
-  $("set-text-color")?.addEventListener("input", (ev) => {
-    if (!draftSettings) return;
-    draftSettings.appearance.text_color_custom = sanitizeHexColor(ev.target.value);
-    syncCustomizationControls(draftSettings);
-    previewDraft({ skipPerfTier: true });
-  });
-  $("set-text-muted-color")?.addEventListener("input", (ev) => {
-    if (!draftSettings) return;
-    draftSettings.appearance.text_muted_custom = sanitizeHexColor(ev.target.value);
-    syncCustomizationControls(draftSettings);
-    previewDraft({ skipPerfTier: true });
-  });
+  // 恢复默认字体
   $("btn-reset-custom-colors")?.addEventListener("click", () => {
     if (!draftSettings) return;
-    draftSettings.appearance.text_color_custom = "";
-    draftSettings.appearance.text_muted_custom = "";
     draftSettings.appearance.ui_font_family = "";
     draftSettings.appearance.terminal_font_family = "";
     bindControlValues(draftSettings);

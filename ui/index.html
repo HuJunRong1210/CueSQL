@@ -1,11 +1,10 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-theme="light" data-perf-tier="balanced" data-dock-position="bottom" data-eye-care="off">
+<html lang="zh-CN" data-theme="light" data-perf-tier="eco" data-dock-position="bottom" data-eye-care="off">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>CueSQL</title>
   <link rel="icon" type="image/png" href="./assets/icon.png?v=3.1.0" />
-  <link rel="stylesheet" href="./vendor/tailwind-lite.css?v=3.1.0" />
   <link rel="stylesheet" href="./css/tokens.css?v=3.1.0" />
   <link rel="stylesheet" href="./css/base.css?v=3.1.0" />
   <link rel="stylesheet" href="./css/layout.css?v=3.1.0" />
@@ -13,6 +12,22 @@
   <link rel="stylesheet" href="./css/views.css?v=3.1.0" />
 </head>
 <body>
+  <!-- 公共矢量图标精灵表（高频图标复用，降低首屏重复 SVG 节点） -->
+  <svg id="cuesql-svg-sprite" style="display:none" aria-hidden="true">
+    <symbol id="icon-pin" viewBox="0 0 20 20">
+      <path d="M12.5 3.5L16.5 7.5L13.8 10.2L14.3 13.3L11.5 10.5L7.8 14.2L5.8 12.2L9.5 8.5L6.7 5.7L9.8 6.2L12.5 3.5Z" stroke="currentColor" stroke-linejoin="round"/>
+      <path d="M4.2 15.8L7.5 12.5" stroke="currentColor" stroke-linecap="round"/>
+    </symbol>
+    <symbol id="icon-collapse-all" viewBox="0 0 20 20">
+      <path d="M5 7L10 12L15 7M5 13H15" stroke="currentColor"/>
+    </symbol>
+    <symbol id="icon-refresh" viewBox="0 0 20 20">
+      <path d="M15.8 9.5A5.8 5.8 0 1 1 14 5.4M15.8 3.5V6.8H12.5" stroke="currentColor"/>
+    </symbol>
+    <symbol id="icon-chevron-right" viewBox="0 0 20 20">
+      <path d="M8 5L13 10L8 15" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>
+    </symbol>
+  </svg>
   <div id="app-bg-layer" class="app-bg-layer" aria-hidden="true"></div>
   <div id="app-bg-scrim" class="app-bg-scrim" aria-hidden="true"></div>
   <div id="env-top-hairline" class="env-top-hairline" aria-hidden="true"></div>
@@ -177,26 +192,22 @@
 
   <!-- 主工作区：三栏可拖拽布局 -->
   <main class="workspace">
+    <button id="btn-sidebar-micro-expand" type="button" class="sidebar-micro-expand" title="展开对象浏览器 (Ctrl+B)" aria-label="展开对象浏览器 (Ctrl+B)">
+      <svg class="toolbar-svg icon-stroke" fill="none" aria-hidden="true"><use href="#icon-chevron-right" /></svg>
+    </button>
     <!-- 左栏：库表树 -->
     <aside id="sidebar" class="sidebar">
       <div class="sidebar-header">
         <span class="sidebar-title">数据库对象</span>
         <div class="sidebar-header-actions">
           <button id="btn-pin-sidebar" type="button" class="btn-icon sidebar-pin-btn" title="固定侧边栏到左侧" aria-label="固定侧边栏" aria-pressed="false">
-            <svg class="toolbar-svg icon-stroke" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-              <path d="M12.5 3.5L16.5 7.5L13.8 10.2L14.3 13.3L11.5 10.5L7.8 14.2L5.8 12.2L9.5 8.5L6.7 5.7L9.8 6.2L12.5 3.5Z" stroke="currentColor" stroke-linejoin="round"/>
-              <path d="M4.2 15.8L7.5 12.5" stroke="currentColor" stroke-linecap="round"/>
-            </svg>
+            <svg class="toolbar-svg icon-stroke" fill="none" aria-hidden="true"><use href="#icon-pin" /></svg>
           </button>
           <button id="btn-collapse-all-tree" type="button" class="btn-icon" title="折叠全部对象节点" aria-label="折叠全部对象节点">
-            <svg class="toolbar-svg icon-stroke" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-              <path d="M5 7L10 12L15 7M5 13H15" stroke="currentColor"/>
-            </svg>
+            <svg class="toolbar-svg icon-stroke" fill="none" aria-hidden="true"><use href="#icon-collapse-all" /></svg>
           </button>
           <button id="btn-refresh-meta" type="button" class="btn-icon" title="刷新数据库列表与已展开对象" aria-label="刷新库表元数据">
-            <svg class="toolbar-svg icon-stroke" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-              <path d="M15.8 9.5A5.8 5.8 0 1 1 14 5.4M15.8 3.5V6.8H12.5" stroke="currentColor"/>
-            </svg>
+            <svg class="toolbar-svg icon-stroke" fill="none" aria-hidden="true"><use href="#icon-refresh" /></svg>
           </button>
         </div>
       </div>
@@ -289,6 +300,12 @@
       <button type="button" class="more-theme-btn" data-more-theme="light">浅色</button>
       <button type="button" class="more-theme-btn" data-more-theme="dark">暗色</button>
       <button type="button" class="more-theme-btn" data-more-theme="eye-care" aria-pressed="false">护眼</button>
+    </div>
+    <div class="ctx-divider"></div>
+    <div class="more-theme-strip" role="group" aria-label="工作台快捷栏布局切换">
+      <button type="button" class="more-theme-btn" data-more-dock="bottom" aria-pressed="false">底部</button>
+      <button type="button" class="more-theme-btn" data-more-dock="left" aria-pressed="false">左侧</button>
+      <button type="button" class="more-theme-btn" data-more-dock="top" aria-pressed="false">顶栏</button>
     </div>
     <div class="ctx-divider"></div>
     <button class="ctx-item" role="menuitem" data-more="settings">
@@ -385,8 +402,8 @@
     </button>
   </div>
 
-  <!-- 原生 <dialog>：设置中心（左右分栏 5 大分组，修改实时生效） -->
-  <dialog id="dlg-settings" class="modal modal-lg">
+  <!-- 原生 <dialog>：设置中心（惰性模板实例化） -->
+  <dialog id="dlg-settings" class="modal modal-lg"><template>
     <div class="modal-header">
       <h3>CueSQL 设置中心</h3>
       <button id="btn-settings-close-x" type="button" class="btn-icon" title="关闭 (Esc)" aria-label="关闭设置中心"><span aria-hidden="true">✕</span></button>
@@ -424,41 +441,13 @@
             <label>视觉性能模式 <span class="setting-micro-tip">（简洁快响应 · 均衡透浮层 · 液态全微光）</span></label>
             <div id="set-perf-tier-grid" class="perf-tier-grid">
               <button type="button" class="perf-tier-card" data-perf-tier-opt="eco">
-                <span class="perf-tier-title">简洁极速</span>
-                <span class="perf-tier-desc">零模糊无光效，响应干脆</span>
-              </button>
-              <button type="button" class="perf-tier-card" data-perf-tier-opt="balanced">
-                <span class="perf-tier-title">均衡细腻（默认）</span>
-                <span class="perf-tier-desc">弹窗与菜单轻透磨砂</span>
+                <span class="perf-tier-title">清晰流畅（默认）</span>
+                <span class="perf-tier-desc">零额外模糊负载，极致跟手</span>
               </button>
               <button type="button" class="perf-tier-card" data-perf-tier-opt="liquid">
                 <span class="perf-tier-title">液态玻璃</span>
-                <span class="perf-tier-desc">高光描边与波纹切页体验</span>
+                <span class="perf-tier-desc">浮层轻透磨砂与波纹切页体验</span>
               </button>
-            </div>
-            <div id="perf-preview-card" class="perf-preview-card" data-preview-tier="balanced" aria-label="视觉效果实时预览">
-              <div class="perf-preview-bar">
-                <span class="text-xs text-muted">实时预览（透明、字体、密度、斑马纹同步）</span>
-                <button id="perf-preview-pill-btn" type="button" class="perf-preview-pill">执行 SQL</button>
-              </div>
-              <div class="perf-preview-rows">
-                <div class="perf-preview-row is-selected" tabindex="0"><span>students · 学生信息表</span><span class="text-xs text-muted">1,240 行</span></div>
-                <div class="perf-preview-row" tabindex="0"><span>scores · 课程成绩表</span><span class="text-xs text-muted">4,860 行</span></div>
-              </div>
-              <div class="perf-preview-terminal">SELECT id, name FROM students WHERE score &gt;= 90;</div>
-              <div class="perf-preview-table">
-                <div class="perf-preview-trow"><span>1001 · 林知夏</span><span class="text-xs text-muted">96.5</span></div>
-                <div class="perf-preview-trow"><span>1002 · 陈明远</span><span class="text-xs text-muted">91.0</span></div>
-              </div>
-              <div class="perf-preview-dock-strip">
-                <span class="perf-preview-dock-pill">悬浮 Dock · 通透随动与空闲淡化预览</span>
-              </div>
-            </div>
-            <div id="set-contrast-warning" class="contrast-warning-banner" aria-hidden="true">
-              <div class="readability-opt-bar">
-                <span id="set-contrast-warning-text"></span>
-                <button id="btn-fix-readability" type="button" class="btn btn-sm btn-primary">一键优化可读性</button>
-              </div>
             </div>
           </div>
           <div class="setting-grid-2">
@@ -486,8 +475,8 @@
                   <span class="perf-tier-title">底部悬浮</span>
                   <span class="perf-tier-desc">居中视野开阔</span>
                 </button>
-                <button type="button" class="perf-tier-card" data-dock-pos-opt="right">
-                  <span class="perf-tier-title">右侧悬浮</span>
+                <button type="button" class="perf-tier-card" data-dock-pos-opt="left">
+                  <span class="perf-tier-title">左侧悬浮</span>
                   <span class="perf-tier-desc">纵向长表友好</span>
                 </button>
                 <button type="button" class="perf-tier-card" data-dock-pos-opt="top">
@@ -623,19 +612,12 @@
                 <input id="set-reading-protection" type="checkbox" checked />
                 <span>阅读区增强可读性 <span class="setting-micro-tip">（写码与看表区自动略实护眼）</span></span>
               </label>
-              <label class="setting-check">
-                <input id="set-allow-full-transparency" type="checkbox" />
-                <span>解除阅读区透明度下限（允许全透）<span class="setting-micro-tip">（开放直达完全透明底色）</span></span>
-              </label>
-              <div id="set-full-trans-warning" class="transparency-safety-note hidden">
-                已解除保护下限：全透明下若壁纸色彩较杂，可能降低语法辨识度与大表横向阅读清晰度，可配合上方遮罩或交替行底纹使用。
-              </div>
             </div>
           </div>
           <div class="setting-item">
             <div class="readability-opt-bar">
-              <label>全局字体与颜色</label>
-              <button id="btn-reset-custom-colors" type="button" class="btn btn-sm btn-ghost">恢复默认字色</button>
+              <label>全局字体</label>
+              <button id="btn-reset-custom-colors" type="button" class="btn btn-sm btn-ghost">恢复默认字体</button>
             </div>
             <div class="custom-panel-subbox">
               <div class="setting-grid-2">
@@ -662,10 +644,6 @@
                   </select>
                   <input id="set-terminal-font-custom" class="hidden" type="text" placeholder="输入等宽字体名称，如 Sarasa Mono SC" />
                 </div>
-              </div>
-              <div class="custom-inline-row">
-                <label class="custom-color-chip"><span>主文字色</span><input id="set-text-color" type="color" value="#1f2328" /></label>
-                <label class="custom-color-chip"><span>次要说明字色</span><input id="set-text-muted-color" type="color" value="#5f6b7a" /></label>
               </div>
             </div>
           </div>
@@ -903,7 +881,7 @@
       <button id="btn-settings-cancel" type="button" class="btn btn-ghost">取消 (Esc)</button>
       <button id="btn-settings-save" type="button" class="btn btn-primary">确定</button>
     </div>
-  </dialog>
+  </template></dialog>
 
   <!-- 原生 <dialog>：全局命令面板 (Ctrl+K) -->
   <dialog id="dlg-command-palette" class="modal modal-md">
@@ -1254,8 +1232,8 @@
     </div>
   </dialog>
 
-  <!-- 原生 <dialog>：首次启动 5 页翻页式新手教程 -->
-  <dialog id="onboarding-dialog" class="modal onboarding-modal">
+  <!-- 原生 <dialog>：首次启动 5 页翻页式新手教程（惰性模板） -->
+  <dialog id="onboarding-dialog" class="modal onboarding-modal"><template>
     <div class="onboard-top">
       <button id="btn-onboard-close-x" type="button" class="btn-icon" title="跳过并关闭 (Esc)" aria-label="跳过并关闭新手教程"><span aria-hidden="true">✕</span></button>
     </div>
@@ -1268,10 +1246,10 @@
         <button id="btn-onboard-next" type="button" class="btn">下一步</button>
       </div>
     </div>
-  </dialog>
+  </template></dialog>
 
-  <!-- 原生 <dialog>：零运维多通道意见反馈弹窗 -->
-  <dialog id="feedback-dialog" class="modal feedback-modal">
+  <!-- 原生 <dialog>：零运维多通道意见反馈弹窗（惰性模板） -->
+  <dialog id="feedback-dialog" class="modal feedback-modal"><template>
     <div class="modal-header">
       <h3>意见反馈</h3>
       <button id="btn-fb-close-x" type="button" class="btn-icon" title="关闭 (Esc)" aria-label="关闭意见反馈"><span aria-hidden="true">✕</span></button>
@@ -1348,7 +1326,7 @@
       <button id="btn-fb-domestic" type="button" class="btn btn-sm btn-ghost" title="国内直连，无需登录">前往腾讯问卷反馈</button>
       <button id="btn-fb-github" type="button" class="btn btn-sm btn-primary" title="适合提交 Issue 与追踪进度">前往 GitHub 反馈</button>
     </div>
-  </dialog>
+  </template></dialog>
 
   <!-- 悬浮快速历史列表（点击顶部「历史」弹出） -->
   <div id="history-popover" class="history-popover hidden" popover="manual" role="dialog" aria-label="最近 SQL 历史">
@@ -1473,8 +1451,8 @@
     </div>
   </dialog>
 
-  <!-- 原生 <dialog>：流式导入 .sql 脚本 -->
-  <dialog id="dlg-sql-import" class="modal modal-lg">
+  <!-- 原生 <dialog>：流式导入 .sql 脚本（惰性模板） -->
+  <dialog id="dlg-sql-import" class="modal modal-lg"><template>
     <div class="modal-header">
       <h3>流式导入执行 .sql 脚本（支持 DELIMITER 与遇错策略）</h3>
       <button type="button" class="btn-icon" data-close="dlg-sql-import" aria-label="关闭 SQL 导入弹窗"><span aria-hidden="true">✕</span></button>
@@ -1525,10 +1503,26 @@
       <span class="spacer"></span>
       <button id="btn-sqlimp-start" type="button" class="btn btn-primary">开始流式执行</button>
     </div>
+  </template></dialog>
+
+  <!-- 原生 <dialog>：SQL 导入完成摘要提示 -->
+  <dialog id="dlg-sql-import-summary" class="modal modal-md">
+    <div class="modal-header">
+      <h3>SQL 脚本导入完成</h3>
+    </div>
+    <div class="modal-body conn-form">
+      <div id="sqlimp-sum-meta" class="form-feedback"></div>
+      <div id="sqlimp-sum-sandbox" class="form-feedback danger hidden"></div>
+      <div id="sqlimp-sum-errors" class="sqlimp-errors-list hidden"></div>
+    </div>
+    <div class="modal-footer">
+      <span class="spacer"></span>
+      <button id="btn-sqlimp-sum-ok" type="button" class="btn btn-primary">确定</button>
+    </div>
   </dialog>
 
-  <!-- 原生 <dialog>：测试数据生成器 -->
-  <dialog id="dlg-mock-data" class="modal modal-xl">
+  <!-- 原生 <dialog>：测试数据生成器（惰性模板） -->
+  <dialog id="dlg-mock-data" class="modal modal-xl"><template>
     <div class="modal-header">
       <h3>测试数据生成器</h3>
       <button type="button" class="btn-icon" data-close="dlg-mock-data" aria-label="关闭测试数据生成器"><span aria-hidden="true">✕</span></button>
@@ -1580,10 +1574,10 @@
       <span class="spacer"></span>
       <button id="btn-mock-start" type="button" class="btn btn-primary">确认批量生成并插入</button>
     </div>
-  </dialog>
+  </template></dialog>
 
-  <!-- 原生 <dialog>：多格式导出确认 -->
-  <dialog id="dlg-export-data" class="modal modal-md">
+  <!-- 原生 <dialog>：多格式导出确认（惰性模板） -->
+  <dialog id="dlg-export-data" class="modal modal-md"><template>
     <div class="modal-header">
       <h3 id="export-dlg-title">导出数据到文件</h3>
       <button type="button" class="btn-icon" data-close="dlg-export-data" aria-label="关闭导出弹窗"><span aria-hidden="true">✕</span></button>
@@ -1640,7 +1634,7 @@
       <button id="btn-export-copy" type="button" class="btn btn-ghost">复制到剪贴板</button>
       <button id="btn-export-save-file" type="button" class="btn btn-primary">保存为本地文件…</button>
     </div>
-  </dialog>
+  </template></dialog>
 
   <script type="module" src="./js/ui.js?v=3.1.0"></script>
   <!-- 设置中心未保存更改三选一提醒弹窗 -->

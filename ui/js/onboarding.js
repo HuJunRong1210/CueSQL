@@ -1,6 +1,7 @@
 import { api } from "./api.js";
 import { appState } from "./state.js";
 import { runMotion } from "./motion.js";
+import { hydrateDialogTemplate } from "./modals-v3.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -197,9 +198,13 @@ function goNextOrFinish() {
 }
 
 export function initOnboarding({ onStatus } = {}) {
+  onCompletedStatus = onStatus || null;
+}
+
+function ensureOnboardingHydrated() {
   if (initialized) return;
   initialized = true;
-  onCompletedStatus = onStatus || null;
+  hydrateDialogTemplate("onboarding-dialog");
 
   const dlg = $("onboarding-dialog");
   if (!dlg) return;
@@ -242,6 +247,7 @@ export function initOnboarding({ onStatus } = {}) {
 }
 
 export function openOnboardingDialog(startPage = 0) {
+  ensureOnboardingHydrated();
   const dlg = $("onboarding-dialog");
   if (!dlg) return;
   currentPageIndex = Math.max(0, Math.min(ONBOARDING_PAGES.length - 1, startPage));
