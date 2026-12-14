@@ -277,10 +277,10 @@ function computeSurfaceAlphas(ap) {
     : Math.max(76, Math.min(96, readingAlpha + 6));
   const overlayAlpha =
     tier === "eco"
-      ? Math.max(88, controlAlpha)
+      ? Math.max(98, controlAlpha)
       : tier === "liquid"
       ? Math.max(52, Math.min(94, controlAlpha + 10))
-      : Math.max(58, Math.min(96, controlAlpha + 14));
+      : Math.max(96, Math.min(98, controlAlpha + 14));
   return {
     transPct,
     controlAlpha,

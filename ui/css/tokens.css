@@ -102,10 +102,10 @@
   --surface-l2: var(--surface);
   --surface-l2-card: color-mix(in srgb, var(--surface-alt) 72%, transparent);
   --surface-kbd: color-mix(in srgb, var(--surface-card) 70%, transparent);
-  --surface-l3: var(--overlay-bg);
-  --surface-l4: color-mix(in srgb, var(--surface-card) 58%, color-mix(in srgb, var(--text) 2.5%, transparent));
-  --surface-l4-hover: color-mix(in srgb, var(--surface-card) 74%, color-mix(in srgb, var(--text) 4%, transparent));
-  --surface-l4-border: var(--border);
+  --surface-l3: color-mix(in srgb, var(--surface-card) 98%, transparent);
+  --surface-l4: color-mix(in srgb, var(--surface-card) 68%, color-mix(in srgb, var(--text) 4%, transparent));
+  --surface-l4-hover: color-mix(in srgb, var(--surface-card) 82%, color-mix(in srgb, var(--text) 6%, transparent));
+  --surface-l4-border: color-mix(in srgb, var(--text) 16%, transparent);
   --dialog-backdrop-bg: rgba(15, 23, 42, 0.16);
   --custom-bg-color: transparent;
   --custom-bg-image: none;
@@ -404,6 +404,7 @@
   --shadow-dialog: 0 6px 20px rgba(0, 0, 0, 0.16);
   --glass-shadow: none;
   --terminal-text-shadow: none;
+  --surface-l3: color-mix(in srgb, var(--surface-card) 98%, transparent);
 }
 
 :root[data-perf-tier="balanced"] {
@@ -413,6 +414,7 @@
   --glass-saturate-shell: 100%;
   --glass-shadow: var(--shadow-flyout);
   --dock-bg: var(--overlay-bg);
+  --surface-l3: color-mix(in srgb, var(--surface-card) 96%, transparent);
 }
 
 :root[data-perf-tier="liquid"] {
@@ -422,6 +424,7 @@
   --glass-saturate-shell: 140%;
   --glass-depth: rgba(0, 0, 0, 0.08);
   --dock-bg: var(--glass-bg);
+  --surface-l3: var(--overlay-bg);
 }
 
 /* 液态玻璃档：只读（琥珀）与沙盒（靛蓝）全局轻氛围提示 */
@@ -459,9 +462,9 @@
 /* 四层统一表面透明度动态派生（深色 / 自定义背景联动） */
 :root[data-theme="dark"],
 :root[data-theme="pure-black"] {
-  --surface-l4: rgba(255, 255, 255, 0.055);
-  --surface-l4-hover: rgba(255, 255, 255, 0.095);
-  --surface-l4-border: rgba(255, 255, 255, 0.09);
+  --surface-l4: rgba(255, 255, 255, 0.11);
+  --surface-l4-hover: rgba(255, 255, 255, 0.16);
+  --surface-l4-border: rgba(255, 255, 255, 0.18);
   --dialog-backdrop-bg: rgba(0, 0, 0, 0.24);
 }
 
@@ -479,14 +482,16 @@
     transparent
   );
   --surface-l3: color-mix(in srgb, var(--surface-card) var(--overlay-alpha-pct, 82%), transparent);
-  --surface-l4: color-mix(in srgb, var(--surface-card) 26%, color-mix(in srgb, var(--text) 3%, transparent));
-  --surface-l4-hover: color-mix(in srgb, var(--surface-card) 38%, color-mix(in srgb, var(--text) 5%, transparent));
+  --surface-l4: color-mix(in srgb, var(--surface-card) 52%, color-mix(in srgb, var(--text) 4%, transparent));
+  --surface-l4-hover: color-mix(in srgb, var(--surface-card) 64%, color-mix(in srgb, var(--text) 6%, transparent));
+  --surface-l4-border: color-mix(in srgb, var(--text) 18%, transparent);
 }
 
 :root[data-custom-bg="on"][data-theme="dark"],
 :root[data-custom-bg="on"][data-theme="pure-black"] {
-  --surface-l4: rgba(255, 255, 255, 0.06);
-  --surface-l4-hover: rgba(255, 255, 255, 0.11);
+  --surface-l4: rgba(255, 255, 255, 0.11);
+  --surface-l4-hover: rgba(255, 255, 255, 0.16);
+  --surface-l4-border: rgba(255, 255, 255, 0.18);
 }
 
 /* 护眼模式重调：低蓝光柔和温润色阶（保持文字/代码/表格清晰对比，绝不发灰发糊） */

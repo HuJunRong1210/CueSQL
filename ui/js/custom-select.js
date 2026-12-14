@@ -46,6 +46,17 @@ function getLabelForSelect(selectEl) {
   return opt ? opt.textContent.trim() : "请选择";
 }
 
+function getAssociatedLabels(selectEl) {
+  const labels = new Set();
+  const wrappingLabel = selectEl.closest("label");
+  if (wrappingLabel) labels.add(wrappingLabel);
+  if (selectEl.id) {
+    const byFor = document.querySelector(`label[for="${selectEl.id}"]`);
+    if (byFor) labels.add(byFor);
+  }
+  return Array.from(labels);
+}
+
 export function syncCustomSelect(selectEl) {
   if (!selectEl) return;
   const entry = selectRegistry.get(selectEl);
@@ -256,8 +267,17 @@ export function enhanceSelect(selectEl) {
     return;
   }
 
+  const associatedLabels = getAssociatedLabels(selectEl);
+  const rowContainer = selectEl.closest(
+    ".setting-item, .form-row, .setting-row-inline, .csv-col-row"
+  );
+
   const wrapper = document.createElement("div");
   wrapper.className = "cs-wrapper";
+
+  const nativeSlot = document.createElement("span");
+  nativeSlot.className = "cs-native-slot";
+  nativeSlot.setAttribute("aria-hidden", "true");
 
   const trigger = document.createElement("button");
   trigger.type = "button";
@@ -265,11 +285,9 @@ export function enhanceSelect(selectEl) {
   trigger.setAttribute("role", "combobox");
   trigger.setAttribute("aria-haspopup", "listbox");
   trigger.setAttribute("aria-expanded", "false");
+  trigger.dataset.forSelect = selectEl.id || "";
   if (selectEl.getAttribute("aria-label")) {
     trigger.setAttribute("aria-label", selectEl.getAttribute("aria-label"));
-  }
-  if (selectEl.id) {
-    trigger.dataset.forSelect = selectEl.id;
   }
 
   const labelEl = document.createElement("span");
@@ -284,10 +302,11 @@ export function enhanceSelect(selectEl) {
   selectEl.classList.add("cs-native-hidden");
   selectEl.tabIndex = -1;
   selectEl.setAttribute("aria-hidden", "true");
+  selectEl.setAttribute("autocomplete", "off");
 
   selectEl.parentNode?.insertBefore(wrapper, selectEl);
-  wrapper.appendChild(trigger);
-  wrapper.appendChild(selectEl);
+  wrapper.append(trigger, nativeSlot);
+  nativeSlot.appendChild(selectEl);
 
   const ac = new AbortController();
   const observer = new MutationObserver(() => syncCustomSelect(selectEl));
@@ -306,6 +325,62 @@ export function enhanceSelect(selectEl) {
     },
     { signal: ac.signal }
   );
+
+  // 标签文字的点击统一转发给可见触发器，阻止 WebView2 把默认动作继续派发给原生 select。
+  associatedLabels.forEach((label) => {
+    label.addEventListener(
+      "click",
+      (ev) => {
+        ev.preventDefault();
+        ev.stopImmediatePropagation();
+        if (selectEl.disabled) return;
+        trigger.focus({ preventScroll: true });
+        openCustomSelect(selectEl);
+      },
+      { capture: true, signal: ac.signal }
+    );
+  });
+
+  // 行容器/代理壳的纯空白点击不打开下拉，也不把事件交给隐藏的原生 select。
+  wrapper.addEventListener(
+    "click",
+    (ev) => {
+      if (ev.target === wrapper || ev.target === nativeSlot) {
+        ev.preventDefault();
+        ev.stopImmediatePropagation();
+      }
+    },
+    { capture: true, signal: ac.signal }
+  );
+
+  rowContainer?.addEventListener(
+    "click",
+    (ev) => {
+      const target = ev.target;
+      if (!(target instanceof Element)) return;
+      if (
+        target !== rowContainer &&
+        target.closest("button, input, textarea, select, label, a, [role=button], [role=combobox]")
+      ) {
+        return;
+      }
+      ev.preventDefault();
+      ev.stopImmediatePropagation();
+    },
+    { capture: true, signal: ac.signal }
+  );
+
+  ["pointerdown", "mousedown", "click", "focus"].forEach((type) => {
+    selectEl.addEventListener(
+      type,
+      (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (type === "focus") selectEl.blur();
+      },
+      { capture: true, signal: ac.signal }
+    );
+  });
 
   trigger.addEventListener(
     "keydown",

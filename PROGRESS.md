@@ -145,3 +145,8 @@
   - 真机连接 MySQL 8.4 / 26.7+ 对表数据编辑、表设计器 `ALTER`、`.sql` `DELIMITER` 大脚本及 ER 图完成手测验收，并在本地手动打包生成 Windows NSIS 安装包。
 - 当前卡点：无（Rust 检查/单测 + JS 静态防回归体检全部通过）
 - 下一步：推送 `v3.1.0` 标签触发 GitHub Actions 正式打包
+
+- 第 1 轮 UI 修复（未提交，待界面验证）：
+  - 根除 `custom-select.js` 代理原生 `<select>` 的热区泄漏：新增零尺寸 `cs-native-slot` 裁剪容器，原生 select 统一 `tabindex="-1"`、`aria-hidden="true"` 并拦截指针/焦点事件；`label[for]`、包裹标签和表单行空白点击不再转发到 WebView2 原生下拉，标签有效点击统一转发 `.cs-trigger`。
+  - 强化暗色、纯黑和自定义透明背景下的 L4 次要按钮/控件层级：提高 `--surface-l4`、`--surface-l4-hover`、`--surface-l4-border` 对比度，`dialog.modal` 内 ghost 按钮、设置输入框/行卡片和自定义下拉触发器均保留清晰 1px 描边与底色。
+  - 非模糊 L3 弹窗/菜单/Popover 底色提升至 96%~98% 高不透明区间，`eco`/`balanced` 不再透出底层结果表格文字，`liquid` 保留玻璃通透质感。

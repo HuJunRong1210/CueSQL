@@ -161,12 +161,13 @@
   border-color: var(--danger-btn-hover, var(--danger-hover));
 }
 
-.btn-ghost {
-  background: transparent;
-  border-color: transparent;
+dialog.modal .btn-ghost {
+  background: var(--surface-l4);
+  border-color: var(--surface-l4-border);
+  border-bottom-color: var(--border-strong);
 }
 
-.btn-ghost:hover:not(:disabled) {
+dialog.modal .btn-ghost:hover:not(:disabled) {
   background: var(--surface-muted);
   border-color: var(--border);
 }
@@ -518,7 +519,7 @@
   min-width: 280px;
   max-width: 460px;
   padding: 10px 12px;
-  background: var(--overlay-bg);
+  background: var(--surface-l3);
   color: var(--text);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
@@ -641,7 +642,7 @@
   min-width: 212px;
   max-height: min(76vh, 520px);
   overflow-y: auto;
-  background: var(--overlay-bg);
+  background: var(--surface-l3);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-xl);
   padding: 5px;
@@ -748,17 +749,13 @@ dialog.modal {
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-xl);
   padding: 0;
-  background: var(--overlay-bg);
+  background: var(--surface-l3);
   color: var(--text);
   height: fit-content;
   max-width: min(92vw, calc(100vw - 24px));
   max-height: 86vh;
   overflow: hidden;
   box-shadow: var(--shadow-dialog), inset 0 1px 0 var(--overlay-highlight);
-}
-
-:root[data-custom-bg="on"] dialog.modal {
-  background: var(--surface-l3);
 }
 
 dialog.modal[open] {
@@ -1029,7 +1026,7 @@ dialog.modal[open]::backdrop {
   z-index: 85;
   width: min(22.5rem, calc(100vw - 16px));
   max-height: min(25rem, 70vh);
-  background: var(--overlay-bg);
+  background: var(--surface-l3);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-xl);
   box-shadow: var(--shadow-flyout), inset 0 1px 0 var(--overlay-highlight);
@@ -1183,7 +1180,7 @@ dialog.modal[open]::backdrop {
 }
 
 .center-notice-pill.is-notifying {
-  background: var(--overlay-bg);
+  background: var(--surface-l3);
   border-color: var(--border-strong);
   color: var(--text);
   box-shadow: var(--shadow-flyout), inset 0 1px 0 var(--glass-specular);
@@ -1595,7 +1592,7 @@ dialog.modal[open]::backdrop {
   z-index: 130;
   padding: 4px 8px;
   border-radius: var(--radius-sm);
-  background: var(--overlay-bg);
+  background: var(--surface-l3);
   border: 1px solid var(--border-strong);
   box-shadow: var(--shadow-flyout), inset 0 1px 0 var(--glass-specular);
   color: var(--text);
@@ -1624,7 +1621,7 @@ dialog.modal[open]::backdrop {
 :root[data-theme] body .cm-editor .cm-tooltip {
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-lg);
-  background: var(--overlay-bg);
+  background: var(--surface-l3);
   color: var(--text);
   box-shadow: var(--shadow-flyout), inset 0 1px 0 var(--overlay-highlight);
   overflow: hidden;
@@ -1762,16 +1759,33 @@ dialog.modal[open]::backdrop {
 }
 
 /* ==================== 自定义原生下拉组件 (.cs-*) ==================== */
+.cs-native-slot {
+  position: absolute !important;
+  width: 0 !important;
+  height: 0 !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  border: 0 !important;
+  opacity: 0 !important;
+  overflow: hidden !important;
+  clip: rect(0 0 0 0) !important;
+  clip-path: inset(50%) !important;
+  pointer-events: none !important;
+  contain: strict;
+}
+
 .cs-native-hidden {
   position: absolute !important;
-  width: 1px !important;
-  height: 1px !important;
+  width: 0 !important;
+  height: 0 !important;
   opacity: 0 !important;
   pointer-events: none !important;
   margin: 0 !important;
   padding: 0 !important;
   border: 0 !important;
   overflow: hidden !important;
+  clip: rect(0 0 0 0) !important;
+  clip-path: inset(50%) !important;
 }
 
 .cs-wrapper {
@@ -1807,7 +1821,7 @@ dialog.modal[open]::backdrop {
   width: 100%;
   height: 2rem;
   padding: 0 0.5rem 0 0.625rem;
-  border: 1px solid var(--border);
+  border: 1px solid var(--surface-l4-border);
   border-bottom-color: var(--border-strong);
   border-radius: var(--radius-sm);
   background: var(--surface-l4);
@@ -2016,7 +2030,7 @@ dialog.modal[open]::backdrop {
   padding: 0.75rem;
   border-radius: var(--radius-xl);
   border: 1px solid var(--border-strong);
-  background: var(--overlay-bg);
+  background: var(--surface-l3);
   box-shadow: var(--shadow-flyout), inset 0 1px 0 var(--glass-specular);
   color: var(--text);
   display: flex;
@@ -2135,7 +2149,7 @@ dialog.modal[open]::backdrop {
   max-height: min(24rem, calc(100vh - 20px));
   border-radius: var(--radius-xl);
   border: 1px solid var(--border-strong);
-  background: var(--overlay-bg);
+  background: var(--surface-l3);
   box-shadow: var(--shadow-dialog), inset 0 1px 0 var(--glass-specular);
   color: var(--text);
   display: flex;
