@@ -1094,30 +1094,20 @@
   }
 }
 
-/* 窄屏与半屏分屏（< 960px）：左侧对象栏自动转抽屉 + 顶栏/底栏防折行防溢出 */
-.sidebar-drawer-backdrop {
-  display: none;
-}
-
-@media (max-width: 959px) {
-  .sidebar:not(.hidden) {
-    position: fixed;
-    top: 3rem;
-    left: 0;
-    bottom: 0;
-    z-index: 95;
+/* 窄屏与半屏分屏（<= 960px）：左侧对象栏（含图钉固定态）统一临时以悬浮抽屉展开，不挤压右侧编辑器 */
+@media (max-width: 960px) {
+  .sidebar:not(.hidden),
+  :root[data-sidebar-pinned="true"] .sidebar:not(.hidden) {
+    position: absolute;
+    top: var(--workbench-gap);
+    bottom: var(--workbench-gap);
+    left: var(--workbench-gap);
+    z-index: 45;
+    margin-right: 0;
     width: min(82vw, 310px) !important;
     max-width: min(82vw, 310px);
-    border-radius: 0 var(--radius-xl) var(--radius-xl) 0;
-    box-shadow: var(--shadow-dialog);
-  }
-
-  .sidebar-drawer-backdrop.is-open {
-    display: block;
-    position: fixed;
-    inset: 3rem 0 0 0;
-    z-index: 90;
-    background: var(--backdrop-dim);
+    border-radius: var(--radius-panel);
+    box-shadow: var(--shadow-flyout);
   }
 
   .resizer-v {

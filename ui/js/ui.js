@@ -96,15 +96,6 @@ let editingTabId = null;
 let sidebarToggleSeq = 0;
 let sidebarLastExpandedWidth = 260;
 
-function syncSidebarDrawerBackdrop() {
-  const bd = $("sidebar-drawer-backdrop");
-  const sb = $("sidebar");
-  if (!bd || !sb) return;
-  const isNarrow = window.innerWidth < 960;
-  const isOpen = !sb.classList.contains("hidden");
-  bd.classList.toggle("is-open", isNarrow && isOpen);
-}
-
 function isNativeTextOrSelectControl(target) {
   if (!target || !(target instanceof Element)) return false;
   return Boolean(target.closest('.cm-editor, input, textarea, select, [contenteditable="true"]'));
@@ -180,7 +171,6 @@ function syncDockActiveIndicators() {
     eyeCare: Boolean(appState.settings?.appearance?.eye_care),
   };
   syncDockState({ activeKeys });
-  syncSidebarDrawerBackdrop();
 }
 
 function setSidebarWidth(width) {
@@ -1035,7 +1025,8 @@ function openDynamicTreeContextMenu(x, y, target, restoreFocusEl = null) {
       { label: "新建数据表…", action: "new-table", disabled: isReadOnly },
       { label: "查看 ER 关系图", action: "open-er" },
       { type: "divider" },
-      { label: "流式导入 .sql 脚本…", action: "import-sql-db", disabled: isReadOnly },
+      { label: "导出整个数据库 (SQL / Excel)…", action: "export-db" },
+      { label: "流式导入 .sql 脚本…", action: "import-sql-db" },
       { label: "刷新该库表清单", action: "refresh-db" },
       { label: "复制数据库名称", action: "copy-db-name" },
     ];
@@ -1044,6 +1035,7 @@ function openDynamicTreeContextMenu(x, y, target, restoreFocusEl = null) {
     items = [
       { label: "打开表数据视图", action: "open-table-data", shortcut: "双击" },
       { label: "设计表结构", action: "design-table", disabled: isView },
+      { label: "导出单表 (SQL / Excel)…", action: "export-table" },
       { label: "生成测试数据…", action: "mock-data", disabled: isView || isReadOnly },
       { type: "divider" },
       { label: "查看建表语句 (DDL)", action: "show-ddl" },
@@ -1101,6 +1093,20 @@ function openDynamicTreeContextMenu(x, y, target, restoreFocusEl = null) {
         openTableDesignTab(target.database, "new_table", true);
       } else if (act === "open-er") {
         openErDiagramTab(target.database);
+      } else if (act === "export-db") {
+        openExportDataDialog({
+          mode: "db-or-table",
+          database: target.database,
+          table: null,
+          defaultFormat: "sql",
+        });
+      } else if (act === "export-table") {
+        openExportDataDialog({
+          mode: "db-or-table",
+          database: target.database,
+          table: target.table,
+          defaultFormat: "sql",
+        });
       } else if (act === "import-sql-db") {
         openSqlImportDialog("", target.database);
       } else if (act === "refresh-db") {
@@ -2397,9 +2403,14 @@ function renderResult(result) {
 
   if (result.truncated) {
     truncChip.textContent = `已硬截断至前 ${result.maxRows} 行`;
+    truncChip.title = "点击打开整表 / 整库全量导出向导";
+    truncChip.setAttribute("role", "button");
+    truncChip.tabIndex = 0;
     truncChip.classList.remove("hidden");
+    $("btn-result-export-full")?.classList.remove("hidden");
   } else {
     truncChip.classList.add("hidden");
+    $("btn-result-export-full")?.classList.add("hidden");
   }
 
   const trHead = document.createElement("tr");
@@ -4457,7 +4468,6 @@ function clampWorkspaceSplitters() {
       editorCard.style.height = `${clampedH}px`;
     }
   }
-  syncSidebarDrawerBackdrop();
 }
 
 function initSplitResizers() {
@@ -4471,10 +4481,10 @@ function initSplitResizers() {
     document.body.style.cursor = "col-resize";
   });
 
-  // 点击抽屉外工作区空白处收起悬浮侧栏（固定停靠态与内部操作不触发）
+  // 点击抽屉外工作区空白处收起悬浮侧栏（宽屏固定停靠态与内部操作不触发；<=960px 窄屏临时抽屉可收起）
   document.addEventListener("pointerdown", (ev) => {
     if (draggingV || !sidebar || sidebar.classList.contains("hidden")) return;
-    if (document.documentElement.getAttribute("data-sidebar-pinned") === "true") return;
+    if (window.innerWidth > 960 && document.documentElement.getAttribute("data-sidebar-pinned") === "true") return;
     const t = ev.target;
     if (!(t instanceof Node)) return;
     if (sidebar.contains(t)) return;
@@ -4489,7 +4499,7 @@ function initSplitResizers() {
   // 图钉 📌 停靠切换：完整复刻 Dock 入场编排（380ms EASE_STRUCTURAL + fill:"both" + 令牌守卫 anim.cancel() 零闪烁收尾）
   const animatePinnedMainShift = (nextPinned, curMainStyle, token) => {
     const mainPane = document.querySelector(".main-pane");
-    if (!mainPane || shouldSkipMotion()) {
+    if (!mainPane || shouldSkipMotion() || window.innerWidth <= 960) {
       requestEditorMeasure();
       return;
     }
@@ -4553,7 +4563,7 @@ function initSplitResizers() {
       pinBtn.title = nextPinned ? "取消固定（恢复悬浮抽屉）" : "固定侧边栏到左侧";
     }
     animatePinnedMainShift(nextPinned, curMainStyle, token);
-    if (!shouldSkipMotion()) {
+    if (!shouldSkipMotion() && window.innerWidth > 960) {
       interruptAndReplay(
         "sidebar:pin-fade",
         sidebar,
@@ -5159,6 +5169,21 @@ async function bootstrap() {
       formatter: formatRowsAs,
     });
   });
+  const openFullExportFromTruncated = () => {
+    const db = appState.activeConnection?.database;
+    if (!db) {
+      showMessageDialog("未选择数据库", "请先连接并选择目标数据库后再导出全量数据。");
+      return;
+    }
+    openExportDataDialog({
+      mode: "db-or-table",
+      database: db,
+      table: null,
+      defaultFormat: "sql",
+    });
+  };
+  $("btn-result-export-full")?.addEventListener("click", openFullExportFromTruncated);
+  $("status-truncated")?.addEventListener("click", openFullExportFromTruncated);
   $("btn-msg-copy")?.addEventListener("click", async () => {
     const btn = $("btn-msg-copy");
     const text = $("msg-pre")?.textContent || "";
@@ -5504,14 +5529,15 @@ async function bootstrap() {
     clampWorkspaceSplitters();
     syncModeSegmentedThumb();
     requestEditorMeasure();
-  });
-  window.addEventListener("resize", onWindowResize, { passive: true });
-  $("sidebar-drawer-backdrop")?.addEventListener("click", () => {
-    const sb = $("sidebar");
-    if (sb && !sb.classList.contains("hidden")) {
-      toggleSidebarVisibility();
+    if (
+      window.innerWidth > 960 &&
+      document.documentElement.getAttribute("data-sidebar-pinned") === "true" &&
+      $("sidebar")?.classList.contains("hidden")
+    ) {
+      toggleSidebarVisibility(true);
     }
   });
+  window.addEventListener("resize", onWindowResize, { passive: true });
   $("cf-env")?.addEventListener("change", syncConnAutoReadOnlyVisibility);
   window.addEventListener("cuesql:visual-applied", () => {
     requestAnimationFrame(syncModeSegmentedThumb);
@@ -5682,7 +5708,7 @@ async function bootstrap() {
     if (ev.key === "Escape") {
       hideAllContextMenus();
       if (!document.querySelector("dialog[open]")) {
-        if (document.documentElement.getAttribute("data-sidebar-pinned") !== "true") {
+        if (window.innerWidth <= 960 || document.documentElement.getAttribute("data-sidebar-pinned") !== "true") {
           closeSidebarOverlay();
         }
       }
@@ -5752,6 +5778,7 @@ async function bootstrap() {
     onMessage: showMessageDialog,
     onSafetySync: (s) => updateSafetyUI(s),
     onRefreshMeta: refreshSchemaMetadata,
+    onSwitchToNormal: () => handleModeSwitch("Normal", false, null),
   });
   updateConnectionUI();
   try {

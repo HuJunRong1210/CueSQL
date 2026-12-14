@@ -148,5 +148,8 @@
 
 - 第 1 轮 UI 修复（未提交，待界面验证）：
   - 根除 `custom-select.js` 代理原生 `<select>` 的热区泄漏：新增零尺寸 `cs-native-slot` 裁剪容器，原生 select 统一 `tabindex="-1"`、`aria-hidden="true"` 并拦截指针/焦点事件；`label[for]`、包裹标签和表单行空白点击不再转发到 WebView2 原生下拉，标签有效点击统一转发 `.cs-trigger`。
+- 第 2 轮开发（未提交，待界面与真机实测）：
+  - **修复 50% 分屏（`<= 960px`）侧栏黑罩与窄屏图钉保护**：移除 `#sidebar-drawer-backdrop` 及相关遮罩样式与监听；`@media (max-width: 960px)` 下图钉固定态临时以圆角悬浮抽屉展开（不挤压编辑区），拉宽恢复 `> 960px` 自动还原左侧静态停靠。
+  - **纯 Rust 整库/单表导入导出（`.sql`）与三入口 Excel（`.xlsx`）导出**：新建 `src-tauri/src/transfer/`（`mod.rs`、`sql_split.rs`、`sql_io.rs`、`xlsx_writer.rs`、`runner.rs`），从 `workbench.rs` 抽离复用 `StreamingSqlSplitter`，基于独立连接与 `REPEATABLE READ + WITH CONSISTENT SNAPSHOT` 绕开前端预览截断完成整库/单表 `.sql` 与 `rust_xlsxwriter`（`constant_memory`）三入口 `.xlsx` 导出；补齐 `.sql` 导入 `max_allowed_packet` 校验、三态前置守卫（只读/沙盒含 DDL 拦截引导、纯 DML 主连接受控 `autocommit = 0`、正常模式独立连接执行与 `KILL QUERY` 中断）及 `transfer::tests` 单元测试。
   - 强化暗色、纯黑和自定义透明背景下的 L4 次要按钮/控件层级：提高 `--surface-l4`、`--surface-l4-hover`、`--surface-l4-border` 对比度，`dialog.modal` 内 ghost 按钮、设置输入框/行卡片和自定义下拉触发器均保留清晰 1px 描边与底色。
   - 非模糊 L3 弹窗/菜单/Popover 底色提升至 96%~98% 高不透明区间，`eco`/`balanced` 不再透出底层结果表格文字，`liquid` 保留玻璃通透质感。

@@ -10,6 +10,95 @@ let hooks = {};
 let mockCtx = null;
 let mockRules = [];
 let exportState = null;
+let sqlImportPreflight = null;
+
+function formatBytesHuman(bytes) {
+  const n = Number(bytes || 0);
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function updateSqlImportModeGuard() {
+  const guardEl = $("sqlimp-mode-guard");
+  const guardText = $("sqlimp-mode-guard-text");
+  const startBtn = $("btn-sqlimp-start");
+  const filePath = $("sqlimp-file-path")?.value.trim() || "";
+  const mode = appState.safetyState?.mode || "Normal";
+  if (!guardEl || !guardText || !startBtn) return;
+
+  if (mode === "ReadOnly") {
+    guardText.textContent = "当前处于「只读模式」，禁止导入执行 .sql 脚本。您可以取消导入，或切换至「正常模式」后继续。";
+    guardEl.className = "form-feedback danger";
+    guardEl.classList.remove("hidden");
+    $("btn-sqlimp-switch-normal")?.classList.remove("hidden");
+    startBtn.disabled = true;
+    return;
+  }
+
+  if (mode === "Sandbox" && sqlImportPreflight?.hasDdl) {
+    const sample = sqlImportPreflight.sampleDdlPreview
+      ? `（例如：${sqlImportPreflight.sampleDdlPreview}）`
+      : "";
+    guardText.textContent = `检测到脚本包含 DDL 语句${sample}，会触发 MySQL 隐式提交。沙盒模式已拦截，请取消或切换至「正常模式」执行。`;
+    guardEl.className = "form-feedback danger";
+    guardEl.classList.remove("hidden");
+    $("btn-sqlimp-switch-normal")?.classList.remove("hidden");
+    startBtn.disabled = true;
+    return;
+  }
+
+  if (mode === "Sandbox" && filePath) {
+    guardText.textContent = "沙盒模式提示：未检测到 DDL，纯 DML 脚本将在当前活跃主连接（autocommit = 0）内执行，结束后可通过顶栏「提交 / 回滚」控制。";
+    guardEl.className = "form-feedback";
+    guardEl.classList.remove("hidden");
+    $("btn-sqlimp-switch-normal")?.classList.add("hidden");
+    startBtn.disabled = false;
+    return;
+  }
+
+  if (mode === "Normal" && sqlImportPreflight?.hasDangerous) {
+    const sample = sqlImportPreflight.sampleDangerPreview
+      ? `（例如：${sqlImportPreflight.sampleDangerPreview}）`
+      : "";
+    guardText.textContent = `高危操作提醒：脚本包含 DROP / TRUNCATE 等不可逆语句${sample}，请仔细核对目标库后再执行。`;
+    guardEl.className = "form-feedback danger";
+    guardEl.classList.remove("hidden");
+    $("btn-sqlimp-switch-normal")?.classList.add("hidden");
+    startBtn.disabled = !filePath;
+    return;
+  }
+
+  guardEl.classList.add("hidden");
+  startBtn.disabled = !filePath;
+}
+
+async function runSqlImportPreflight(filePath) {
+  sqlImportPreflight = null;
+  const infoEl = $("sqlimp-preflight-info");
+  if (!filePath) {
+    infoEl?.classList.add("hidden");
+    updateSqlImportModeGuard();
+    return;
+  }
+  try {
+    const pre = await api.inspectSqlImport(filePath);
+    sqlImportPreflight = pre;
+    if (infoEl) {
+      const tags = [];
+      if (pre.hasDdl) tags.push("含 DDL");
+      if (pre.hasDangerous) tags.push("含高危语句");
+      infoEl.textContent = `文件：${pre.fileName} · 大小：${formatBytesHuman(pre.fileSizeBytes)} · 约 ${pre.statementCount} 条语句${tags.length ? `（${tags.join(" / ")}）` : ""}`;
+      infoEl.classList.remove("hidden");
+    }
+  } catch (e) {
+    if (infoEl) {
+      infoEl.textContent = `预检提示：${e}`;
+      infoEl.classList.remove("hidden");
+    }
+  }
+  updateSqlImportModeGuard();
+}
 
 function escapeHtml(s) {
   return String(s)
@@ -34,26 +123,30 @@ function populateDbSelect(selectEl, preferredDb = null) {
 }
 
 /* ==================== .sql 流式导入弹窗 ==================== */
-export function openSqlImportDialog(initialFilePath = "", preferredDb = null) {
+export async function openSqlImportDialog(initialFilePath = "", preferredDb = null) {
   if (!appState.activeConnection) {
     hooks.onMessage?.("请先连接数据库", "流式执行 .sql 脚本前，请先连接到 MySQL 数据库。", true);
-    return;
-  }
-  const mode = appState.safetyState?.mode || "Normal";
-  if (mode === "ReadOnly") {
-    hooks.onMessage?.("只读模式保护", "只读模式下禁止流式导入 .sql 脚本，请先切换至「正常模式」。", true);
     return;
   }
 
   $("sqlimp-file-path").value = initialFilePath || "";
   populateDbSelect($("sqlimp-target-db"), preferredDb);
   $("sqlimp-error-policy").value = "abort";
+  $("sqlimp-preflight-info")?.classList.add("hidden");
+  $("sqlimp-mode-guard")?.classList.add("hidden");
   $("sqlimp-progress-wrap").classList.add("hidden");
   $("sqlimp-errors").classList.add("hidden");
   $("sqlimp-errors").innerHTML = "";
+  $("btn-sqlimp-stop")?.classList.add("hidden");
   $("btn-sqlimp-start").disabled = !initialFilePath;
   syncCustomSelectsIn($("dlg-sql-import"));
   $("dlg-sql-import").showModal();
+  if (initialFilePath) {
+    await runSqlImportPreflight(initialFilePath);
+  } else {
+    sqlImportPreflight = null;
+    updateSqlImportModeGuard();
+  }
 }
 
 /* ==================== Mock Data 拟真生成器弹窗 ==================== */
@@ -195,12 +288,75 @@ export async function openMockDataDialog(database, table) {
 }
 
 /* ==================== 多格式文件导出弹窗 ==================== */
+function syncExportDialogUI() {
+  if (!exportState) return;
+  const isDbOrTable = exportState.mode === "db-or-table";
+  const fmtSel = $("export-format-select");
+  const fmt = fmtSel?.value || "sql";
+  const sqlOpts = $("export-sql-options");
+  const largeHint = $("export-large-hint");
+  const copyBtn = $("btn-export-copy");
+
+  if (fmtSel) {
+    Array.from(fmtSel.options).forEach((opt) => {
+      if (isDbOrTable) {
+        opt.hidden = opt.value !== "sql" && opt.value !== "xlsx";
+      } else {
+        opt.hidden = false;
+      }
+    });
+    if (isDbOrTable && fmt !== "sql" && fmt !== "xlsx") {
+      fmtSel.value = "sql";
+    }
+    syncCustomSelectsIn($("dlg-export-data"));
+  }
+
+  const activeFmt = fmtSel?.value || "sql";
+  if (sqlOpts) {
+    sqlOpts.classList.toggle("hidden", !(isDbOrTable && activeFmt === "sql"));
+  }
+  if ($("export-opt-createdb-wrap")) {
+    $("export-opt-createdb-wrap").classList.toggle("hidden", Boolean(exportState.table));
+  }
+  if (copyBtn) {
+    copyBtn.classList.toggle("hidden", isDbOrTable || activeFmt === "xlsx");
+  }
+  if (largeHint) {
+    const est = Number(exportState.estimatedRows || (exportState.rows || []).length || 0);
+    if (activeFmt === "xlsx" && est > 100000) {
+      largeHint.textContent = `提示：当前预估约 ${est.toLocaleString()} 行（超过 100,000 行），导出 Excel 耗时较长且受单 Sheet 1,048,576 行上限约束，建议大表优先选择 SQL (.sql) 格式。`;
+      largeHint.classList.remove("hidden");
+    } else {
+      largeHint.classList.add("hidden");
+    }
+  }
+}
+
 export function openExportDataDialog(payload) {
   exportState = payload;
-  $("export-dlg-title").textContent = payload.table
-    ? `导出表数据：${payload.database}.${payload.table}`
-    : "导出查询结果";
-  $("export-summary-hint").textContent = `当前共 ${(payload.rows || []).length} 行 · ${(payload.columns || []).length} 列；可保存到本地文件或复制到剪贴板。`;
+  const isDbOrTable = payload.mode === "db-or-table";
+  const fmtSel = $("export-format-select");
+  if (fmtSel) {
+    fmtSel.value = payload.defaultFormat || (isDbOrTable ? "sql" : "csv");
+  }
+  if (isDbOrTable) {
+    $("export-dlg-title").textContent = payload.table
+      ? `导出单表：${payload.database}.${payload.table}`
+      : `导出整个数据库：${payload.database}`;
+    $("export-summary-hint").textContent = payload.table
+      ? "将使用独立连接与一致性快照流式读取全表数据，绕开前端预览行数限制，不阻塞主编辑区。"
+      : "将使用独立连接与一致性快照按「基表优先、视图在后」顺序流式导出整库对象与数据。";
+  } else {
+    $("export-dlg-title").textContent = payload.table
+      ? `导出表数据：${payload.database}.${payload.table}`
+      : "导出查询结果";
+    $("export-summary-hint").textContent = `当前共 ${(payload.rows || []).length} 行 · ${(payload.columns || []).length} 列；支持保存为本地文件（含 Excel .xlsx）或复制到剪贴板。`;
+  }
+  $("export-progress-wrap")?.classList.add("hidden");
+  $("export-outcome-summary")?.classList.add("hidden");
+  $("btn-export-cancel-task")?.classList.add("hidden");
+  $("btn-export-save-file").disabled = false;
+  syncExportDialogUI();
   $("dlg-export-data").showModal();
 }
 
@@ -216,11 +372,22 @@ export function initV3Modals(callbacks = {}) {
       const path = await api.pickLocalFile("选择要导入执行的 .sql 脚本文件", "SQL 脚本", ["sql"]);
       if (path) {
         $("sqlimp-file-path").value = path;
-        $("btn-sqlimp-start").disabled = false;
+        await runSqlImportPreflight(path);
       }
     } catch (e) {
       hooks.onMessage?.("选择文件失败", String(e), true);
     }
+  });
+
+  $("btn-sqlimp-switch-normal")?.addEventListener("click", async () => {
+    await hooks.onSwitchToNormal?.();
+    updateSqlImportModeGuard();
+  });
+
+  $("btn-sqlimp-stop")?.addEventListener("click", async () => {
+    try {
+      await api.stopActiveQuery();
+    } catch {}
   });
 
   $("btn-sqlimp-start")?.addEventListener("click", async () => {
@@ -229,8 +396,10 @@ export function initV3Modals(callbacks = {}) {
     const targetDb = $("sqlimp-target-db").value || null;
     const errorPolicy = $("sqlimp-error-policy").value || "abort";
     const startBtn = $("btn-sqlimp-start");
+    const stopBtn = $("btn-sqlimp-stop");
     const dlgImport = $("dlg-sql-import");
     startBtn.disabled = true;
+    stopBtn?.classList.remove("hidden");
     animateModalHeight(dlgImport, () => {
       $("sqlimp-progress-wrap").classList.remove("hidden");
       $("sqlimp-progress-fill").style.width = "0%";
@@ -241,15 +410,17 @@ export function initV3Modals(callbacks = {}) {
     });
 
     try {
-      const out = await api.executeSqlFileImport(filePath, targetDb, errorPolicy);
+      const out = await api.executeSqlImport(filePath, targetDb, errorPolicy);
       if (out.safetyState) hooks.onSafetySync?.(out.safetyState);
       animateModalHeight(dlgImport, () => {
         $("sqlimp-progress-fill").style.width = "100%";
         $("sqlimp-progress-pct").textContent = "100%";
-        $("sqlimp-progress-text").textContent = `完成：成功执行 ${out.executedCount} 条，失败 ${out.errorCount} 条（耗时 ${out.elapsedMs} ms）`;
+        const statusWord = out.cancelled ? "已中止" : "完成";
+        $("sqlimp-progress-text").textContent = `${statusWord}：成功执行 ${out.executedCount} 条，失败 ${out.errorCount} 条（耗时 ${out.elapsedMs} ms）`;
         if (out.errors?.length) {
           const errBox = $("sqlimp-errors");
           errBox.innerHTML = out.errors
+            .slice(0, 50)
             .map(
               (er) =>
                 `<div><strong>第 ${er.statementIndex} 条失败：</strong>${escapeHtml(er.error)}<br/><code>${escapeHtml(er.preview)}</code></div>`
@@ -258,12 +429,13 @@ export function initV3Modals(callbacks = {}) {
           errBox.classList.remove("hidden");
         }
       });
-      hooks.onStatus?.(`SQL 脚本导入完成：成功 ${out.executedCount} 条，失败 ${out.errorCount} 条`);
+      hooks.onStatus?.(`SQL 脚本导入${out.cancelled ? "已中止" : "完成"}：成功 ${out.executedCount} 条，失败 ${out.errorCount} 条`);
       hooks.onRefreshMeta?.();
     } catch (e) {
       hooks.onMessage?.("流式导入 .sql 失败", String(e), true);
     } finally {
-      startBtn.disabled = false;
+      stopBtn?.classList.add("hidden");
+      updateSqlImportModeGuard();
     }
   });
 
@@ -338,9 +510,32 @@ export function initV3Modals(callbacks = {}) {
   });
 
   // 导出文件弹窗
+  $("export-format-select")?.addEventListener("change", () => {
+    animateModalHeight($("dlg-export-data"), syncExportDialogUI);
+  });
+
+  $("btn-export-cancel-task")?.addEventListener("click", async () => {
+    try {
+      await api.stopActiveQuery();
+    } catch {}
+  });
+
+  api.onTransferExportProgress((ev) => {
+    if (!ev) return;
+    $("export-progress-wrap")?.classList.remove("hidden");
+    if ($("export-progress-fill")) $("export-progress-fill").style.width = `${ev.percent}%`;
+    if ($("export-progress-pct")) $("export-progress-pct").textContent = `${ev.percent}%`;
+    if ($("export-progress-text")) {
+      $("export-progress-text").textContent = ev.done
+        ? `导出完成：共 ${ev.rowsExported} 行`
+        : `正在导出 ${ev.currentObject || ""}（${ev.completedObjects}/${ev.totalObjects}）· 已写入 ${ev.rowsExported} 行`;
+    }
+  });
+
   $("btn-export-copy")?.addEventListener("click", async () => {
-    if (!exportState) return;
+    if (!exportState || exportState.mode === "db-or-table") return;
     const fmt = $("export-format-select").value || "csv";
+    if (fmt === "xlsx") return;
     const text = exportState.formatter(fmt, exportState.columns, exportState.rows, {
       database: exportState.database,
       table: exportState.table,
@@ -354,21 +549,104 @@ export function initV3Modals(callbacks = {}) {
     if (!exportState) return;
     const fmt = $("export-format-select").value || "csv";
     const ext = fmt === "insert" || fmt === "sql" ? "sql" : fmt === "markdown" ? "md" : fmt;
-    const raw = exportState.formatter(fmt, exportState.columns, exportState.rows, {
-      database: exportState.database,
-      table: exportState.table,
-    });
-    const content = fmt === "csv" ? `\uFEFF${raw}` : raw;
-    const baseName = exportState.table ? `${exportState.table}.${ext}` : `query_result.${ext}`;
+    const baseName = exportState.table
+      ? `${exportState.table}.${ext}`
+      : exportState.database && exportState.mode === "db-or-table"
+      ? `${exportState.database}.${ext}`
+      : `query_result.${ext}`;
+
     try {
-      const savedPath = await api.saveExportedFile(baseName, `${ext.toUpperCase()} 文件`, [ext], content);
-      if (savedPath) {
-        $("dlg-export-data").close();
-        hooks.onToast?.(`已成功导出至 ${savedPath}`);
-        hooks.onStatus?.(`数据已导出至 ${savedPath}`);
+      if (exportState.mode === "db-or-table" || fmt === "xlsx") {
+        const pickedPath = await api.pickTransferSavePath(baseName, `${ext.toUpperCase()} 文件`, [ext]);
+        if (!pickedPath) return;
+
+        const saveBtn = $("btn-export-save-file");
+        const cancelBtn = $("btn-export-cancel-task");
+        const dlg = $("dlg-export-data");
+        saveBtn.disabled = true;
+        cancelBtn?.classList.remove("hidden");
+        animateModalHeight(dlg, () => {
+          $("export-progress-wrap")?.classList.remove("hidden");
+          $("export-outcome-summary")?.classList.add("hidden");
+          if ($("export-progress-fill")) $("export-progress-fill").style.width = "0%";
+          if ($("export-progress-pct")) $("export-progress-pct").textContent = "0%";
+          if ($("export-progress-text")) $("export-progress-text").textContent = "正在连接并导出…";
+        });
+
+        let out;
+        if (exportState.mode === "db-or-table") {
+          out = await api.exportDatabaseOrTable({
+            format: fmt === "xlsx" ? "xlsx" : "sql",
+            scope: $("export-scope-select")?.value || "structure_data",
+            database: exportState.database,
+            table: exportState.table || null,
+            dropIfExists: Boolean($("export-opt-drop")?.checked),
+            createDbIfNotExists: Boolean($("export-opt-createdb")?.checked),
+            batchSize: Math.min(2000, Math.max(1, Number($("export-batch-size")?.value) || 300)),
+            filePath: pickedPath,
+          });
+        } else {
+          out = await api.exportQueryRowsXlsx({
+            columns: (exportState.columns || []).map((c) => c.name || ""),
+            rows: (exportState.rows || []).map((row) =>
+              row.map((cell) => ({
+                kind: cell?.kind || "null",
+                value: String(cell?.value ?? ""),
+              }))
+            ),
+            filePath: pickedPath,
+            sheetName: exportState.table || "QueryResult",
+          });
+        }
+
+        const notes = [];
+        const omittedTotal =
+          Number(out.omittedTriggers || 0) +
+          Number(out.omittedRoutines || 0) +
+          Number(out.omittedEvents || 0);
+        if (omittedTotal > 0) {
+          notes.push(
+            `提示：未包含 ${out.omittedTriggers} 个触发器 / ${out.omittedRoutines} 个存储过程或函数 / ${out.omittedEvents} 个事件`
+          );
+        }
+        if (out.xlsxRowLimitHit) {
+          notes.push("已触及 Excel 单 Sheet 1,048,576 行上限，超出部分已停止写入");
+        }
+        if (out.xlsxCellTruncated) {
+          notes.push("部分超长单元格已按 Excel 32,767 字符上限安全截断");
+        }
+
+        const summaryText = `${out.cancelled ? "已中止" : "导出成功"}：${out.objectCount} 个对象，共 ${out.rowsExported} 行，耗时 ${out.elapsedMs} ms → ${out.filePath}${notes.length ? `\n${notes.join("；")}` : ""}`;
+        animateModalHeight(dlg, () => {
+          if ($("export-progress-fill")) $("export-progress-fill").style.width = "100%";
+          if ($("export-progress-pct")) $("export-progress-pct").textContent = "100%";
+          if ($("export-progress-text")) $("export-progress-text").textContent = out.cancelled ? "导出已中止" : "导出完成";
+          const sumEl = $("export-outcome-summary");
+          if (sumEl) {
+            sumEl.textContent = summaryText;
+            sumEl.classList.remove("hidden");
+          }
+        });
+        hooks.onStatus?.(summaryText);
+        if (!out.cancelled) hooks.onToast?.(`已成功导出至 ${out.filePath}`);
+      } else {
+        const raw = exportState.formatter(fmt, exportState.columns, exportState.rows, {
+          database: exportState.database,
+          table: exportState.table,
+        });
+        const content = fmt === "csv" ? `\uFEFF${raw}` : raw;
+        const savedPath = await api.saveExportedFile(baseName, `${ext.toUpperCase()} 文件`, [ext], content);
+        if (savedPath) {
+          $("dlg-export-data").close();
+          hooks.onToast?.(`已成功导出至 ${savedPath}`);
+          hooks.onStatus?.(`数据已导出至 ${savedPath}`);
+        }
       }
     } catch (e) {
       hooks.onMessage?.("导出文件失败", String(e), true);
+    } finally {
+      if ($("btn-export-save-file")) $("btn-export-save-file").disabled = false;
+      $("btn-export-cancel-task")?.classList.add("hidden");
     }
   });
 }

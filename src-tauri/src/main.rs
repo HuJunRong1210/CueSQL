@@ -10,6 +10,7 @@ mod feedback;
 mod paths;
 mod settings;
 mod storage;
+mod transfer;
 mod updater;
 mod windows_taskbar;
 mod workbench;
@@ -494,6 +495,11 @@ fn main() {
             workbench::pick_local_file,
             workbench::save_exported_file,
             workbench::execute_sql_file_import,
+            transfer::runner::pick_transfer_save_path,
+            transfer::runner::export_query_rows_xlsx,
+            transfer::runner::export_database_or_table,
+            transfer::runner::inspect_sql_import,
+            transfer::runner::execute_sql_import,
             workbench::fetch_mock_table_context,
             workbench::preview_mock_data_sql,
             workbench::execute_mock_data_insert,

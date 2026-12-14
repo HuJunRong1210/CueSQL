@@ -81,6 +81,13 @@ export const api = {
     invoke("pick_local_file", { title, filterName, extensions }),
   saveExportedFile: (defaultName, filterName, extensions, content) =>
     invoke("save_exported_file", { defaultName, filterName, extensions, content }),
+  pickTransferSavePath: (defaultName, filterName, extensions) =>
+    invoke("pick_transfer_save_path", { defaultName, filterName, extensions }),
+  exportQueryRowsXlsx: (req) => invoke("export_query_rows_xlsx", { req }),
+  exportDatabaseOrTable: (req) => invoke("export_database_or_table", { req }),
+  inspectSqlImport: (filePath) => invoke("inspect_sql_import", { filePath }),
+  executeSqlImport: (filePath, database = null, errorPolicy = "abort") =>
+    invoke("execute_sql_import", { filePath, database, errorPolicy }),
   executeSqlFileImport: (filePath, database = null, errorPolicy = "abort") =>
     invoke("execute_sql_file_import", { filePath, database, errorPolicy }),
 
@@ -153,6 +160,11 @@ export const api = {
   onMockProgress: (handler) => {
     if (!tauriEvent?.listen) return Promise.resolve(() => {});
     return tauriEvent.listen("mock://progress", (event) => handler(event.payload));
+  },
+
+  onTransferExportProgress: (handler) => {
+    if (!tauriEvent?.listen) return Promise.resolve(() => {});
+    return tauriEvent.listen("transfer://export-progress", (event) => handler(event.payload));
   },
 
   onConfirmDirtyExit: (handler) => {

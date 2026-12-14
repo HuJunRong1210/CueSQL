@@ -16,7 +16,6 @@
   <div id="app-bg-layer" class="app-bg-layer" aria-hidden="true"></div>
   <div id="app-bg-scrim" class="app-bg-scrim" aria-hidden="true"></div>
   <div id="env-top-hairline" class="env-top-hairline" aria-hidden="true"></div>
-  <div id="sidebar-drawer-backdrop" class="sidebar-drawer-backdrop" aria-hidden="true"></div>
   <!-- 顶部三段式精炼工具栏（左侧执行连接 · 中央克制通知胶囊 · 右侧纯净三态护栏） -->
   <header class="toolbar" data-tauri-drag-region>
     <!-- 左区：核心执行与安全链路（运行 → 连接状态 → 默认库 → 三态分段 → 沙盒提交/回滚） -->
@@ -256,7 +255,8 @@
           <button class="btn btn-sm btn-ghost" data-copy-fmt="insert">SQL</button>
           <button class="btn btn-sm btn-ghost" data-copy-fmt="json">JSON</button>
           <button class="btn btn-sm btn-ghost" data-copy-fmt="csv">CSV</button>
-          <button id="btn-result-export-file" type="button" class="btn btn-sm btn-ghost" title="导出结果集为本地文件 (CSV / JSON / SQL / Markdown)">导出文件</button>
+          <button id="btn-result-export-file" type="button" class="btn btn-sm btn-ghost" title="导出结果集为本地文件 (CSV / JSON / SQL / Markdown / Excel)">导出文件</button>
+          <button id="btn-result-export-full" type="button" class="btn btn-sm btn-ghost hidden" title="当前预览已截断，点击打开整表 / 整库全量导出向导">全量导出…</button>
         </div>
 
         <!-- 空状态极简提示 -->
@@ -1500,6 +1500,13 @@
           </select>
         </div>
       </div>
+      <div id="sqlimp-preflight-info" class="form-feedback hidden"></div>
+      <div id="sqlimp-mode-guard" class="form-feedback danger hidden">
+        <div id="sqlimp-mode-guard-text"></div>
+        <div class="mt-2">
+          <button id="btn-sqlimp-switch-normal" type="button" class="btn btn-sm btn-primary">切换至正常模式并继续</button>
+        </div>
+      </div>
       <div id="sqlimp-progress-wrap" class="update-progress-wrap hidden">
         <div class="update-progress-meta">
           <span id="sqlimp-progress-text">正在流式解析执行…</span>
@@ -1514,6 +1521,7 @@
     </div>
     <div class="modal-footer">
       <button id="btn-sqlimp-cancel" type="button" class="btn btn-ghost" data-close="dlg-sql-import">关闭 (Esc)</button>
+      <button id="btn-sqlimp-stop" type="button" class="btn btn-danger hidden">中止导入</button>
       <span class="spacer"></span>
       <button id="btn-sqlimp-start" type="button" class="btn btn-primary">开始流式执行</button>
     </div>
@@ -1584,16 +1592,50 @@
       <div class="form-row">
         <label for="export-format-select">导出格式</label>
         <select id="export-format-select">
+          <option value="sql">SQL 脚本 (.sql)</option>
+          <option value="xlsx">Excel 工作簿 (.xlsx，流式内存)</option>
           <option value="csv">CSV（逗号分隔，UTF-8 BOM）</option>
           <option value="json">JSON 数组</option>
-          <option value="sql">SQL INSERT 语句（全限定 `db`.`table`）</option>
           <option value="markdown">Markdown 表格</option>
         </select>
       </div>
+      <div id="export-sql-options" class="conn-form hidden">
+        <div class="form-row two-col">
+          <div>
+            <label for="export-scope-select">导出范围</label>
+            <select id="export-scope-select">
+              <option value="structure_data">结构 + 数据</option>
+              <option value="structure_only">仅结构（DDL）</option>
+              <option value="data_only">仅数据（INSERT）</option>
+            </select>
+          </div>
+          <div>
+            <label for="export-batch-size">批量 INSERT 行数（默认 300）</label>
+            <input id="export-batch-size" type="number" min="1" max="2000" value="300" />
+          </div>
+        </div>
+        <div class="form-row two-col">
+          <label class="checkbox-inline"><input id="export-opt-drop" type="checkbox" checked /> 包含 DROP TABLE IF EXISTS</label>
+          <label id="export-opt-createdb-wrap" class="checkbox-inline"><input id="export-opt-createdb" type="checkbox" checked /> 包含 CREATE DATABASE + USE</label>
+        </div>
+      </div>
+      <div id="export-large-hint" class="form-feedback hidden"></div>
       <div id="export-summary-hint" class="form-feedback"></div>
+      <div id="export-progress-wrap" class="update-progress-wrap hidden">
+        <div class="update-progress-meta">
+          <span id="export-progress-text">正在导出…</span>
+          <span class="spacer"></span>
+          <span id="export-progress-pct" class="update-progress-percent">0%</span>
+        </div>
+        <div class="update-progress-track">
+          <div id="export-progress-fill" class="update-progress-fill"></div>
+        </div>
+      </div>
+      <div id="export-outcome-summary" class="form-feedback hidden"></div>
     </div>
     <div class="modal-footer">
       <button type="button" class="btn btn-ghost" data-close="dlg-export-data">取消 (Esc)</button>
+      <button id="btn-export-cancel-task" type="button" class="btn btn-danger hidden">中止导出</button>
       <span class="spacer"></span>
       <button id="btn-export-copy" type="button" class="btn btn-ghost">复制到剪贴板</button>
       <button id="btn-export-save-file" type="button" class="btn btn-primary">保存为本地文件…</button>
