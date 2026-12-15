@@ -357,12 +357,15 @@ impl Default for ConnectionSettings {
 #[serde(default)]
 pub struct UpdateSettings {
     pub auto_check_update: bool,
+    #[serde(default, alias = "githubMirrorUrl")]
+    pub github_mirror_url: String,
 }
 
 impl Default for UpdateSettings {
     fn default() -> Self {
         Self {
             auto_check_update: true,
+            github_mirror_url: String::new(),
         }
     }
 }
@@ -474,6 +477,8 @@ impl AppSettings {
         }
         self.connection.mysql_cli_path =
             crate::sqlcmd::normalize_cli_path_input(&self.connection.mysql_cli_path);
+        self.update.github_mirror_url =
+            crate::updater::normalize_mirror_prefix(&self.update.github_mirror_url);
     }
 }
 
@@ -1116,6 +1121,7 @@ mod tests {
         assert_eq!(upgraded.connection.last_connection_id, None);
         assert_eq!(upgraded.connection.last_database, None);
         assert_eq!(upgraded.connection.mysql_cli_path, "");
+        assert_eq!(upgraded.update.github_mirror_url, "");
         assert!(
             !upgraded.learning.onboarding_completed,
             "旧版配置缺少 onboarding_completed 时应默认为 false"

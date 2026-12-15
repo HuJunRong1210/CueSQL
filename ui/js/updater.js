@@ -7,7 +7,7 @@ const $ = (id) => document.getElementById(id);
 export const RELEASES_PAGE_URL = "https://github.com/HuJunRong1210/CueSQL/releases";
 
 let initialized = false;
-let currentVersion = "3.1.0";
+let currentVersion = "3.2.0";
 let latestUpdateInfo = null;
 let downloadPhase = "idle"; // idle | downloading | ready | error
 let progressUnlisten = null;
@@ -215,9 +215,9 @@ function syncDialogActionState() {
       actionBtn.disabled = false;
       actionBtn.textContent = "立即重启完成更新";
       progWrap?.classList.remove("hidden");
-      if (progFill) progFill.style.width = "100%";
+      if (progFill) progFill.style.transform = "scaleX(1)";
       if (progPct) progPct.textContent = "100%";
-      if (progLabel) progLabel.textContent = "安装包签名校验通过，已就绪";
+      if (progLabel) progLabel.textContent = "安装包已就绪，点击重启即可安装";
       errBox?.classList.add("hidden");
     } else if (downloadPhase === "error") {
       actionBtn.disabled = false;
@@ -226,7 +226,7 @@ function syncDialogActionState() {
       actionBtn.disabled = false;
       actionBtn.textContent = "立即下载并更新";
       progWrap?.classList.add("hidden");
-      if (progFill) progFill.style.width = "0%";
+      if (progFill) progFill.style.transform = "scaleX(0)";
       if (progPct) progPct.textContent = "0%";
       if (progBytes) progBytes.textContent = "";
       if (progLabel) progLabel.textContent = "正在准备下载…";
@@ -341,14 +341,16 @@ async function handleDownloadOrRestart() {
         progBytes.textContent = `${dl} / ${total}`;
       }
       if (progLabel) {
-        progLabel.textContent = pct >= 100 ? "正在校验数字签名并准备安装…" : "正在下载签名安装包…";
+        const chTip = payload?.channel ? `（${payload.channel}）` : "";
+        progLabel.textContent = pct >= 100 ? "正在校验安装包完整性…" : `正在下载安装包${chTip}…`;
       }
     });
 
-    await api.downloadAndInstallUpdate();
+    const installRes = await api.downloadAndInstallUpdate();
     downloadPhase = "ready";
     syncDialogActionState();
-    notifyStatus(`CueSQL v${latestUpdateInfo?.latest_version || ""} 已就绪，点击重启即可完成更新`);
+    const chLabel = installRes?.channel ? `（通道：${installRes.channel}）` : "";
+    notifyStatus(`CueSQL v${latestUpdateInfo?.latest_version || ""} 已就绪${chLabel}，点击重启即可完成更新`);
   } catch (err) {
     downloadPhase = "error";
     animateModalHeight($("dlg-update"), () => {
@@ -403,15 +405,17 @@ export async function checkForUpdatesInteractive({ fromSettings = false } = {}) 
       }
       latestUpdateInfo = res;
       setUpdateIndicatorsVisible(true, res.latest_version);
+      const chSuffix = res.channel ? `（通道：${res.channel}）` : "";
       if (fromSettings) {
-        setSettingsUpdateStatus(`发现新版本 v${res.latest_version}，已打开更新详情。`, "success", false);
+        setSettingsUpdateStatus(`发现新版本 v${res.latest_version}${chSuffix}，已打开更新详情。`, "success", false);
       }
-      notifyStatus(`发现新版本 v${res.latest_version}`);
+      notifyStatus(`发现新版本 v${res.latest_version}${chSuffix}`);
       openUpdateDialog(res);
     } else {
       setUpdateIndicatorsVisible(false);
       hideUpdatePushCard();
-      const msg = `当前已是最新版本 v${res?.current_version || currentVersion}`;
+      const chSuffix = res?.channel ? `（通道：${res.channel}）` : "";
+      const msg = `当前已是最新版本 v${res?.current_version || currentVersion}${chSuffix}`;
       if (fromSettings) {
         setSettingsUpdateStatus(msg, "success", false);
       } else {

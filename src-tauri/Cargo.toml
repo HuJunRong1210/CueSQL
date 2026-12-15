@@ -1,6 +1,6 @@
 [package]
 name = "cuesql"
-version = "3.1.0"
+version = "3.2.0"
 description = "极致轻量、高颜值、跨平台、全中文学习型 MySQL 桌面客户端"
 authors = ["HuJunRong1210"]
 license = "MIT"
@@ -30,6 +30,7 @@ chrono = { version = "0.4", features = ["serde"] }
 rfd = "0.15"
 tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows = { version = "0.62", features = [

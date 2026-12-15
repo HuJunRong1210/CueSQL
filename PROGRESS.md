@@ -1,6 +1,6 @@
 # CueSQL 开发进度交接单
 
-- 当前阶段：**`v3.1`（`feat/v3-workbench` / `master`）— 文档去毒、前端公共层收口、左侧 Dock 迁移与第 2 轮 SQL/Excel 导入导出闭环**（Windows / WebView2 唯一优先路线）
+- 当前阶段：**`v3.2.0`（`master`）— 原生 SQL CMD 交互终端、更新多源容灾、文档与版本号同步发版就绪**（Windows / WebView2 唯一优先路线）
 
 ## 历史里程碑归档（V1.0 ~ V2.1.1）
 - **V1.0 ~ V1.2（核心骨架与安全闭环）**：落地 `paths.rs` 根集中 `data/` 存储与 `dunce` 路径规范、三态执行模式（正常/只读/沙盒、`sqlparser` AST、`KILL QUERY` 无锁强停）、18+ MySQL 错误码中文报错医生、离线 CodeMirror 6 + 速查/教程/反馈/存储管理/在线更新与中文 NSIS 零残留卸载钩子。
@@ -28,10 +28,15 @@
     - 捕获阶段 `pointerdown` 白名单豁免 `#btn-sidebar-micro-expand` 并加 `120ms` 状态锁，根治点击 `<` 收起侧栏又弹开的竞态；统一 `.sidebar` 外层圆角为 `var(--radius-panel)` 与同心内圆角；
     - 移除表视图/表设计器常驻模式横幅并将说明收入顶栏三态胶囊 Tooltip，补齐左展开胶囊（`translate3d(-14px ↔ 0)`）与沙盒按钮组（`translate3d(0, -6px ↔ 0)`）纯 GPU 进退场；
     - 新增「创建数据库」按钮（`#btn-create-db` + `dlg-create-db` 惰性弹窗 + `create_database` 后端 + 三态拦截与树状态保留），以及双形态纯 GPU 进度条（顶栏底缘 `2px` 细流光条 + 弹窗统一 `scaleX` 百分比进度组件）。
-  - **SQL CMD 原生终端标签页与自定义 `mysql.exe` 路径（待验收提交）**：
+  - **SQL CMD 原生终端标签页与自定义 `mysql.exe` 路径（已合入 `v3.2.0`）**：
     - `settings.rs` 新增 `connection.mysql_cli_path` 与 `detect_mysql_cli`（自定义路径校验 + PATH / Windows 常见目录探测），设置中心「安全与执行」分组新增路径输入框、「浏览...」与「检测路径」按钮（修改即时持久化）；
     - 新增 `src-tauri/src/sqlcmd.rs`（`start_sqlcmd_session` / `send_sqlcmd_input` / `close_sqlcmd_session` / `close_all_sqlcmd_sessions`，`MYSQL_PWD` 局部传密、`CREATE_NO_WINDOW`、UTF-8 边界防乱码流式推送及断连/退出强杀回收）；
     - 新增纯原生 DOM 视图 `ui/js/sqlcmd-view.js`，接入 `sqlcmd` 工作区标签页（顶栏「SQL CMD」、命令面板、对象树库节点右键、编辑器右键「在 SQL CMD 中运行」及只读/沙盒安全确认边界）。
+  - **护眼联动「暖雾小猫」、侧栏边界对齐与顶栏长通知横向滚动（`v3.2.0`）**：
+    - 护眼模式改为一键双向联动 `"warm-paper"` 主题并记忆/还原原主题；统一侧栏与工作区圆角及浮动定位；顶栏中央长通知支持无滚动条横向滚动、`mask-image` 边缘渐变与鼠标滚轮浏览。
+  - **发版收尾与更新多源容灾（`v3.2.0`）**：
+    - 全仓版本号统一升级至 `3.2.0`（`Cargo.toml` / `tauri.conf.json` / `ui/index.html` / `updater.js` / `feedback.js`），`scripts/ui-audit.mjs` 增加版本一致性强校验；
+    - 重写 `src-tauri/src/updater.rs`（`reqwest` `5s` 连接超时、继承系统代理、自定义镜像 → 官方直连 → `ghfast.top` / `gh-proxy.com` / `mirror.ghproxy.com` → 官方 API 多源顺序回退、`data/updates/` 落盘与 `> 1 MB` 校验），设置中心新增 `github_mirror_url` 配置并创建 `CHANGELOG.md`。
 
 ## 当前待办
-- 本地启动实测第 2~3b 轮与 SQL CMD 标签页全流程（自定义 `mysql.exe` 路径探测、SQL CMD 交互输入与多行/历史/清屏、编辑器右键运行与只读/沙盒确认、护眼主题联动、`.sql`/`.xlsx` 导入导出）后执行最终 `git commit` 存档。
+- 完成 `v3.2.0` CLI 校验、提交更新标签、`cargo tauri build` 打包 `CueSQL_3.2.0_x64-setup.exe` 并发布 GitHub Release。

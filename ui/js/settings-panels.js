@@ -299,6 +299,9 @@ export function createSettingsPanels(ctx) {
     if ($("set-auto-check-update")) {
       $("set-auto-check-update").checked = s.update?.auto_check_update !== false;
     }
+    if ($("set-github-mirror-url")) {
+      $("set-github-mirror-url").value = s.update?.github_mirror_url || "";
+    }
     if ($("set-max-history-records")) {
       const limitVal = String(s.editor?.max_history_records || 500);
       const sel = $("set-max-history-records");
@@ -1083,6 +1086,40 @@ export function createSettingsPanels(ctx) {
     $("set-auto-check-update")?.addEventListener("change", (ev) => {
       ctx.draftSettings.update = ctx.draftSettings.update || {};
       ctx.draftSettings.update.auto_check_update = ev.target.checked;
+    });
+    const persistGithubMirrorImmediate = async (rawVal) => {
+      const cleaned = String(rawVal || "").trim();
+      if (ctx.draftSettings) {
+        ctx.draftSettings.update = ctx.draftSettings.update || {};
+        ctx.draftSettings.update.github_mirror_url = cleaned;
+      }
+      if (!appState.settings) return;
+      const toSave = cloneObj(appState.settings);
+      toSave.update = toSave.update || {};
+      toSave.update.github_mirror_url = cleaned;
+      try {
+        const saved = await api.updateSettings(toSave);
+        appState.settings = cloneObj(saved);
+        if (ctx.backupSettings?.update) {
+          ctx.backupSettings.update.github_mirror_url = saved.update?.github_mirror_url || "";
+        }
+        if (ctx.draftSettings?.update) {
+          ctx.draftSettings.update.github_mirror_url = saved.update?.github_mirror_url || "";
+        }
+        if ($("set-github-mirror-url")) {
+          $("set-github-mirror-url").value = saved.update?.github_mirror_url || "";
+        }
+      } catch (e) {
+        if (ctx.onToastCallback) ctx.onToastCallback(`保存更新镜像失败：${String(e)}`, "warn");
+      }
+    };
+    $("set-github-mirror-url")?.addEventListener("input", (ev) => {
+      if (!ctx.draftSettings) return;
+      ctx.draftSettings.update = ctx.draftSettings.update || {};
+      ctx.draftSettings.update.github_mirror_url = ev.target.value.trim();
+    });
+    $("set-github-mirror-url")?.addEventListener("change", async (ev) => {
+      await persistGithubMirrorImmediate(ev.target.value);
     });
     $("btn-reread-onboarding")?.addEventListener("click", () => {
       if (ctx.backupSettings) {

@@ -786,6 +786,24 @@ if (/querySelectorAll\(\s*["']\[data-close\]["']\s*\)/.test(uiMainJs) || !/close
   errors.push("[Lazy Dialog Close] ui.js must handle [data-close] via delegated click listener");
 }
 
+// 全仓版本号同步与镜像设置完整性检查
+const cargoToml = fs.readFileSync(path.join(ROOT, "src-tauri", "Cargo.toml"), "utf8");
+const tauriConfJson = JSON.parse(fs.readFileSync(path.join(ROOT, "src-tauri", "tauri.conf.json"), "utf8"));
+const cargoVerMatch = cargoToml.match(/^version\s*=\s*"([^"]+)"/m);
+const cargoVer = cargoVerMatch?.[1] || "";
+const confVer = String(tauriConfJson?.version || "");
+if (!cargoVer || cargoVer !== confVer) {
+  errors.push(`[Version Parity] Cargo.toml (${cargoVer}) must match tauri.conf.json (${confVer})`);
+}
+for (const m of htmlText.matchAll(/\?v=([0-9]+\.[0-9]+\.[0-9]+)/g)) {
+  if (cargoVer && m[1] !== cargoVer) {
+    errors.push(`[Version Parity] index.html ?v=${m[1]} must match Cargo.toml (${cargoVer})`);
+  }
+}
+if (!/id="set-github-mirror-url"/.test(htmlText)) {
+  errors.push("[Updater Mirror] index.html must include #set-github-mirror-url setting input");
+}
+
 console.log(`ui-audit: checked ${jsFiles.length} JS files, ${cssFiles.length} CSS files.`);
 if (warnings.length) {
   console.log(`Warnings (${warnings.length}):`);

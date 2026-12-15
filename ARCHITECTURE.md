@@ -10,7 +10,7 @@
 ## 2. 技术栈约束（严禁偏离）
 
 - **后端与桌面壳**：Rust + **Tauri 2.0**
-  - 核心依赖：`tokio`、`mysql_async`、`sqlparser`（sqlparser-rs）、`rust_xlsxwriter`（`constant_memory` 流式 Excel）、`aes-gcm`、`dunce`、`encoding_rs`、`csv`、`serde`、`serde_json`、`rfd`、`chrono`
+  - 核心依赖：`tokio`、`mysql_async`、`sqlparser`（sqlparser-rs）、`rust_xlsxwriter`（`constant_memory` 流式 Excel）、`reqwest`（`rustls` + 继承系统代理）、`aes-gcm`、`dunce`、`encoding_rs`、`csv`、`serde`、`serde_json`、`rfd`、`chrono`
 - **前端界面**：纯原生 `HTML5` + `CSS3`（5 模块化：`tokens.css` → `base.css` → `layout.css` → `components.css` → `views.css`）+ 原生 ES Modules（`ui/js/*.js`）+ 离线打包 `CodeMirror 6`（`ui/vendor/`）。
 - **绝对禁止**：严禁引入 React / Vue / Angular / Electron / CDN 依赖或重型第三方前端动画与 Excel 库；前端公共能力统一收口于现有 `modals-v3.js`、`overlay-manager.js`、`custom-select.js`、`context-menu.js`、`export-utils.js`、`motion.js`，禁止新建平行 `shared/` 基础层。
 
@@ -19,7 +19,7 @@
 - `src-tauri/src/`：
   - `main.rs`：窗口创建、DWM 原生标题栏染色、系统托盘、`install_panic_hook`（`data/crash.log`）、`.pending_cache_clean` 启动前清理、单实例动作消费与 `RunEvent::Exit` 强制回收 SQL CMD 子进程。
   - `paths.rs`：全应用唯一路径出口（Windows 同级 `data/`；Linux `.AppImage` 同级 `CueSQL_data/`）、`dunce` 剥离 `\\?\`、`atomic_write_bytes` 原子写入与 `.perm_check` 写入探活。
-  - `settings.rs`：`AppSettings`（含 `#[serde(default)]` 与旧配置兼容映射：`balanced → eco`、`right → left`；`connection.mysql_cli_path` 与 `detect_mysql_cli` 路径/版本探测）。
+  - `settings.rs`：`AppSettings`（含 `#[serde(default)]` 与旧配置兼容映射：`balanced → eco`、`right → left`；`connection.mysql_cli_path` 与 `detect_mysql_cli` 路径/版本探测、`update.github_mirror_url` 自定义更新镜像）。
   - `sqlcmd.rs`：`SqlCmdState` 交互式 `mysql.exe` 会话管理（`MYSQL_PWD` 局部环境变量传密、`CREATE_NO_WINDOW` 无黑框、UTF-8 多字节边界流式推送 `sqlcmd://output` / `sqlcmd://exit`、关闭标签/断连/退出强杀回收）。
   - `db_manager/`（`mod.rs`、`connection.rs`、`safety.rs`、`query.rs`、`metadata.rs`、`explain.rs`）：单活跃主连接、正常/只读/沙盒三态状态机（沙盒行级 Diff `500` 行硬上限保护）、`KILL QUERY` 无锁解耦短连接、`InFlightFetchCoordinator` 并发元数据拉取去重、懒加载元数据、DDL 自动失效缓存、硬截断与断连重连。
   - `workbench/`（`mod.rs`、`table_data.rs`、`table_design.rs`、`mock_data.rs`、`er_graph.rs`）：表数据可视化浏览/行内编辑、表设计器实时 DDL、Mock Data 造数、纯原生 SVG ER 拓扑图。
@@ -28,7 +28,7 @@
     - 独立连接 + `REPEATABLE READ` + `START TRANSACTION WITH CONSISTENT SNAPSHOT` 整库/单表 `.sql` 转储；
     - 三态守卫 `.sql` 流式导入（`ReadOnly` 拦截、`Sandbox` 含 DDL 拦截/纯 DML 主连接受控 `autocommit = 0`、`Normal` 独立连接流式执行）与 `max_allowed_packet` 校验；
     - `rust_xlsxwriter`（`constant_memory`）三入口 `.xlsx` 导出（Sheet 名清洗/31 字符截断与去重、超 15 位数字与公式前缀防注入文本写入、`1,048,576` 行 / `32,767` 字符上限保护）。
-  - `analyzer.rs`、`completion_habits.rs`、`error_doctor.rs`、`crypto.rs`、`env_check.rs`、`feedback.rs`、`storage.rs`（含 `data/mistakes.json` 原子读写与 `250` 条上限裁剪保护）、`updater.rs`（`ghfast.top` 镜像 `4s` 快速回退超时）、`windows_taskbar.rs`。
+  - `analyzer.rs`、`completion_habits.rs`、`error_doctor.rs`、`crypto.rs`、`env_check.rs`、`feedback.rs`、`storage.rs`（含 `data/mistakes.json` 原子读写与 `250` 条上限裁剪保护）、`updater.rs`（`reqwest` `5s` 快速超时 + 系统代理继承、自定义镜像 → 官方直连 → `ghfast.top`/`gh-proxy.com`/`mirror.ghproxy.com` 多源容灾、`data/updates/` 落盘与 `> 1 MB` 校验）、`windows_taskbar.rs`。
 - `ui/js/`（前端模块化）：`ui.js` 协调器 + `tabs.js`、`sqlcmd-view.js`（纯原生 DOM 主工作区 SQL CMD 交互终端视图）、`sidebar-tree.js`、`query-runner.js`、`result-grid.js`、`notice-shortcuts.js`、`settings.js`、`settings-panels.js`、`dock.js`、`motion.js`、`overlay-manager.js`、`modals-v3.js` 等独立 ES Modules。
 
 ## 4. UI 渲染、浮层与动效红线
@@ -46,8 +46,8 @@
    - Dock 布局支持 **`bottom`（底部悬浮） / `left`（左侧悬浮） / `top`（经典顶栏）**（旧 `"right"` 自动迁移为 `"left"`），全局唯一「更多功能（`···`）」菜单同时承载 `[浅色 | 暗色 | 护眼]` 与 `[底部 | 左侧 | 顶栏]` 快速切换。
    - **`left` Dock 模式**：左侧约 `62px` 通道容纳垂直 Dock，由 Dock「对象浏览器」图标触发展开；侧栏（悬浮抽屉或图钉固定）从 `left: 62px`（留 `10px` 间隙）展开，绝不遮盖左 Dock。
    - **`bottom` / `top` 模式（固定微通道 + 双态胶囊）**：工作区左侧固定保留恒定微通道（常规 `44px`，`< 760px` 为 `36px`），`#btn-sidebar-micro-expand` 常驻原位，收起时显示 `>`，展开时侧栏从微通道右侧 `10px` 处（`left: 54px` / 窄屏 `46px`）滑出，按钮原地通过 `transform: rotate(180deg)` 转向 `<`，主工作区零横跳。
-   - **护眼模式（`L2` 局部替换）**：移除全屏遮罩层，`data-eye-care="on"` 仅局部替换 `L2` 主阅读/编辑区底色，外壳与壁纸通透感不变；切换时通过 `.eye-care-underlay` 走 `motion.js` `"eyeCare"` 通道执行 `240ms` 纯 GPU `opacity` 淡出。
-   - **双形态纯 GPU 进度条与精简工作模式提示**：工作区不渲染常驻三态模式横幅（规则收进顶栏三态胶囊 Tooltip）；顶部悬浮栏底缘嵌入 `2px` 流光条（连接/执行 SQL/拉取元数据/`EXPLAIN`），弹窗内 `.sql` 导入/导出、CSV 导入、Mock Data 与更新下载统一复用 `scaleX` 百分比进度组件（严禁动画 `width`）。
+   - **护眼模式联动「暖雾小猫」(`warm-paper`)**：移除旧 `[data-eye-care="on"]` 局部覆写与 `.eye-care-underlay`，开启护眼记录原主题并走 `runViewTransition` 切换至 `"warm-paper"`，关闭自动恢复原主题，与设置中心及「更多」菜单双向同步。
+   - **双形态纯 GPU 进度条与长通知横向滚动**：工作区不渲染常驻三态模式横幅（规则收进顶栏三态胶囊 Tooltip）；顶部悬浮栏底缘嵌入 `2px` 流光条（连接/执行 SQL/拉取元数据/`EXPLAIN`），弹窗内 `.sql` 导入/导出、CSV 导入、Mock Data 与更新下载统一复用 `scaleX` 百分比进度组件（严禁动画 `width`）；顶栏中央通知栏支持隐藏原生滚动条的横向滚动、边缘 `mask-image` 渐变与鼠标滚轮横向查看完整消息。
    - **窄屏保护（`<= 960px`）**：即使开启图钉固定（`sidebar_pinned`），在 `<= 960px` 下自动临时以悬浮抽屉展开（无全局暗色遮罩），拉宽 `> 960px` 自动恢复左侧静态停靠。
 
 ## 5. 数据安全、存储与 NSIS 卸载红线
