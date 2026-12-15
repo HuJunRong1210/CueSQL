@@ -2,7 +2,7 @@ let nextTabSeq = 1;
 
 export function createTab(title, sql = "", historyFile = null, options = {}) {
   const id = `tab_${nextTabSeq++}`;
-  const kind = options.kind || "sql"; // "sql" | "table-data" | "table-design" | "er-diagram"
+  const kind = options.kind || "sql"; // "sql" | "table-data" | "table-design" | "er-diagram" | "sqlcmd"
   const resolvedTitle = title || `查询 ${nextTabSeq - 1}`;
   const isCustomTitle =
     typeof options.isCustomTitle === "boolean"

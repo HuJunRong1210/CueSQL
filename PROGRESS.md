@@ -28,6 +28,10 @@
     - 捕获阶段 `pointerdown` 白名单豁免 `#btn-sidebar-micro-expand` 并加 `120ms` 状态锁，根治点击 `<` 收起侧栏又弹开的竞态；统一 `.sidebar` 外层圆角为 `var(--radius-panel)` 与同心内圆角；
     - 移除表视图/表设计器常驻模式横幅并将说明收入顶栏三态胶囊 Tooltip，补齐左展开胶囊（`translate3d(-14px ↔ 0)`）与沙盒按钮组（`translate3d(0, -6px ↔ 0)`）纯 GPU 进退场；
     - 新增「创建数据库」按钮（`#btn-create-db` + `dlg-create-db` 惰性弹窗 + `create_database` 后端 + 三态拦截与树状态保留），以及双形态纯 GPU 进度条（顶栏底缘 `2px` 细流光条 + 弹窗统一 `scaleX` 百分比进度组件）。
+  - **SQL CMD 原生终端标签页与自定义 `mysql.exe` 路径（待验收提交）**：
+    - `settings.rs` 新增 `connection.mysql_cli_path` 与 `detect_mysql_cli`（自定义路径校验 + PATH / Windows 常见目录探测），设置中心「安全与执行」分组新增路径输入框、「浏览...」与「检测路径」按钮（修改即时持久化）；
+    - 新增 `src-tauri/src/sqlcmd.rs`（`start_sqlcmd_session` / `send_sqlcmd_input` / `close_sqlcmd_session` / `close_all_sqlcmd_sessions`，`MYSQL_PWD` 局部传密、`CREATE_NO_WINDOW`、UTF-8 边界防乱码流式推送及断连/退出强杀回收）；
+    - 新增纯原生 DOM 视图 `ui/js/sqlcmd-view.js`，接入 `sqlcmd` 工作区标签页（顶栏「SQL CMD」、命令面板、对象树库节点右键、编辑器右键「在 SQL CMD 中运行」及只读/沙盒安全确认边界）。
 
 ## 当前待办
-- 本地启动实测第 2~3b 轮全部交互（护眼 `L2` 局部切换、左侧固定微通道 `<` / `>` 原位旋转、错题本 `data/mistakes.json`、500 行沙盒 Diff 截断、`.sql`/`.xlsx` 导入导出）后执行最终 `git commit` 存档。
+- 本地启动实测第 2~3b 轮与 SQL CMD 标签页全流程（自定义 `mysql.exe` 路径探测、SQL CMD 交互输入与多行/历史/清屏、编辑器右键运行与只读/沙盒确认、护眼主题联动、`.sql`/`.xlsx` 导入导出）后执行最终 `git commit` 存档。

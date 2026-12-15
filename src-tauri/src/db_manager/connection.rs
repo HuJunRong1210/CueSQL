@@ -142,6 +142,7 @@ pub async fn connect_db(
     app: AppHandle,
     state: State<'_, DbManagerState>,
     settings_state: State<'_, SettingsState>,
+    sqlcmd_state: State<'_, crate::sqlcmd::SqlCmdState>,
     id: String,
 ) -> Result<ActiveConnectionInfo, String> {
     let list = load_stored_connections(&state.paths)?;
@@ -164,6 +165,7 @@ pub async fn connect_db(
         profile.database.as_deref(),
     );
 
+    sqlcmd_state.close_all_sync();
     state.disconnect_gracefully().await;
 
     let mut conn = Conn::new(opts.clone()).await.map_err(|e| {
@@ -262,6 +264,7 @@ pub async fn connect_db(
 pub async fn disconnect_db(
     state: State<'_, DbManagerState>,
     settings_state: State<'_, SettingsState>,
+    sqlcmd_state: State<'_, crate::sqlcmd::SqlCmdState>,
     dirty_action: Option<DirtyAction>,
     is_manual: Option<bool>,
 ) -> Result<DirtyActionOutcome, String> {
@@ -283,6 +286,7 @@ pub async fn disconnect_db(
         }
     }
 
+    sqlcmd_state.close_all_sync();
     state.disconnect_gracefully().await;
     if is_manual.unwrap_or(true) {
         settings_state.record_disconnected().await;
@@ -298,6 +302,7 @@ pub async fn disconnect_db(
 pub async fn safe_exit(
     app: AppHandle,
     state: State<'_, DbManagerState>,
+    sqlcmd_state: State<'_, crate::sqlcmd::SqlCmdState>,
     dirty_action: Option<DirtyAction>,
 ) -> Result<DirtyActionOutcome, String> {
     let current = state.snapshot_safety().await;
@@ -318,6 +323,7 @@ pub async fn safe_exit(
         }
     }
 
+    sqlcmd_state.close_all_sync();
     state.disconnect_gracefully().await;
     app.exit(0);
     Ok(DirtyActionOutcome {

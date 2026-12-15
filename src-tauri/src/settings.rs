@@ -337,6 +337,8 @@ pub struct ConnectionSettings {
     pub last_connection_id: Option<String>,
     pub last_database: Option<String>,
     pub was_connected: bool,
+    #[serde(default, alias = "mysqlCliPath")]
+    pub mysql_cli_path: String,
 }
 
 impl Default for ConnectionSettings {
@@ -346,6 +348,7 @@ impl Default for ConnectionSettings {
             last_connection_id: None,
             last_database: None,
             was_connected: false,
+            mysql_cli_path: String::new(),
         }
     }
 }
@@ -469,6 +472,8 @@ impl AppSettings {
         if self.learning.summary_threshold == 0 {
             self.learning.summary_threshold = 5;
         }
+        self.connection.mysql_cli_path =
+            crate::sqlcmd::normalize_cli_path_input(&self.connection.mysql_cli_path);
     }
 }
 
@@ -1047,6 +1052,19 @@ pub async fn save_layout_state(
     Ok(())
 }
 
+#[tauri::command]
+pub async fn detect_mysql_cli(
+    state: State<'_, SettingsState>,
+    custom_path: Option<String>,
+) -> Result<crate::sqlcmd::MysqlCliDetectResult, String> {
+    let saved_path = state.get_snapshot().await.connection.mysql_cli_path;
+    tokio::task::spawn_blocking(move || {
+        crate::sqlcmd::detect_mysql_cli_sync(custom_path.as_deref(), &saved_path)
+    })
+    .await
+    .map_err(|e| format!("检测 mysql 客户端路径失败：{}", e))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1097,6 +1115,7 @@ mod tests {
         assert!(!upgraded.connection.was_connected);
         assert_eq!(upgraded.connection.last_connection_id, None);
         assert_eq!(upgraded.connection.last_database, None);
+        assert_eq!(upgraded.connection.mysql_cli_path, "");
         assert!(
             !upgraded.learning.onboarding_completed,
             "旧版配置缺少 onboarding_completed 时应默认为 false"

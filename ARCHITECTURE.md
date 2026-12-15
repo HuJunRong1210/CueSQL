@@ -17,9 +17,10 @@
 ## 3. 架构模块布局
 
 - `src-tauri/src/`：
-  - `main.rs`：窗口创建、DWM 原生标题栏染色、系统托盘、`install_panic_hook`（`data/crash.log`）、`.pending_cache_clean` 启动前清理与单实例动作消费。
+  - `main.rs`：窗口创建、DWM 原生标题栏染色、系统托盘、`install_panic_hook`（`data/crash.log`）、`.pending_cache_clean` 启动前清理、单实例动作消费与 `RunEvent::Exit` 强制回收 SQL CMD 子进程。
   - `paths.rs`：全应用唯一路径出口（Windows 同级 `data/`；Linux `.AppImage` 同级 `CueSQL_data/`）、`dunce` 剥离 `\\?\`、`atomic_write_bytes` 原子写入与 `.perm_check` 写入探活。
-  - `settings.rs`：`AppSettings`（含 `#[serde(default)]` 与旧配置兼容映射：`balanced → eco`、`right → left`）。
+  - `settings.rs`：`AppSettings`（含 `#[serde(default)]` 与旧配置兼容映射：`balanced → eco`、`right → left`；`connection.mysql_cli_path` 与 `detect_mysql_cli` 路径/版本探测）。
+  - `sqlcmd.rs`：`SqlCmdState` 交互式 `mysql.exe` 会话管理（`MYSQL_PWD` 局部环境变量传密、`CREATE_NO_WINDOW` 无黑框、UTF-8 多字节边界流式推送 `sqlcmd://output` / `sqlcmd://exit`、关闭标签/断连/退出强杀回收）。
   - `db_manager/`（`mod.rs`、`connection.rs`、`safety.rs`、`query.rs`、`metadata.rs`、`explain.rs`）：单活跃主连接、正常/只读/沙盒三态状态机（沙盒行级 Diff `500` 行硬上限保护）、`KILL QUERY` 无锁解耦短连接、`InFlightFetchCoordinator` 并发元数据拉取去重、懒加载元数据、DDL 自动失效缓存、硬截断与断连重连。
   - `workbench/`（`mod.rs`、`table_data.rs`、`table_design.rs`、`mock_data.rs`、`er_graph.rs`）：表数据可视化浏览/行内编辑、表设计器实时 DDL、Mock Data 造数、纯原生 SVG ER 拓扑图。
   - `transfer/`（独立导入导出模块：`mod.rs`、`sql_split.rs`、`sql_io.rs`、`xlsx_writer.rs`、`runner.rs`）：
@@ -28,7 +29,7 @@
     - 三态守卫 `.sql` 流式导入（`ReadOnly` 拦截、`Sandbox` 含 DDL 拦截/纯 DML 主连接受控 `autocommit = 0`、`Normal` 独立连接流式执行）与 `max_allowed_packet` 校验；
     - `rust_xlsxwriter`（`constant_memory`）三入口 `.xlsx` 导出（Sheet 名清洗/31 字符截断与去重、超 15 位数字与公式前缀防注入文本写入、`1,048,576` 行 / `32,767` 字符上限保护）。
   - `analyzer.rs`、`completion_habits.rs`、`error_doctor.rs`、`crypto.rs`、`env_check.rs`、`feedback.rs`、`storage.rs`（含 `data/mistakes.json` 原子读写与 `250` 条上限裁剪保护）、`updater.rs`（`ghfast.top` 镜像 `4s` 快速回退超时）、`windows_taskbar.rs`。
-- `ui/js/`（前端模块化）：`ui.js` 协调器 + `tabs.js`、`sidebar-tree.js`、`query-runner.js`、`result-grid.js`、`notice-shortcuts.js`、`settings.js`、`settings-panels.js`、`dock.js`、`motion.js`、`overlay-manager.js`、`modals-v3.js` 等独立 ES Modules。
+- `ui/js/`（前端模块化）：`ui.js` 协调器 + `tabs.js`、`sqlcmd-view.js`（纯原生 DOM 主工作区 SQL CMD 交互终端视图）、`sidebar-tree.js`、`query-runner.js`、`result-grid.js`、`notice-shortcuts.js`、`settings.js`、`settings-panels.js`、`dock.js`、`motion.js`、`overlay-manager.js`、`modals-v3.js` 等独立 ES Modules。
 
 ## 4. UI 渲染、浮层与动效红线
 

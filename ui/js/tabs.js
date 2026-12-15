@@ -61,6 +61,7 @@ import { openCellPeekPopover, closeCellPeekPopover, isCellPeekOpen } from "./cel
 import { TableDataView } from "./table-data-view.js";
 import { TableDesignView } from "./table-design-view.js";
 import { ErDiagramView } from "./er-diagram-view.js";
+import { SqlCmdView, cleanupSqlCmdTab, createSqlCmdTabRecord } from "./sqlcmd-view.js";
 import { formatRowsAs, escapeMysqlIdent } from "./export-utils.js";
 import { openSqlImportDialog, openMockDataDialog, openExportDataDialog } from "./modals-v3.js";
 
@@ -99,9 +100,15 @@ export function createTabsModule(ctx) {
         } else if (item.action === "close-current") {
           closeTab(tabId);
         } else if (item.action === "close-others") {
+          for (const t of appState.tabs) {
+            if (t.id !== tab.id) cleanupSqlCmdTab(t);
+          }
           appState.tabs = [tab];
           switchTab(tab.id);
         } else if (item.action === "close-right") {
+          for (const t of appState.tabs.slice(idx + 1)) {
+            cleanupSqlCmdTab(t);
+          }
           appState.tabs = appState.tabs.slice(0, idx + 1);
           if (!appState.tabs.some((t) => t.id === appState.activeTabId)) {
             switchTab(tab.id);
@@ -109,6 +116,9 @@ export function createTabsModule(ctx) {
             renderTabs();
           }
         } else if (item.action === "close-all") {
+          for (const t of appState.tabs) {
+            cleanupSqlCmdTab(t);
+          }
           const blank = createTab("查询 1", "");
           appState.tabs = [blank];
           switchTab(blank.id);
@@ -128,7 +138,10 @@ export function createTabsModule(ctx) {
     if (kind === "er-diagram") {
       return `<svg class="tab-type-svg icon-stroke" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="1.8" y="2.5" width="4.5" height="4" rx="1" stroke="currentColor"/><rect x="9.7" y="9.5" width="4.5" height="4" rx="1" stroke="currentColor"/><path d="M6.3 4.5H8V11.5H9.7" stroke="currentColor"/></svg>`;
     }
-    return `<svg class="tab-type-svg icon-stroke" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M4.5 5L7 8L4.5 11M8.5 11H11.5" stroke="currentColor"/><rect x="2" y="2.5" width="12" height="11" rx="2" stroke="currentColor"/></svg>`;
+    if (kind === "sqlcmd") {
+      return `<svg class="tab-type-svg icon-stroke" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M4.5 5L7 8L4.5 11M8.5 11H11.5" stroke="currentColor"/><rect x="2" y="2.5" width="12" height="11" rx="2" stroke="currentColor"/></svg>`;
+    }
+    return `<svg class="tab-type-svg icon-stroke" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M4 2.5H9.5L12.5 5.5V13.5H4V2.5Z" stroke="currentColor"/><path d="M9.2 2.5V5.8H12.5" stroke="currentColor"/></svg>`;
   }
 
   function startTabRename(tabId) {
@@ -440,6 +453,8 @@ export function createTabsModule(ctx) {
         ctx.activeWorkbenchView = new TableDesignView();
       } else if (tab.kind === "er-diagram") {
         ctx.activeWorkbenchView = new ErDiagramView();
+      } else if (tab.kind === "sqlcmd") {
+        ctx.activeWorkbenchView = new SqlCmdView();
       }
       ctx.activeWorkbenchView?.mount(host, { tab, hooks });
       triggerTabEnterMotion([host]);
@@ -460,12 +475,25 @@ export function createTabsModule(ctx) {
     switchTab(tab.id);
   }
 
+  function openSqlCmdTab(database = null) {
+    if (!appState.activeConnection) {
+      ctx.showFluentToast?.("请先连接 MySQL 数据库后再打开 SQL CMD", "warn");
+      return null;
+    }
+    const tab = createSqlCmdTabRecord(database);
+    pendingNewTabId = tab.id;
+    appState.tabs.push(tab);
+    switchTab(tab.id);
+    return tab;
+  }
+
   function closeTab(tabId) {
     const idx = appState.tabs.findIndex((t) => t.id === tabId);
     if (idx === -1) return;
     const closing = appState.tabs[idx];
     if (closing) {
       closing.result = null;
+      cleanupSqlCmdTab(closing);
       if (typeof closing.destroy === "function") {
         try { closing.destroy(); } catch {}
       }
@@ -496,6 +524,7 @@ export function createTabsModule(ctx) {
     renderTabs,
     switchTab,
     addNewTab,
+    openSqlCmdTab,
     closeTab,
   };
 }

@@ -93,6 +93,14 @@ import { createSidebarTreeModule } from "./sidebar-tree.js";
 import { createTabsModule } from "./tabs.js";
 import { createResultGridModule } from "./result-grid.js";
 import { createQueryRunnerModule } from "./query-runner.js";
+import {
+  ensureSqlCmdListeners,
+  markAllSqlCmdTabsDisconnected,
+  findReusableSqlCmdTab,
+  executeSqlInSqlCmdTab,
+  ensureSqlCmdTerminated,
+  ensureSqlCmdState,
+} from "./sqlcmd-view.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -210,7 +218,7 @@ const {
 } = Object.assign(uiCtx, createSidebarTreeModule(uiCtx));
 
 const {
-  openTabContextMenu, getTabIconSvg, startTabRename, triggerTabEnterMotion, renderTabs, switchTab, addNewTab, closeTab,
+  openTabContextMenu, getTabIconSvg, startTabRename, triggerTabEnterMotion, renderTabs, switchTab, addNewTab, openSqlCmdTab, closeTab,
 } = Object.assign(uiCtx, createTabsModule(uiCtx));
 
 const {
@@ -670,6 +678,8 @@ function updateConnectionUI() {
     if (discItem) discItem.disabled = true;
     const createDbBtn = $("btn-create-db");
     if (createDbBtn) createDbBtn.disabled = true;
+    const sqlcmdBtn = $("btn-open-sqlcmd");
+    if (sqlcmdBtn) sqlcmdBtn.disabled = true;
     updateSafetyUI({
       mode: "Normal",
       hasUncommitted: false,
@@ -696,6 +706,8 @@ function updateConnectionUI() {
   if (discItem) discItem.disabled = false;
   const createDbBtn = $("btn-create-db");
   if (createDbBtn) createDbBtn.disabled = false;
+  const sqlcmdBtn = $("btn-open-sqlcmd");
+  if (sqlcmdBtn) sqlcmdBtn.disabled = false;
   if (conn.safetyState) {
     updateSafetyUI(conn.safetyState);
   }
@@ -869,7 +881,66 @@ function openEditorContextMenu(x, y) {
   $("ctx-run-label").textContent = hasSel ? "运行选中 SQL" : "运行当前语句";
   menu.querySelector('[data-action="cut"]').disabled = !hasSel;
   menu.querySelector('[data-action="copy"]').disabled = !hasSel;
+  const sqlcmdItem = menu.querySelector('[data-action="run-in-sqlcmd"]');
+  if (sqlcmdItem) sqlcmdItem.disabled = !appState.activeConnection;
   positionMenuSafely(menu, x, y);
+}
+
+async function runSqlInEditorViaSqlCmd() {
+  if (!appState.activeConnection) {
+    showFluentToast("请先连接 MySQL 数据库后再在 SQL CMD 中运行", "warn");
+    return;
+  }
+  const selected = getSelectedText();
+  const rawSql = selected.trim()
+    ? selected.trim()
+    : (getSelectedOrCurrentSqlTarget().sql || getAllSqlTarget().sql || "").trim();
+  const terminatedSql = ensureSqlCmdTerminated(rawSql);
+  if (!terminatedSql) {
+    showFluentToast("请先选中或输入要运行的 SQL 语句", "warn");
+    focusEditor();
+    return;
+  }
+
+  const launchAndRun = async () => {
+    const conn = appState.activeConnection;
+    if (!conn) return;
+    const targetDb = conn.database || null;
+    let targetTab = findReusableSqlCmdTab(conn.id);
+    if (targetTab) {
+      switchTab(targetTab.id);
+      const tabDb = ensureSqlCmdState(targetTab).database || null;
+      if (targetDb && targetDb !== tabDb) {
+        const useStmt = `USE \`${targetDb.replace(/`/g, "``")}\`;`;
+        await executeSqlInSqlCmdTab(targetTab, useStmt, { onToast: showFluentToast });
+      }
+      await executeSqlInSqlCmdTab(targetTab, terminatedSql, { onToast: showFluentToast });
+    } else {
+      targetTab = openSqlCmdTab(targetDb);
+      if (targetTab) {
+        await executeSqlInSqlCmdTab(targetTab, terminatedSql, { onToast: showFluentToast });
+      }
+    }
+  };
+
+  const mode = appState.safetyState?.mode || "Normal";
+  if (mode === "ReadOnly" || mode === "Sandbox") {
+    const modeLabel = mode === "ReadOnly" ? "只读" : "沙盒";
+    activeDangerTarget = null;
+    activeDangerCallback = launchAndRun;
+    const titleEl = $("danger-dialog-title");
+    if (titleEl) titleEl.textContent = "SQL CMD 安全模式确认";
+    $("danger-pre").textContent =
+      `SQL CMD 将通过独立命令行连接直接执行，不受当前${modeLabel}模式保护，是否继续？\n\n待执行语句：\n${terminatedSql}`;
+    const dangerConfirmBtn = $("btn-danger-confirm");
+    if (dangerConfirmBtn) dangerConfirmBtn.textContent = "继续在 SQL CMD 中执行";
+    $("dlg-danger-confirm").showModal();
+    requestAnimationFrame(() => $("btn-danger-cancel")?.focus());
+    setStatus("等待 SQL CMD 绕过安全模式确认...");
+    return;
+  }
+
+  await launchAndRun();
 }
 
 
@@ -1504,6 +1575,7 @@ async function handleDisconnectFlow(dirtyAction = null) {
       return;
     }
     finishMetadataLoading();
+    markAllSqlCmdTabsDisconnected();
     appState.activeConnection = null;
     appState.metadata = {
       databases: [],
@@ -1737,6 +1809,7 @@ async function connectById(id, { targetDatabase = null, isAutoReconnect = false 
   beginTopbarProgress();
   let info;
   try {
+    markAllSqlCmdTabsDisconnected();
     info = await api.connectDb(id);
     if (targetDatabase && targetDatabase !== info.database) {
       try {
@@ -2136,6 +2209,7 @@ function initSplitResizers() {
 
 /* ---------------- 入口初始化 ---------------- */
 async function bootstrap() {
+  ensureSqlCmdListeners();
   initSqlMistakesStore().catch(() => {});
   ensureSidebarInnerWrapper();
   ensureSandboxInnerWrapper();
@@ -2948,6 +3022,13 @@ async function bootstrap() {
     }
   });
 
+  $("dlg-danger-confirm")?.addEventListener("close", () => {
+    activeDangerTarget = null;
+    activeDangerCallback = null;
+    const titleEl = $("danger-dialog-title");
+    if (titleEl) titleEl.textContent = "高危操作二次确认";
+  });
+
   $("btn-danger-cancel").addEventListener("click", () => {
     activeDangerTarget = null;
     activeDangerCallback = null;
@@ -3115,6 +3196,8 @@ async function bootstrap() {
       await runOrStopSql(false, null);
     } else if (action === "run-all") {
       await runOrStopSql(false, getAllSqlTarget());
+    } else if (action === "run-in-sqlcmd") {
+      await runSqlInEditorViaSqlCmd();
     } else if (action === "format-sql") {
       await handleFormatSql();
     } else if (action === "explain-sql") {
@@ -3336,6 +3419,9 @@ async function bootstrap() {
   $("btn-sidebar-micro-expand")?.addEventListener("click", (ev) => {
     ev.stopPropagation();
     toggleSidebarVisibility();
+  });
+  $("btn-open-sqlcmd")?.addEventListener("click", () => {
+    openSqlCmdTab();
   });
   $("btn-create-db")?.addEventListener("click", () => {
     openCreateDatabaseDialog({ onSwitchDatabase: switchDatabase });

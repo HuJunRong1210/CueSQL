@@ -428,6 +428,12 @@ export function createNoticeShortcutsModule(ctx) {
       { label: "切换到：沙盒模式", hint: "暂存改动可回滚", keywords: "沙盒模式 切换模式 事务 sandbox shms", run: () => ctx.handleModeSwitch("Sandbox") },
       { label: "新建 SQL 查询标签页", hint: "Ctrl+N", keywords: "新建标签 查询 new tab xjbq", run: () => ctx.addNewTab() },
       {
+        label: "打开 SQL CMD 终端",
+        hint: "SQL CMD",
+        keywords: "sql cmd 终端 命令行 mysql cli terminal zd mlh",
+        run: () => ctx.openSqlCmdTab(),
+      },
+      {
         label: "重命名当前标签",
         hint: "双击标签",
         keywords: "重命名 标签 改名 rename tab cmmbq",

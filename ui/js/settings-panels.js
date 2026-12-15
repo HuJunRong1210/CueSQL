@@ -227,6 +227,23 @@ export function createSettingsPanels(ctx) {
     syncRangeFills($("dlg-settings") || document);
   }
 
+  function updateMysqlCliStatusUi(res) {
+    const el = $("set-mysql-cli-status");
+    if (!el) return;
+    if (!res) {
+      el.textContent = "留空时将自动探测系统 PATH 与常见安装目录";
+      el.className = "setting-micro-tip";
+      return;
+    }
+    if (res.found) {
+      el.textContent = `已检测到：${res.path}（${res.version}）`;
+      el.className = "setting-micro-tip is-ok";
+    } else {
+      el.textContent = res.message || "未找到 mysql.exe，请手动指定安装目录 bin\\mysql.exe";
+      el.className = "setting-micro-tip is-warn";
+    }
+  }
+
   function bindControlValues(s) {
     const effectiveTheme = normalizeThemeKey(s.appearance.theme);
     syncThemeCardSelection(effectiveTheme);
@@ -267,6 +284,14 @@ export function createSettingsPanels(ctx) {
     $("set-confirm-danger").checked = Boolean(s.safety.confirm_dangerous_sql);
     $("set-static-precheck").checked = Boolean(s.safety.enable_static_precheck);
     $("set-auto-reconnect").checked = s.connection?.auto_reconnect_last !== false;
+    if ($("set-mysql-cli-path")) {
+      $("set-mysql-cli-path").value = s.connection?.mysql_cli_path || "";
+      updateMysqlCliStatusUi(null);
+      api
+        .detectMysqlCli(s.connection?.mysql_cli_path || null)
+        .then((res) => updateMysqlCliStatusUi(res))
+        .catch(() => {});
+    }
 
     $("set-summary-exit").checked = Boolean(s.learning.show_summary_on_exit);
     $("set-summary-threshold").value = String(s.learning.summary_threshold);
@@ -968,6 +993,81 @@ export function createSettingsPanels(ctx) {
     $("set-auto-reconnect")?.addEventListener("change", (ev) => {
       ctx.draftSettings.connection = ctx.draftSettings.connection || {};
       ctx.draftSettings.connection.auto_reconnect_last = ev.target.checked;
+    });
+
+    const persistMysqlCliPathImmediate = async (rawPath) => {
+      const cleaned = String(rawPath || "").trim();
+      if (ctx.draftSettings) {
+        ctx.draftSettings.connection = ctx.draftSettings.connection || {};
+        ctx.draftSettings.connection.mysql_cli_path = cleaned;
+      }
+      if (!appState.settings) return;
+      const toSave = cloneObj(appState.settings);
+      toSave.connection = toSave.connection || {};
+      toSave.connection.mysql_cli_path = cleaned;
+      try {
+        const saved = await api.updateSettings(toSave);
+        appState.settings = cloneObj(saved);
+        if (ctx.backupSettings?.connection) {
+          ctx.backupSettings.connection.mysql_cli_path = saved.connection?.mysql_cli_path || "";
+        }
+        if (ctx.draftSettings?.connection) {
+          ctx.draftSettings.connection.mysql_cli_path = saved.connection?.mysql_cli_path || "";
+        }
+        if ($("set-mysql-cli-path")) {
+          $("set-mysql-cli-path").value = saved.connection?.mysql_cli_path || "";
+        }
+      } catch (e) {
+        if (ctx.onToastCallback) ctx.onToastCallback(`保存 mysql 路径失败：${String(e)}`, "warn");
+      }
+    };
+
+    const runMysqlCliDetection = async (customPath = null) => {
+      const statusEl = $("set-mysql-cli-status");
+      if (statusEl) {
+        statusEl.textContent = "正在检测 mysql.exe 路径与版本…";
+        statusEl.className = "setting-micro-tip";
+      }
+      try {
+        const res = await api.detectMysqlCli(customPath);
+        updateMysqlCliStatusUi(res);
+      } catch (e) {
+        if (statusEl) {
+          statusEl.textContent = `检测失败：${String(e)}`;
+          statusEl.className = "setting-micro-tip is-warn";
+        }
+      }
+    };
+
+    $("set-mysql-cli-path")?.addEventListener("input", (ev) => {
+      if (!ctx.draftSettings) return;
+      ctx.draftSettings.connection = ctx.draftSettings.connection || {};
+      ctx.draftSettings.connection.mysql_cli_path = ev.target.value.trim();
+    });
+
+    $("set-mysql-cli-path")?.addEventListener("change", async (ev) => {
+      const val = ev.target.value.trim();
+      await persistMysqlCliPathImmediate(val);
+      await runMysqlCliDetection(val || null);
+    });
+
+    $("btn-browse-mysql-cli")?.addEventListener("click", async () => {
+      const exts = navigator.userAgent.includes("Windows") ? ["exe"] : [];
+      const picked = await api
+        .pickLocalFile("选择 MySQL 命令行客户端 (mysql.exe)", "可执行文件", exts)
+        .catch(() => null);
+      if (!picked) return;
+      if ($("set-mysql-cli-path")) $("set-mysql-cli-path").value = picked;
+      await persistMysqlCliPathImmediate(picked);
+      await runMysqlCliDetection(picked);
+    });
+
+    $("btn-detect-mysql-cli")?.addEventListener("click", async () => {
+      const val = $("set-mysql-cli-path")?.value.trim() || "";
+      if (ctx.backupSettings?.connection && val !== (ctx.backupSettings.connection.mysql_cli_path || "")) {
+        await persistMysqlCliPathImmediate(val);
+      }
+      await runMysqlCliDetection(val || null);
     });
 
     $("set-summary-exit").addEventListener("change", (ev) => {

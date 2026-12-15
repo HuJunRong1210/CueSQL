@@ -199,4 +199,18 @@ export const api = {
   clearSqlMistakes: () => invoke("clear_sql_mistakes"),
 
   takePendingStartupAction: () => invoke("take_pending_startup_action"),
+
+  detectMysqlCli: (customPath = null) => invoke("detect_mysql_cli", { customPath }),
+  startSqlcmdSession: (database = null) => invoke("start_sqlcmd_session", { database }),
+  sendSqlcmdInput: (sessionId, input) => invoke("send_sqlcmd_input", { sessionId, input }),
+  closeSqlcmdSession: (sessionId) => invoke("close_sqlcmd_session", { sessionId }),
+  closeAllSqlcmdSessions: () => invoke("close_all_sqlcmd_sessions"),
+  onSqlcmdOutput: (handler) => {
+    if (!tauriEvent?.listen) return Promise.resolve(() => {});
+    return tauriEvent.listen("sqlcmd://output", (event) => handler(event.payload));
+  },
+  onSqlcmdExit: (handler) => {
+    if (!tauriEvent?.listen) return Promise.resolve(() => {});
+    return tauriEvent.listen("sqlcmd://exit", (event) => handler(event.payload));
+  },
 };

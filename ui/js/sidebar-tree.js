@@ -350,6 +350,7 @@ export function createSidebarTreeModule(ctx) {
       items = [
         { label: "设为默认数据库", action: "set-default-db", shortcut: "USE" },
         { label: "新建查询标签页", action: "new-query-db" },
+        { label: "在此库打开 SQL CMD", action: "open-sqlcmd-db" },
         { label: "新建数据表…", action: "new-table", disabled: isReadOnly },
         { label: "查看 ER 关系图", action: "open-er" },
         { type: "divider" },
@@ -417,6 +418,8 @@ export function createSidebarTreeModule(ctx) {
           await ctx.switchDatabase(target.database);
         } else if (act === "new-query-db") {
           ctx.addNewTab(`查询 · ${target.database}`, `USE ${escapeMysqlIdent(target.database)};\n`);
+        } else if (act === "open-sqlcmd-db") {
+          ctx.openSqlCmdTab(target.database);
         } else if (act === "new-table") {
           openTableDesignTab(target.database, "new_table", true);
         } else if (act === "open-er") {

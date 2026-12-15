@@ -2218,3 +2218,195 @@ dialog.feedback-modal { width: min(560px, 92vw); max-height: min(88vh, 680px); }
 .close-choice-text { display: flex; flex-direction: column; gap: 0.18rem; }
 .close-choice-text strong { font-size: 0.84375rem; color: var(--text); }
 .close-choice-text span { font-size: 0.75rem; color: var(--text-muted); line-height: 1.4; }
+
+/* ==================== 8. 原生 SQL CMD 交互终端视图 ==================== */
+.sqlcmd-root {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: var(--surface-l2);
+  color: var(--text);
+}
+
+.sqlcmd-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.45rem 0.75rem;
+  border-bottom: 1px solid var(--border);
+  background: transparent;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+.sqlcmd-meta-pills {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.sqlcmd-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.32rem;
+  padding: 0.15rem 0.52rem;
+  border-radius: var(--radius-pill);
+  font-size: 0.73rem;
+  font-weight: 600;
+  background: var(--surface-l3);
+  border: 1px solid var(--border);
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.sqlcmd-badge.is-online {
+  border-color: color-mix(in srgb, #10b981 45%, var(--border));
+  color: color-mix(in srgb, #10b981 82%, var(--text));
+}
+
+.sqlcmd-badge.is-offline {
+  border-color: color-mix(in srgb, var(--danger) 45%, var(--border));
+  color: var(--danger);
+}
+
+.sqlcmd-path-pill {
+  font-family: var(--mono);
+  font-size: 0.71rem;
+  color: var(--text-muted);
+  background: var(--surface-muted);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  padding: 0.14rem 0.48rem;
+  max-width: 24rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sqlcmd-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex-shrink: 0;
+}
+
+.sqlcmd-output {
+  flex: 1 1 0%;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: auto;
+  padding: 0.75rem 0.9rem;
+  font-family: var(--font-terminal, var(--mono));
+  font-size: var(--terminal-font-size, 13.5px);
+  font-weight: var(--terminal-font-weight, 400);
+  line-height: 1.52;
+  color: var(--terminal-text-color, var(--text));
+  contain: layout style paint;
+  user-select: text;
+}
+
+.sqlcmd-line {
+  white-space: pre;
+  word-break: normal;
+  min-height: 1.35em;
+}
+
+.sqlcmd-line-cmd {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.sqlcmd-line-ok {
+  color: color-mix(in srgb, #10b981 85%, var(--text));
+  font-weight: 500;
+}
+
+.sqlcmd-line-error {
+  color: var(--danger);
+  font-weight: 500;
+}
+
+.sqlcmd-line-table {
+  color: var(--terminal-text-color, var(--text));
+}
+
+.sqlcmd-line-system {
+  color: var(--text-muted);
+  white-space: pre-wrap;
+}
+
+.sqlcmd-input-wrap {
+  border-top: 1px solid var(--border);
+  background: var(--surface-l3);
+  padding: 0.55rem 0.8rem 0.5rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.32rem;
+  flex-shrink: 0;
+}
+
+.sqlcmd-input-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+}
+
+.sqlcmd-prompt {
+  font-family: var(--font-terminal, var(--mono));
+  font-size: var(--terminal-font-size, 13.5px);
+  font-weight: 600;
+  color: var(--accent);
+  line-height: 1.5;
+  padding-top: 0.24rem;
+  white-space: nowrap;
+  flex-shrink: 0;
+  user-select: none;
+}
+
+.sqlcmd-textarea {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 1.75rem;
+  max-height: 9rem;
+  resize: none;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-l2);
+  color: var(--terminal-text-color, var(--text));
+  font-family: var(--font-terminal, var(--mono));
+  font-size: var(--terminal-font-size, 13.5px);
+  line-height: 1.5;
+  padding: 0.24rem 0.55rem;
+  overflow-y: auto;
+}
+
+.sqlcmd-textarea:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.sqlcmd-textarea:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.sqlcmd-hint {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: 0.71rem;
+  color: var(--text-muted);
+}
+
+.setting-micro-tip.is-ok {
+  color: color-mix(in srgb, #10b981 82%, var(--text));
+}
+
+.setting-micro-tip.is-warn {
+  color: var(--danger);
+}

@@ -61,6 +61,13 @@
         <select id="db-select" class="select-compact" data-tip="切换当前默认数据库" disabled>
           <option value="">（无数据库）</option>
         </select>
+        <button id="btn-open-sqlcmd" type="button" class="btn btn-sm btn-ghost toolbar-sqlcmd-btn" data-tip="打开交互式 SQL CMD 终端标签页" aria-label="打开 SQL CMD" disabled>
+          <svg class="toolbar-svg icon-stroke" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+            <rect x="2.75" y="4" width="14.5" height="12" rx="2.2" stroke="currentColor" stroke-width="1.75"/>
+            <path d="M6.2 8.2L8.8 10.4L6.2 12.6M10.4 12.6H13.6" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+          <span class="btn-label">SQL CMD</span>
+        </button>
       </div>
 
       <div class="toolbar-group toolbar-shrink-0">
@@ -369,6 +376,10 @@
     <button class="ctx-item" data-action="run-all">
       <span>运行全部 SQL</span>
       <span class="ctx-shortcut">Ctrl+Shift+Enter</span>
+    </button>
+    <button class="ctx-item" data-action="run-in-sqlcmd" id="ctx-run-sqlcmd">
+      <span>在 SQL CMD 中运行</span>
+      <span class="ctx-shortcut">命令行终端</span>
     </button>
     <button class="ctx-item" data-action="format-sql">
       <span>SQL 一键格式化</span>
@@ -770,6 +781,15 @@
             <input id="set-auto-reconnect" type="checkbox" />
             <span>启动时自动重连上次数据库（仍沿用红/绿环境色标默认安全模式）</span>
           </label>
+          <div class="setting-item mt-2">
+            <label for="set-mysql-cli-path">MySQL 命令行客户端 (<code>mysql.exe</code>) 路径</label>
+            <div class="storage-path-row">
+              <input id="set-mysql-cli-path" type="text" placeholder="留空则自动探测系统 PATH 与常见 MySQL 安装目录" autocomplete="off" />
+              <button id="btn-browse-mysql-cli" type="button" class="btn btn-sm btn-ghost">浏览...</button>
+              <button id="btn-detect-mysql-cli" type="button" class="btn btn-sm btn-primary">检测路径</button>
+            </div>
+            <span id="set-mysql-cli-status" class="setting-micro-tip">留空时将自动探测系统 PATH 与常见安装目录</span>
+          </div>
         </div>
 
         <!-- 4. 学习与辅助 -->
@@ -1184,7 +1204,7 @@
   <!-- 原生 <dialog>：高危操作二次确认 -->
   <dialog id="dlg-danger-confirm" class="modal modal-md">
     <div class="modal-header">
-      <h3>高危操作二次确认</h3>
+      <h3 id="danger-dialog-title">高危操作二次确认</h3>
       <button type="button" class="btn-icon" data-close="dlg-danger-confirm" aria-label="取消并关闭确认弹窗"><span aria-hidden="true">✕</span></button>
     </div>
     <div class="modal-body">

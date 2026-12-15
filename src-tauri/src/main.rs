@@ -9,6 +9,7 @@ mod error_doctor;
 mod feedback;
 mod paths;
 mod settings;
+mod sqlcmd;
 mod storage;
 mod transfer;
 mod updater;
@@ -170,6 +171,7 @@ fn main() {
         .manage(learning_state)
         .manage(habit_state)
         .manage(updater::UpdaterState::default())
+        .manage(sqlcmd::SqlCmdState::default())
         .manage(ExitSummaryGuard(AtomicBool::new(false)))
         .manage(PendingStartupAction(std::sync::Mutex::new(startup_pending)))
         .setup(move |app| {
@@ -444,6 +446,11 @@ fn main() {
             settings::pick_and_save_background_image,
             settings::load_background_image,
             settings::clear_custom_background_image,
+            settings::detect_mysql_cli,
+            sqlcmd::start_sqlcmd_session,
+            sqlcmd::send_sqlcmd_input,
+            sqlcmd::close_sqlcmd_session,
+            sqlcmd::close_all_sqlcmd_sessions,
             take_pending_startup_action,
             env_check::run_env_check,
             analyzer::get_learning_summary,
@@ -517,6 +524,13 @@ fn main() {
             storage::save_sql_mistakes,
             storage::clear_sql_mistakes,
         ])
-        .run(tauri::generate_context!())
-        .expect("启动 CueSQL 桌面运行时失败");
+        .build(tauri::generate_context!())
+        .expect("构建 CueSQL 桌面运行时失败")
+        .run(|app_handle, event| {
+            if let tauri::RunEvent::Exit = event {
+                if let Some(sqlcmd_state) = app_handle.try_state::<sqlcmd::SqlCmdState>() {
+                    sqlcmd_state.close_all_sync();
+                }
+            }
+        });
 }
