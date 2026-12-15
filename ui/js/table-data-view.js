@@ -565,15 +565,7 @@ export class TableDataView {
     const hasPending = this.hasPendingChanges();
 
     const banners = [];
-    if (mode === "Sandbox") {
-      banners.push(
-        `<div class="tdv-banner tdv-banner-sandbox"><span><strong>沙盒模式：</strong>当前表数据增删改提交将暂存至当前未提交草稿，可通过顶部「提交 / 回滚」最终落库或撤销。</span></div>`
-      );
-    } else if (mode === "ReadOnly") {
-      banners.push(
-        `<div class="tdv-banner tdv-banner-warn"><span><strong>只读模式保护中：</strong>所有表内新增、修改、删行操作均已禁用，如需编辑请切换至「正常」或「沙盒」模式。</span></div>`
-      );
-    } else if (res && !res.editable && res.readonlyReason) {
+    if (res && !res.editable && res.readonlyReason) {
       banners.push(
         `<div class="tdv-banner tdv-banner-warn"><span><strong>只读门禁：</strong>${escapeHtml(res.readonlyReason)}</span></div>`
       );

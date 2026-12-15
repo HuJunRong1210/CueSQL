@@ -9,11 +9,28 @@ let initialized = false;
 let sqlImportHydrated = false;
 let mockDataHydrated = false;
 let exportDataHydrated = false;
+let createDbHydrated = false;
 let hooks = {};
 let mockCtx = null;
 let mockRules = [];
 let exportState = null;
 let sqlImportPreflight = null;
+let createDbSwitchCb = null;
+
+export function updateDeterminateProgress(prefix, { percent = 0, text = null, visible = true } = {}) {
+  const wrap = $(`${prefix}-progress-wrap`);
+  if (!wrap) return;
+  wrap.classList.toggle("hidden", !visible);
+  const pct = Math.min(100, Math.max(0, Math.round(Number(percent || 0))));
+  const fill = $(`${prefix}-progress-fill`);
+  if (fill) fill.style.transform = `scaleX(${pct / 100})`;
+  const pctEl = $(`${prefix}-progress-pct`);
+  if (pctEl) pctEl.textContent = `${pct}%`;
+  if (text !== null) {
+    const textEl = $(`${prefix}-progress-text`);
+    if (textEl) textEl.textContent = text;
+  }
+}
 
 export function hydrateDialogTemplate(dialogId) {
   const dlg = document.getElementById(dialogId);
@@ -476,10 +493,11 @@ function ensureSqlImportHydrated() {
     startBtn.disabled = true;
     stopBtn?.classList.remove("hidden");
     animateModalHeight(dlgImport, () => {
-      $("sqlimp-progress-wrap").classList.remove("hidden");
-      $("sqlimp-progress-fill").style.width = "0%";
-      $("sqlimp-progress-pct").textContent = "0%";
-      $("sqlimp-progress-text").textContent = "正在流式解析执行 .sql...";
+      updateDeterminateProgress("sqlimp", {
+        percent: 0,
+        text: "正在流式解析执行 .sql...",
+        visible: true,
+      });
       $("sqlimp-errors").classList.add("hidden");
       $("sqlimp-errors").innerHTML = "";
     });
@@ -488,10 +506,12 @@ function ensureSqlImportHydrated() {
       const out = await api.executeSqlImport(filePath, targetDb, errorPolicy);
       if (out.safetyState) hooks.onSafetySync?.(out.safetyState);
       animateModalHeight(dlgImport, () => {
-        $("sqlimp-progress-fill").style.width = "100%";
-        $("sqlimp-progress-pct").textContent = "100%";
         const statusWord = out.cancelled ? "已中止" : "完成";
-        $("sqlimp-progress-text").textContent = `${statusWord}：成功执行 ${out.executedCount} 条，失败 ${out.errorCount} 条（耗时 ${out.elapsedMs} ms）`;
+        updateDeterminateProgress("sqlimp", {
+          percent: 100,
+          text: `${statusWord}：成功执行 ${out.executedCount} 条，失败 ${out.errorCount} 条（耗时 ${out.elapsedMs} ms）`,
+          visible: true,
+        });
         if (out.errors?.length) {
           const errBox = $("sqlimp-errors");
           errBox.innerHTML = out.errors
@@ -547,9 +567,7 @@ function ensureMockDataHydrated() {
     const btn = $("btn-mock-start");
     btn.disabled = true;
     animateModalHeight($("dlg-mock-data"), () => {
-      $("mock-progress-wrap").classList.remove("hidden");
-      $("mock-progress-fill").style.width = "0%";
-      $("mock-progress-pct").textContent = "0%";
+      updateDeterminateProgress("mock", { percent: 0, visible: true });
     });
     try {
       const out = await api.executeMockDataInsert(buildMockPayload());
@@ -616,11 +634,12 @@ function ensureExportDataHydrated() {
         saveBtn.disabled = true;
         cancelBtn?.classList.remove("hidden");
         animateModalHeight(dlg, () => {
-          $("export-progress-wrap")?.classList.remove("hidden");
           $("export-outcome-summary")?.classList.add("hidden");
-          if ($("export-progress-fill")) $("export-progress-fill").style.width = "0%";
-          if ($("export-progress-pct")) $("export-progress-pct").textContent = "0%";
-          if ($("export-progress-text")) $("export-progress-text").textContent = "正在连接并导出…";
+          updateDeterminateProgress("export", {
+            percent: 0,
+            text: "正在连接并导出…",
+            visible: true,
+          });
         });
 
         let out;
@@ -668,9 +687,11 @@ function ensureExportDataHydrated() {
 
         const summaryText = `${out.cancelled ? "已中止" : "导出成功"}：${out.objectCount} 个对象，共 ${out.rowsExported} 行，耗时 ${out.elapsedMs} ms → ${out.filePath}${notes.length ? `\n${notes.join("；")}` : ""}`;
         animateModalHeight(dlg, () => {
-          if ($("export-progress-fill")) $("export-progress-fill").style.width = "100%";
-          if ($("export-progress-pct")) $("export-progress-pct").textContent = "100%";
-          if ($("export-progress-text")) $("export-progress-text").textContent = out.cancelled ? "导出已中止" : "导出完成";
+          updateDeterminateProgress("export", {
+            percent: 100,
+            text: out.cancelled ? "导出已中止" : "导出完成",
+            visible: true,
+          });
           const sumEl = $("export-outcome-summary");
           if (sumEl) {
             sumEl.textContent = summaryText;
@@ -712,12 +733,11 @@ export function initV3Modals(callbacks = {}) {
     if (!progWrap) return;
     const needExpand = Boolean(progWrap.classList.contains("hidden"));
     const applyProg = () => {
-      progWrap.classList.remove("hidden");
-      if ($("sqlimp-progress-fill")) $("sqlimp-progress-fill").style.width = `${ev.percent}%`;
-      if ($("sqlimp-progress-pct")) $("sqlimp-progress-pct").textContent = `${ev.percent}%`;
-      if ($("sqlimp-progress-text")) {
-        $("sqlimp-progress-text").textContent = `已执行 ${ev.executedCount} 条（错误 ${ev.errorCount}）${ev.currentPreview ? ` · ${ev.currentPreview}` : ""}`;
-      }
+      updateDeterminateProgress("sqlimp", {
+        percent: ev.percent,
+        text: `已执行 ${ev.executedCount} 条（错误 ${ev.errorCount}）${ev.currentPreview ? ` · ${ev.currentPreview}` : ""}`,
+        visible: true,
+      });
     };
     if (needExpand) {
       animateModalHeight($("dlg-sql-import"), applyProg);
@@ -728,23 +748,136 @@ export function initV3Modals(callbacks = {}) {
 
   api.onMockProgress((ev) => {
     if (!ev) return;
-    $("mock-progress-wrap")?.classList.remove("hidden");
-    if ($("mock-progress-fill")) $("mock-progress-fill").style.width = `${ev.percent}%`;
-    if ($("mock-progress-pct")) $("mock-progress-pct").textContent = `${ev.percent}%`;
-    if ($("mock-progress-text")) {
-      $("mock-progress-text").textContent = `已插入 ${ev.insertedRows} / ${ev.totalRows} 行`;
-    }
+    updateDeterminateProgress("mock", {
+      percent: ev.percent,
+      text: `已插入 ${ev.insertedRows} / ${ev.totalRows} 行`,
+      visible: true,
+    });
   });
 
   api.onTransferExportProgress((ev) => {
     if (!ev) return;
-    $("export-progress-wrap")?.classList.remove("hidden");
-    if ($("export-progress-fill")) $("export-progress-fill").style.width = `${ev.percent}%`;
-    if ($("export-progress-pct")) $("export-progress-pct").textContent = `${ev.percent}%`;
-    if ($("export-progress-text")) {
-      $("export-progress-text").textContent = ev.done
+    updateDeterminateProgress("export", {
+      percent: ev.percent,
+      text: ev.done
         ? `导出完成：共 ${ev.rowsExported} 行`
-        : `正在导出 ${ev.currentObject || ""}（${ev.completedObjects}/${ev.totalObjects}）· 已写入 ${ev.rowsExported} 行`;
-    }
+        : `正在导出 ${ev.currentObject || ""}（${ev.completedObjects}/${ev.totalObjects}）· 已写入 ${ev.rowsExported} 行`,
+      visible: true,
+    });
   });
+}
+
+const CHARSET_COLLATIONS = {
+  utf8mb4: ["utf8mb4_unicode_ci", "utf8mb4_general_ci", "utf8mb4_0900_ai_ci", "utf8mb4_bin"],
+  utf8mb3: ["utf8mb3_unicode_ci", "utf8mb3_general_ci", "utf8mb3_bin"],
+  gbk: ["gbk_chinese_ci", "gbk_bin"],
+  latin1: ["latin1_swedish_ci", "latin1_general_ci", "latin1_bin"],
+};
+
+function renderCreateDbPreview() {
+  const name = ($("createdb-name")?.value || "").trim() || "new_database";
+  const escaped = name.replace(/`/g, "``");
+  const charset = $("createdb-charset")?.value || "utf8mb4";
+  const collation = $("createdb-collation")?.value || "utf8mb4_unicode_ci";
+  if ($("createdb-preview")) {
+    $("createdb-preview").textContent = `CREATE DATABASE \`${escaped}\` CHARACTER SET ${charset} COLLATE ${collation};`;
+  }
+}
+
+function syncCreateDbCollations() {
+  const charset = $("createdb-charset")?.value || "utf8mb4";
+  const colSel = $("createdb-collation");
+  if (!colSel) return;
+  const list = CHARSET_COLLATIONS[charset] || CHARSET_COLLATIONS.utf8mb4;
+  colSel.innerHTML = list.map((c) => `<option value="${c}">${c}</option>`).join("");
+  syncCustomSelectsIn($("dlg-create-db"));
+  renderCreateDbPreview();
+}
+
+async function submitCreateDatabase() {
+  const name = ($("createdb-name")?.value || "").trim();
+  const feedback = $("createdb-feedback");
+  if (!name || name.length > 64) {
+    if (feedback) {
+      feedback.textContent = "请输入合法的数据库名称（1 ~ 64 个字符）";
+      feedback.classList.remove("hidden");
+    }
+    $("createdb-name")?.focus();
+    return;
+  }
+  const mode = appState.safetyState?.mode || "Normal";
+  if (mode === "ReadOnly" || mode === "Sandbox") {
+    const safetyBox = $("createdb-safety-box");
+    const safetyMsg = $("createdb-safety-msg");
+    if (safetyMsg) {
+      safetyMsg.textContent =
+        mode === "ReadOnly"
+          ? "当前处于「只读模式」，已拦截 CREATE DATABASE。是否切换至正常模式并创建？"
+          : "当前处于「沙盒模式」，CREATE DATABASE 会触发隐式提交。是否切换至正常模式并创建？";
+    }
+    animateModalHeight($("dlg-create-db"), () => safetyBox?.classList.remove("hidden"));
+    return;
+  }
+
+  const charset = $("createdb-charset")?.value || "utf8mb4";
+  const collation = $("createdb-collation")?.value || "utf8mb4_unicode_ci";
+  const shouldSwitch = Boolean($("createdb-switch")?.checked);
+  const submitBtn = $("btn-createdb-submit");
+  if (submitBtn) submitBtn.disabled = true;
+  feedback?.classList.add("hidden");
+
+  try {
+    const createdName = await api.createDatabase(name, charset, collation);
+    $("dlg-create-db")?.close();
+    hooks.onStatus?.(`已创建数据库 ${createdName}`);
+    hooks.onToast?.(`数据库「${createdName}」创建成功`, "success");
+    await hooks.onRefreshMeta?.();
+    if (shouldSwitch && createDbSwitchCb) {
+      await createDbSwitchCb(createdName);
+    }
+  } catch (e) {
+    if (feedback) {
+      feedback.textContent = String(e);
+      feedback.classList.remove("hidden");
+    }
+  } finally {
+    if (submitBtn) submitBtn.disabled = false;
+  }
+}
+
+function ensureCreateDbHydrated() {
+  if (createDbHydrated) return;
+  createDbHydrated = true;
+  const dlg = hydrateDialogTemplate("dlg-create-db");
+  if (!dlg) return;
+  syncCustomSelectsIn(dlg);
+  $("createdb-name")?.addEventListener("input", renderCreateDbPreview);
+  $("createdb-charset")?.addEventListener("change", syncCreateDbCollations);
+  $("createdb-collation")?.addEventListener("change", renderCreateDbPreview);
+  $("btn-createdb-submit")?.addEventListener("click", submitCreateDatabase);
+  $("btn-createdb-switch-normal")?.addEventListener("click", async () => {
+    const ok = await hooks.onSwitchToNormal?.();
+    if (!ok && appState.safetyState?.mode !== "Normal") return;
+    $("createdb-safety-box")?.classList.add("hidden");
+    await submitCreateDatabase();
+  });
+}
+
+export function openCreateDatabaseDialog({ onSwitchDatabase = null } = {}) {
+  if (!appState.activeConnection) {
+    hooks.onToast?.("请先连接 MySQL 数据库", "warn");
+    return;
+  }
+  createDbSwitchCb = onSwitchDatabase;
+  ensureCreateDbHydrated();
+  if ($("createdb-name")) $("createdb-name").value = "";
+  if ($("createdb-charset")) $("createdb-charset").value = "utf8mb4";
+  syncCreateDbCollations();
+  $("createdb-safety-box")?.classList.add("hidden");
+  $("createdb-feedback")?.classList.add("hidden");
+  const dlg = $("dlg-create-db");
+  if (dlg && !dlg.open) {
+    dlg.showModal();
+    requestAnimationFrame(() => $("createdb-name")?.focus());
+  }
 }

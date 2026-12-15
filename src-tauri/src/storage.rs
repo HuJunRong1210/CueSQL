@@ -111,13 +111,17 @@ pub fn is_protected_file(paths: &AppPaths, target: &Path) -> bool {
         .map(|s| s.to_ascii_lowercase());
     if matches!(
         file_name.as_deref(),
-        Some("connections.json") | Some(".master.key")
+        Some("connections.json") | Some(".master.key") | Some("mistakes.json")
     ) {
         return true;
     }
 
     let canon_target = dunce::canonicalize(target).unwrap_or_else(|_| target.to_path_buf());
-    for protected_path in [&paths.connections_file, &paths.master_key_file] {
+    for protected_path in [
+        &paths.connections_file,
+        &paths.master_key_file,
+        &paths.mistakes_file,
+    ] {
         let canon_protected =
             dunce::canonicalize(protected_path).unwrap_or_else(|_| protected_path.to_path_buf());
         if canon_target == canon_protected {
@@ -191,7 +195,12 @@ fn collect_temp_targets(paths: &AppPaths) -> Vec<PathBuf> {
 
         if matches!(
             name.as_str(),
-            "wv" | "history" | "settings.json" | "completion_habits.json" | "snippets.json" | ".pending_cache_clean"
+            "wv" | "history"
+                | "settings.json"
+                | "completion_habits.json"
+                | "snippets.json"
+                | "mistakes.json"
+                | ".pending_cache_clean"
         ) {
             continue;
         }
@@ -605,6 +614,130 @@ pub async fn clean_storage_category(
     clean_non_settings_category(&paths, &category_id)
 }
 
+pub const MAX_SQL_MISTAKES: usize = 250;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SqlMistakeEntry {
+    pub key: String,
+    #[serde(default)]
+    pub category: String,
+    #[serde(default)]
+    pub code: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub count: u64,
+    #[serde(default)]
+    pub last_at: i64,
+    #[serde(default)]
+    pub sql_preview: String,
+    #[serde(default)]
+    pub reason: String,
+    #[serde(default)]
+    pub fix: String,
+    #[serde(default)]
+    pub samples: Vec<String>,
+}
+
+pub fn normalize_and_prune_mistakes(entries: Vec<SqlMistakeEntry>) -> Vec<SqlMistakeEntry> {
+    let mut by_key: std::collections::HashMap<String, SqlMistakeEntry> =
+        std::collections::HashMap::new();
+    for entry in entries {
+        if entry.key.trim().is_empty() {
+            continue;
+        }
+        match by_key.get_mut(&entry.key) {
+            Some(existing) => {
+                existing.count = existing.count.saturating_add(entry.count.max(1));
+                if entry.last_at >= existing.last_at {
+                    existing.last_at = entry.last_at;
+                    if !entry.title.is_empty() {
+                        existing.title = entry.title;
+                    }
+                    if !entry.reason.is_empty() {
+                        existing.reason = entry.reason;
+                    }
+                    if !entry.fix.is_empty() {
+                        existing.fix = entry.fix;
+                    }
+                    if !entry.sql_preview.is_empty() {
+                        existing.sql_preview = entry.sql_preview;
+                    }
+                }
+                for sample in entry.samples {
+                    if !sample.is_empty() && !existing.samples.contains(&sample) {
+                        existing.samples.push(sample);
+                    }
+                }
+                existing.samples.truncate(3);
+            }
+            None => {
+                let mut item = entry;
+                if item.count == 0 {
+                    item.count = 1;
+                }
+                item.samples.truncate(3);
+                by_key.insert(item.key.clone(), item);
+            }
+        }
+    }
+
+    let mut list: Vec<SqlMistakeEntry> = by_key.into_values().collect();
+    list.sort_by(|a, b| {
+        b.last_at
+            .cmp(&a.last_at)
+            .then_with(|| b.count.cmp(&a.count))
+            .then_with(|| a.key.cmp(&b.key))
+    });
+    list.truncate(MAX_SQL_MISTAKES);
+    list
+}
+
+pub fn read_mistakes_file(path: &Path) -> Result<Vec<SqlMistakeEntry>, String> {
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+    let raw = fs::read_to_string(path)
+        .map_err(|e| format!("读取错题本文件失败（{}）：{}", path.display(), e))?;
+    if raw.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    let parsed: Vec<SqlMistakeEntry> = serde_json::from_str(&raw)
+        .map_err(|e| format!("解析错题本文件失败（{}）：{}", path.display(), e))?;
+    Ok(normalize_and_prune_mistakes(parsed))
+}
+
+pub fn write_mistakes_file(
+    path: &Path,
+    entries: Vec<SqlMistakeEntry>,
+) -> Result<Vec<SqlMistakeEntry>, String> {
+    let pruned = normalize_and_prune_mistakes(entries);
+    let json = serde_json::to_vec_pretty(&pruned)
+        .map_err(|e| format!("序列化错题本数据失败：{}", e))?;
+    crate::paths::atomic_write_bytes(path, &json)?;
+    Ok(pruned)
+}
+
+#[tauri::command]
+pub async fn load_sql_mistakes(paths: State<'_, AppPaths>) -> Result<Vec<SqlMistakeEntry>, String> {
+    read_mistakes_file(&paths.mistakes_file)
+}
+
+#[tauri::command]
+pub async fn save_sql_mistakes(
+    paths: State<'_, AppPaths>,
+    entries: Vec<SqlMistakeEntry>,
+) -> Result<Vec<SqlMistakeEntry>, String> {
+    write_mistakes_file(&paths.mistakes_file, entries)
+}
+
+#[tauri::command]
+pub async fn clear_sql_mistakes(paths: State<'_, AppPaths>) -> Result<(), String> {
+    write_mistakes_file(&paths.mistakes_file, Vec::new())?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -737,6 +870,55 @@ mod tests {
         // 指纹变更时再次清理
         sync_ui_asset_cache(&paths, "stamp-v3-2");
         assert!(!http_cache.join("f_fresh").exists());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_mistakes_atomic_write_prune_250_and_protection() {
+        let root = temp_root("mistakes");
+        let paths = AppPaths::build_from_root(root.clone(), "data").unwrap();
+        paths.ensure_writable().unwrap();
+
+        let mut entries = Vec::new();
+        for i in 0..270 {
+            entries.push(SqlMistakeEntry {
+                key: format!("syntax:{}", i),
+                category: "SQL 语法错误".to_string(),
+                code: "1064".to_string(),
+                title: format!("错误 {}", i),
+                count: (i % 5 + 1) as u64,
+                last_at: 1_700_000_000_000 + i as i64,
+                sql_preview: format!("SELECT {}", i),
+                reason: "语法有误".to_string(),
+                fix: "修正语法".to_string(),
+                samples: vec![format!("SELECT {}", i)],
+            });
+        }
+        // 重复 key 合并累计次数
+        entries.push(SqlMistakeEntry {
+            key: "syntax:269".to_string(),
+            category: "SQL 语法错误".to_string(),
+            code: "1064".to_string(),
+            title: "错误 269".to_string(),
+            count: 3,
+            last_at: 1_700_000_000_999,
+            sql_preview: "SELECT 269".to_string(),
+            reason: "语法有误".to_string(),
+            fix: "修正语法".to_string(),
+            samples: vec!["SELECT 269b".to_string()],
+        });
+
+        let saved = write_mistakes_file(&paths.mistakes_file, entries).unwrap();
+        assert_eq!(saved.len(), MAX_SQL_MISTAKES);
+        assert_eq!(saved[0].key, "syntax:269");
+        assert_eq!(saved[0].count, 8);
+        let reloaded = read_mistakes_file(&paths.mistakes_file).unwrap();
+        assert_eq!(reloaded.len(), MAX_SQL_MISTAKES);
+
+        assert!(is_protected_file(&paths, &paths.mistakes_file));
+        let _ = clean_non_settings_category(&paths, "temp").unwrap();
+        assert!(paths.mistakes_file.exists());
 
         let _ = fs::remove_dir_all(&root);
     }

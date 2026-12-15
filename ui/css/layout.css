@@ -19,6 +19,49 @@
   -webkit-app-region: drag;
 }
 
+/* 形态 1：顶部悬浮栏底缘 2px 细流光进度条（不定长任务，纯 GPU transform + opacity） */
+.topbar-stream-progress {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 0;
+  height: 2px;
+  pointer-events: none;
+  overflow: hidden;
+  border-radius: var(--radius-pill);
+  opacity: 0;
+  transition: opacity 220ms cubic-bezier(0.25, 1, 0.5, 1);
+}
+
+.topbar-stream-progress.is-active {
+  opacity: 1;
+}
+
+.topbar-stream-bar {
+  display: block;
+  width: 36%;
+  height: 100%;
+  border-radius: var(--radius-pill);
+  background: linear-gradient(90deg, transparent, var(--accent), transparent);
+  transform: translate3d(-110%, 0, 0);
+}
+
+.topbar-stream-progress.is-active .topbar-stream-bar {
+  animation: topbarStreamSlide 1.15s cubic-bezier(0.25, 1, 0.5, 1) infinite;
+}
+
+@keyframes topbarStreamSlide {
+  0% {
+    transform: translate3d(-110%, 0, 0) scaleX(0.75);
+  }
+  50% {
+    transform: translate3d(125%, 0, 0) scaleX(1.15);
+  }
+  100% {
+    transform: translate3d(290%, 0, 0) scaleX(0.75);
+  }
+}
+
 .toolbar button,
 .toolbar input,
 .toolbar select,
@@ -191,20 +234,20 @@
   padding-left: calc(var(--workbench-gap) + 62px);
 }
 
-:root:not([data-dock-position="left"])[data-sidebar-collapsed="true"] .workspace {
-  padding-left: calc(var(--workbench-gap) + 36px);
+:root:not([data-dock-position="left"]) .workspace {
+  padding-left: calc(var(--workbench-gap) + 44px);
 }
 
-/* 方案 A：底部/顶栏模式下侧栏收起时的左侧 36px 微通道悬浮展开钮 */
+/* 左侧固定微通道 + 原位 < / > 双态胶囊开关（bottom / top 模式常驻） */
 .sidebar-micro-expand {
   position: absolute;
   left: var(--workbench-gap);
   top: calc(var(--workbench-gap) + 4px);
   z-index: 44;
-  width: 28px;
+  width: 32px;
   height: 36px;
   padding: 0;
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius-md);
   border: 1px solid var(--control-outline);
   background: var(--surface-l1);
   color: var(--text-muted);
@@ -213,7 +256,16 @@
   justify-content: center;
   cursor: pointer;
   box-shadow: var(--shadow-flyout);
-  transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease, transform var(--dur-fast) ease;
+  transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease;
+}
+
+.sidebar-micro-expand .toolbar-svg {
+  transition: transform var(--dur-base, 260ms) var(--ease-out, cubic-bezier(0.25, 1, 0.5, 1));
+  transform: rotate(0deg);
+}
+
+:root[data-sidebar-collapsed="false"] .sidebar-micro-expand .toolbar-svg {
+  transform: rotate(180deg);
 }
 
 .sidebar-micro-expand:hover {
@@ -221,20 +273,25 @@
   background: var(--surface-card);
 }
 
-:root:not([data-dock-position="left"])[data-sidebar-collapsed="true"] .sidebar-micro-expand {
+:root:not([data-dock-position="left"]) .sidebar-micro-expand {
   display: inline-flex;
 }
 
-:root[data-dock-position="left"] .sidebar-micro-expand {
+:root[data-dock-position="left"] .sidebar-micro-expand:not(.is-dock-exiting) {
   display: none !important;
 }
 
-/* 方案 A：默认悬浮抽屉 + 图钉固定静态停靠（left Dock 下避让左 Dock 62px 通道） */
+.sidebar-micro-expand.is-dock-exiting {
+  display: inline-flex;
+  pointer-events: none;
+}
+
+/* 方案 A：浮动抽屉左/上/下外廓与背后工作区面板卡片圆角严丝合缝对齐 */
 .sidebar {
   position: absolute;
   top: var(--workbench-gap);
   bottom: var(--workbench-gap);
-  left: var(--workbench-gap);
+  left: calc(var(--workbench-gap) + 44px);
   z-index: 45;
   width: var(--sidebar-width, 272px);
   min-width: 170px;
@@ -298,7 +355,7 @@
 }
 
 :root[data-perf-tier="liquid"] .sidebar {
-  border-radius: var(--radius-xl);
+  border-radius: var(--radius-panel);
   border: 1px solid var(--glass-border);
   background: var(--glass-bg);
   box-shadow: var(--glass-shadow), inset 0 1px 0 var(--glass-specular);
@@ -389,7 +446,7 @@
   padding: 0 1.625rem 0 0.5625rem;
   border: 1px solid var(--border);
   border-bottom-color: var(--border-strong);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
   background: var(--surface-card);
   color: var(--text);
   font-size: 0.75rem;
@@ -430,7 +487,7 @@
 .tree-table-row {
   position: relative;
   padding: var(--density-tree-pad-y) 0.4375rem var(--density-tree-pad-y) 0.625rem;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
   cursor: pointer;
   display: flex;
   align-items: center;
@@ -1118,13 +1175,23 @@
     position: absolute;
     top: var(--workbench-gap);
     bottom: var(--workbench-gap);
-    left: var(--workbench-gap);
+    left: calc(var(--workbench-gap) + 44px);
     z-index: 45;
     margin-right: 0;
     width: min(82vw, 310px) !important;
     max-width: min(82vw, 310px);
     border-radius: var(--radius-panel);
     box-shadow: var(--shadow-flyout);
+  }
+
+  :root[data-dock-position="bottom"] .sidebar:not(.hidden),
+  :root[data-dock-position="bottom"][data-sidebar-pinned="true"] .sidebar:not(.hidden) {
+    bottom: calc(var(--workbench-gap) + 58px);
+  }
+
+  :root[data-dock-position="left"] .sidebar:not(.hidden),
+  :root[data-dock-position="left"][data-sidebar-pinned="true"] .sidebar:not(.hidden) {
+    left: calc(var(--workbench-gap) + 62px);
   }
 
   .resizer-v {
@@ -1166,6 +1233,19 @@
 @media (max-width: 760px) {
   .toolbar-center-notice {
     display: none;
+  }
+
+  :root:not([data-dock-position="left"]) .workspace {
+    padding-left: calc(var(--workbench-gap) + 36px);
+  }
+
+  .sidebar-micro-expand {
+    width: 28px;
+  }
+
+  :root:not([data-dock-position="left"]) .sidebar:not(.hidden),
+  :root:not([data-dock-position="left"])[data-sidebar-pinned="true"] .sidebar:not(.hidden) {
+    left: calc(var(--workbench-gap) + 36px);
   }
 }
 

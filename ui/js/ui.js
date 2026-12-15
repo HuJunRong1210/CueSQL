@@ -22,10 +22,15 @@ import {
   openSettingsDialog,
   applyVisualSettings,
   resolveIsDark,
+  normalizeThemeKey,
+  resolveEffectiveTheme,
   THEME_LABELS,
+  THEME_GRADIENT_PRESETS,
   APPEARANCE_RECIPES,
   applyAppearanceRecipe,
   initRangeFillSync,
+  getEyeCarePrevTheme,
+  setEyeCarePrevTheme,
 } from "./settings.js";
 import { CHEATSHEET_CATEGORIES, filterCheatsheet } from "./cheatsheet.js";
 import { initOnboarding, openOnboardingDialog } from "./onboarding.js";
@@ -52,6 +57,7 @@ import {
   captureInterruptedState,
   hasActiveMotion,
   bumpChannelToken,
+  isChannelTokenCurrent,
   preemptChannelClones,
   trackChannelClone,
   stripCloneGlass,
@@ -78,7 +84,15 @@ import {
   openSqlImportDialog,
   openMockDataDialog,
   openExportDataDialog,
+  openCreateDatabaseDialog,
+  updateDeterminateProgress,
 } from "./modals-v3.js";
+
+import { createNoticeShortcutsModule } from "./notice-shortcuts.js";
+import { createSidebarTreeModule } from "./sidebar-tree.js";
+import { createTabsModule } from "./tabs.js";
+import { createResultGridModule } from "./result-grid.js";
+import { createQueryRunnerModule } from "./query-runner.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -95,6 +109,120 @@ let metadataLoadTimer = null;
 let editingTabId = null;
 let sidebarToggleSeq = 0;
 let sidebarLastExpandedWidth = 260;
+
+const uiCtx = {
+  get expandedDbs() { return expandedDbs; },
+  set expandedDbs(v) { expandedDbs = v; },
+  get expandedTables() { return expandedTables; },
+  set expandedTables(v) { expandedTables = v; },
+  get loadingDbs() { return loadingDbs; },
+  set loadingDbs(v) { loadingDbs = v; },
+  get loadingTables() { return loadingTables; },
+  set loadingTables(v) { loadingTables = v; },
+  get selectedTreeKey() { return selectedTreeKey; },
+  set selectedTreeKey(v) { selectedTreeKey = v; },
+  get treeFilterText() { return treeFilterText; },
+  set treeFilterText(v) { treeFilterText = v; },
+  get activeWorkbenchView() { return activeWorkbenchView; },
+  set activeWorkbenchView(v) { activeWorkbenchView = v; },
+  get activeDangerCallback() { return activeDangerCallback; },
+  set activeDangerCallback(v) { activeDangerCallback = v; },
+  get isLoadingMetadata() { return isLoadingMetadata; },
+  set isLoadingMetadata(v) { isLoadingMetadata = v; },
+  get metadataLoadTimer() { return metadataLoadTimer; },
+  set metadataLoadTimer(v) { metadataLoadTimer = v; },
+  get editingTabId() { return editingTabId; },
+  set editingTabId(v) { editingTabId = v; },
+  get sidebarToggleSeq() { return sidebarToggleSeq; },
+  set sidebarToggleSeq(v) { sidebarToggleSeq = v; },
+  get sidebarLastExpandedWidth() { return sidebarLastExpandedWidth; },
+  set sidebarLastExpandedWidth(v) { sidebarLastExpandedWidth = v; },
+  get isNativeTextOrSelectControl() { return isNativeTextOrSelectControl; },
+  get bindKeyboardActivatable() { return bindKeyboardActivatable; },
+  get syncDockActiveIndicators() { return syncDockActiveIndicators; },
+  get setSidebarWidth() { return setSidebarWidth; },
+  get closeSidebarOverlay() { return closeSidebarOverlay; },
+  get toggleSidebarVisibility() { return toggleSidebarVisibility; },
+  get syncSafetyHooksToViews() { return syncSafetyHooksToViews; },
+  get syncRunMenuState() { return syncRunMenuState; },
+  get updateRunButtonUI() { return updateRunButtonUI; },
+  get syncModeButtonsDisabled() { return syncModeButtonsDisabled; },
+  get syncModeSegmentedThumb() { return syncModeSegmentedThumb; },
+  get updateSafetyUI() { return updateSafetyUI; },
+  get updateConnectionUI() { return updateConnectionUI; },
+  get renderDatabaseSelector() { return renderDatabaseSelector; },
+  get positionMenuSafely() { return positionMenuSafely; },
+  get hidePopoverDom() { return hidePopoverDom; },
+  get hidePopoverSafe() { return hidePopoverSafe; },
+  get hideAllContextMenus() { return hideAllContextMenus; },
+  get openInputEditContextMenu() { return openInputEditContextMenu; },
+  get handleRefreshApp() { return handleRefreshApp; },
+  get openEditorContextMenu() { return openEditorContextMenu; },
+  get openSandboxDiffDialog() { return openSandboxDiffDialog; },
+  get refreshSandboxDiff() { return refreshSandboxDiff; },
+  get commitSandboxFromDiff() { return commitSandboxFromDiff; },
+  get openHelpDialog() { return openHelpDialog; },
+  get handleDroppedFiles() { return handleDroppedFiles; },
+  get persistSettingsLatestWins() { return persistSettingsLatestWins; },
+  get flushSettingsPersist() { return flushSettingsPersist; },
+  get updateAppearanceAndPersist() { return updateAppearanceAndPersist; },
+  get selectAppearancePolarity() { return selectAppearancePolarity; },
+  get syncSidebarMicroButton() { return syncSidebarMicroButton; },
+  get toggleEyeCareMode() { return toggleEyeCareMode; },
+  get setPerfTierAndSave() { return setPerfTierAndSave; },
+  get setDockPositionAndSave() { return setDockPositionAndSave; },
+  get toggleDarkPreferredTheme() { return toggleDarkPreferredTheme; },
+  get adjustUiScale() { return adjustUiScale; },
+  get handleModeSwitch() { return handleModeSwitch; },
+  get handleDisconnectFlow() { return handleDisconnectFlow; },
+  get handleSafeExitFlow() { return handleSafeExitFlow; },
+  get openCloseActionDialog() { return openCloseActionDialog; },
+  get handleWindowCloseRequest() { return handleWindowCloseRequest; },
+  get switchDatabase() { return switchDatabase; },
+  get openConnectionsDialog() { return openConnectionsDialog; },
+  get refreshConnectionList() { return refreshConnectionList; },
+  get openHistoryDialog() { return openHistoryDialog; },
+  get toggleHistoryPopover() { return toggleHistoryPopover; },
+  get handleEnvCheck() { return handleEnvCheck; },
+  get beginTopbarProgress() { return beginTopbarProgress; },
+  get endTopbarProgress() { return endTopbarProgress; },
+  get activeDangerTarget() { return activeDangerTarget; },
+  set activeDangerTarget(v) { activeDangerTarget = v; },
+  get activeDirtyCallback() { return activeDirtyCallback; },
+  set activeDirtyCallback(v) { activeDirtyCallback = v; },
+  get paletteIndex() { return paletteIndex; },
+  set paletteIndex(v) { paletteIndex = v; },
+  get filteredPaletteActions() { return filteredPaletteActions; },
+  set filteredPaletteActions(v) { filteredPaletteActions = v; },
+  get paletteLastRenderKey() { return paletteLastRenderKey; },
+  set paletteLastRenderKey(v) { paletteLastRenderKey = v; },
+};
+
+const {
+  pulseNoticeGlow, crossSlideNoticeText, applyNoticeText, clearCenterNotice, showFluentToast, showMessageDialog, setStatus, escapeHtml,
+  resolvePaletteContextTarget, getPaletteActions, renderPaletteList, openCommandPalette, closeCommandPalette,
+} = Object.assign(uiCtx, createNoticeShortcutsModule(uiCtx));
+
+const {
+  beginMetadataLoading, finishMetadataLoading, refreshSchemaMetadata, consumePendingTreeSnapshot,
+  focusTreeItemByKey, focusAdjacentTreeItem, focusEdgeTreeItem, filterLoadedTreeDatabases, getTreeHooks,
+  openTableDataTab, openTableDesignTab, openErDiagramTab, lazyExpandDatabase, lazyExpandTable, buildCrudTemplateSql, openDynamicTreeContextMenu, renderSchemaTree,
+} = Object.assign(uiCtx, createSidebarTreeModule(uiCtx));
+
+const {
+  openTabContextMenu, getTabIconSvg, startTabRename, triggerTabEnterMotion, renderTabs, switchTab, addNewTab, closeTab,
+} = Object.assign(uiCtx, createTabsModule(uiCtx));
+
+const {
+  getProcessedRows, pickRandomEmptyTips, renderEmptyTipsInto, renderResult, ensureResultTableDelegation, buildResultRowElement, renderResultVirtualWindow, copyResultAs,
+} = Object.assign(uiCtx, createResultGridModule(uiCtx));
+
+const {
+  openErrorDoctorDialog, applyFixAndRerun, handleFormatSql, handleExplainSql, openSqlPlainDialog,
+  initSqlMistakesStore, loadSqlMistakes, saveSqlMistakes, categorizeSqlMistake, recordSqlMistake, formatMistakeTime, renderMistakeBook, switchSummaryTab, clearSqlMistakesLocal, openLearningSummaryDialog,
+  openDirtyDecisionDialog, getDangerConfirmVerb, runOrStopSql,
+} = Object.assign(uiCtx, createQueryRunnerModule(uiCtx));
+
 
 function isNativeTextOrSelectControl(target) {
   if (!target || !(target instanceof Element)) return false;
@@ -113,48 +241,6 @@ function bindKeyboardActivatable(el, onActivate) {
   });
 }
 
-function beginMetadataLoading() {
-  isLoadingMetadata = true;
-  if (metadataLoadTimer) clearTimeout(metadataLoadTimer);
-  metadataLoadTimer = setTimeout(() => {
-    if (isLoadingMetadata) {
-      isLoadingMetadata = false;
-      renderSchemaTree();
-    }
-  }, 10000);
-}
-
-function finishMetadataLoading() {
-  isLoadingMetadata = false;
-  if (metadataLoadTimer) {
-    clearTimeout(metadataLoadTimer);
-    metadataLoadTimer = null;
-  }
-}
-
-let pendingTreeSnapshot = null;
-
-async function refreshSchemaMetadata() {
-  if (!appState.activeConnection) return;
-  const treeEl = $("schema-tree");
-  pendingTreeSnapshot = {
-    expandedDbs: new Set(expandedDbs),
-    expandedTables: new Set(expandedTables),
-    selectedKey: selectedTreeKey,
-    scrollTop: treeEl ? treeEl.scrollTop : 0,
-  };
-  beginMetadataLoading();
-  renderSchemaTree();
-  setStatus("正在刷新元数据...");
-  try {
-    await api.refreshMetadata();
-  } catch (e) {
-    pendingTreeSnapshot = null;
-    finishMetadataLoading();
-    renderSchemaTree();
-    showMessageDialog("刷新元数据失败", String(e));
-  }
-}
 
 let activeErrorDoctorState = null;
 let activeDangerTarget = null;
@@ -167,8 +253,10 @@ let paletteLastRenderKey = null;
 let helpActiveCategory = "all";
 let helpLastRenderKey = null;
 let toastTimer = null;
-let lastIdleStatusText = "就绪";
 let lastShownExecMode = null;
+let mistakesClearArmed = false;
+let mistakesClearTimer = null;
+let modeSwitchSeq = 0;
 
 function syncDockActiveIndicators() {
   const activeKeys = {
@@ -178,7 +266,7 @@ function syncDockActiveIndicators() {
     "cmd-palette": Boolean($("dlg-command-palette")?.open),
     help: Boolean($("dlg-help")?.open),
     settings: Boolean($("dlg-settings")?.open),
-    eyeCare: Boolean(appState.settings?.appearance?.eye_care),
+    eyeCare: resolveEffectiveTheme(appState.settings?.appearance?.theme) === "warm-paper",
   };
   syncDockState({ activeKeys });
 }
@@ -197,13 +285,18 @@ function closeSidebarOverlay() {
   toggleSidebarVisibility(false);
 }
 
+let sidebarToggleLockUntil = 0;
+
 function toggleSidebarVisibility(forceOpen = null) {
   const sidebar = $("sidebar");
   if (!sidebar) return;
+  const now = performance.now();
+  if (forceOpen === null && now < sidebarToggleLockUntil) return;
   const toggleSeq = ++sidebarToggleSeq;
   const isCollapsedNow = sidebar.classList.contains("hidden");
   const shouldOpen = forceOpen === null ? isCollapsedNow : Boolean(forceOpen);
   if (shouldOpen === !isCollapsedNow) return;
+  sidebarToggleLockUntil = now + 120;
 
   const targetW = Math.max(170, Math.min(520, sidebarLastExpandedWidth || 272));
   const curStyle = captureInterruptedState(sidebar);
@@ -214,6 +307,7 @@ function toggleSidebarVisibility(forceOpen = null) {
     setSidebarWidth(targetW);
     sidebar.classList.remove("hidden");
     document.documentElement.setAttribute("data-sidebar-collapsed", "false");
+    syncSidebarMicroButton(false);
     sidebar.style.visibility = "visible";
     sidebar.style.pointerEvents = "auto";
     syncDockActiveIndicators();
@@ -256,6 +350,7 @@ function toggleSidebarVisibility(forceOpen = null) {
   if (measuredW >= 170) sidebarLastExpandedWidth = measuredW;
   sidebar.classList.add("hidden");
   document.documentElement.setAttribute("data-sidebar-collapsed", "true");
+  syncSidebarMicroButton(true);
   syncDockActiveIndicators();
   if (shouldSkipMotion()) {
     sidebar.style.removeProperty("transform");
@@ -326,202 +421,9 @@ function syncSafetyHooksToViews() {
   activeWorkbenchView?.update?.();
 }
 
-let noticeTextSeq = 0;
-let noticeRafId = 0;
-let noticePendingText = null;
-
-function pulseNoticeGlow(kind = "info") {
-  const pill = $("center-notice-pill");
-  const glow = $("center-notice-glow");
-  if (!pill || !glow) return;
-  const color =
-    kind === "success"
-      ? "var(--sandbox-text)"
-      : kind === "error"
-        ? "var(--danger)"
-        : kind === "warn"
-          ? "var(--warn-text)"
-          : "var(--accent)";
-  pill.style.setProperty("--notice-glow", color);
-  // 同状态反馈类动效：取消旧实例后从第 0 帧干净重播，绝不叠加并行实例
-  interruptAndReplay(
-    "notice:glow",
-    glow,
-    [{ opacity: 0 }, { opacity: 0.72, offset: 0.34 }, { opacity: 0 }],
-    {
-      channel: "notice",
-      replayFrom: "start",
-      duration: 420,
-      easing: "cubic-bezier(0.25, 1, 0.5, 1)",
-      fill: "none",
-    }
-  );
-}
-
-/**
- * 通知更新与主操作彻底异步解耦：点击帧只做纯 GPU 切换，
- * 文本换装与几何测量统一调度到 rAF，且读在写前、新宽度测量隔离到下一帧。
- */
-function crossSlideNoticeText(text) {
-  noticePendingText = String(text || "就绪");
-  if (noticeRafId) return;
-  noticeRafId = requestAnimationFrame(() => {
-    noticeRafId = 0;
-    const nextText = noticePendingText;
-    noticePendingText = null;
-    if (nextText != null) applyNoticeText(nextText);
-  });
-}
-
-function applyNoticeText(nextText) {
-  const pill = $("center-notice-pill");
-  const slot = pill?.querySelector(".center-notice-text-slot");
-  if (!pill || !slot) return;
-
-  // 强制同步移除任何残留离场行，保证容器中至多 1 个在场行 + 1 个离场行
-  cancelMotion("notice:text-out");
-  cancelMotion("notice:text-in");
-  slot.querySelectorAll('[data-exiting="true"]').forEach((node) => node.remove());
-
-  const prevLine = slot.querySelector(".center-notice-text");
-  if (prevLine && prevLine.textContent === nextText) {
-    prevLine.title = nextText;
-    pill.title = nextText;
-    return;
-  }
-
-  const seq = ++noticeTextSeq;
-  if (prevLine) {
-    prevLine.removeAttribute("id");
-    prevLine.dataset.exiting = "true";
-    prevLine.setAttribute("aria-hidden", "true");
-  }
-
-  const nextLine = document.createElement("span");
-  nextLine.id = "status-message";
-  nextLine.className = "center-notice-text";
-  nextLine.textContent = nextText;
-  nextLine.title = nextText;
-  pill.title = nextText;
-  slot.appendChild(nextLine);
-
-  if (shouldSkipMotion()) {
-    prevLine?.remove();
-    return;
-  }
-
-  if (prevLine) {
-    const outAnim = runMotion(
-      "notice:text-out",
-      prevLine,
-      [
-        { opacity: 1, transform: "translate3d(0, 0, 0)" },
-        { opacity: 0, transform: "translate3d(0, -8px, 0)" },
-      ],
-      {
-        channel: "notice",
-        duration: 260,
-        easing: "cubic-bezier(0.25, 1, 0.5, 1)",
-        fill: "none",
-      }
-    );
-    const cleanupPrev = () => {
-      if (prevLine.isConnected) prevLine.remove();
-    };
-    if (outAnim) {
-      outAnim.onfinish = cleanupPrev;
-      outAnim.oncancel = cleanupPrev;
-    } else {
-      cleanupPrev();
-    }
-  }
-
-  nextLine.style.opacity = "0";
-  nextLine.style.transform = "translate3d(0, 8px, 0)";
-  interruptAndReplay(
-    "notice:text-in",
-    nextLine,
-    [
-      { opacity: 0, transform: "translate3d(0, 8px, 0)" },
-      { opacity: 1, transform: "translate3d(0, 0, 0)" },
-    ],
-    {
-      channel: "notice",
-      duration: 260,
-      easing: "cubic-bezier(0.25, 1, 0.5, 1)",
-      onFinish: () => {
-        if (seq === noticeTextSeq && nextLine.isConnected) {
-          nextLine.style.removeProperty("opacity");
-          nextLine.style.removeProperty("transform");
-        }
-      },
-    }
-  );
-}
-
-function clearCenterNotice() {
-  if (toastTimer) {
-    clearTimeout(toastTimer);
-    toastTimer = null;
-  }
-  const pill = $("center-notice-pill");
-  if (pill) {
-    pill.classList.remove("is-notifying", "notice-info", "notice-success", "notice-warn", "notice-error");
-    pill.title = lastIdleStatusText;
-  }
-  crossSlideNoticeText(lastIdleStatusText);
-}
-
-function showFluentToast(text, kind = "info") {
-  const pill = $("center-notice-pill");
-  const msgEl = $("status-message");
-  const message = String(text || "");
-  if (!pill || !msgEl) return;
-
-  const normKind = ["info", "success", "warn", "error"].includes(kind) ? kind : "info";
-  pill.classList.remove("is-notifying", "notice-info", "notice-success", "notice-warn", "notice-error");
-  pill.classList.add("is-notifying", `notice-${normKind}`);
-  crossSlideNoticeText(message);
-  pulseNoticeGlow(normKind);
-
-  if (toastTimer) clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => {
-    clearCenterNotice();
-  }, 3600);
-}
-
-function showMessageDialog(title, text, isError = true) {
-  $("msg-title").textContent = title;
-  const pre = $("msg-pre");
-  pre.textContent = text;
-  pre.classList.toggle("info", !isError);
-  const copyBtn = $("btn-msg-copy");
-  if (copyBtn) {
-    copyBtn.textContent = "复制内容";
-  }
-  $("dlg-message").showModal();
-}
-
-function setStatus(text) {
-  lastIdleStatusText = text || "就绪";
-  const pill = $("center-notice-pill");
-  if (!pill?.classList.contains("is-notifying")) {
-    crossSlideNoticeText(lastIdleStatusText);
-  }
-}
-
-function escapeHtml(s) {
-  return String(s)
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;");
-}
 
 const SVG_PLAY = `<svg class="toolbar-svg" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path d="M5.5 4.2C5.5 3.6 6.16 3.23 6.67 3.55L15.42 9.05C15.9 9.35 15.9 10.05 15.42 10.35L6.67 15.85C6.16 16.17 5.5 15.8 5.5 15.2V4.2Z"/></svg>`;
 const SVG_STOP = `<svg class="toolbar-svg" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><rect x="5" y="5" width="10" height="10" rx="2"/></svg>`;
-const SVG_DB = `<svg class="tree-svg" viewBox="0 0 16 16" fill="none" aria-hidden="true"><ellipse cx="8" cy="4" rx="5" ry="2" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/><path d="M3 4V12C3 13.1 5.24 14 8 14C10.76 14 13 13.1 13 12V4M3 8C3 9.1 5.24 10 8 10C10.76 10 13 9.1 13 8" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
-const SVG_TABLE = `<svg class="tree-svg" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="2.2" y="2.8" width="11.6" height="10.4" rx="1.6" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/><path d="M2.2 6.5H13.8M6.5 6.5V13.2" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
-const SVG_EMPTY_CAT = `<svg class="empty-cat-svg" viewBox="0 0 32 32" fill="none" aria-hidden="true"><path d="M20.5 7.5C18.5 6.3 15.7 5.9 12.8 6.8C8.8 8 6.8 11.8 7 16C7.3 21.3 11.4 24.5 16.5 24.2C19.3 24 21.7 22.6 22.8 20" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/><path d="M13 14.5L12.6 11.2L15.6 13.1H19.4L22.4 11.2L22 14.5C23.1 15.7 23.6 17.3 23 19C22.2 21 19.8 22 17.5 22C15.2 22 12.8 21 12 19C11.4 17.3 11.9 15.7 13 14.5Z" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/><path d="M14.7 16.7C15.1 16.2 15.7 16.2 16.1 16.7M18.9 16.7C19.3 16.2 19.9 16.2 20.3 16.7" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 
 function syncRunMenuState() {
   const menu = $("run-menu");
@@ -646,6 +548,7 @@ function updateSafetyUI(safety) {
     const wasOpen = sandboxBox.classList.contains("is-open");
     const logicalOpen = sandboxBox.getAttribute("aria-hidden") === "false";
     if (open) {
+      sandboxBox.classList.remove("hidden");
       sandboxBox.classList.add("is-open", "is-settled");
       sandboxBox.setAttribute("aria-hidden", "false");
       if (commitBtn) commitBtn.disabled = false;
@@ -655,10 +558,10 @@ function updateSafetyUI(safety) {
           "sandbox:actions",
           sandboxBox,
           [
-            { opacity: 0, transform: "translate3d(4px, 0, 0) scale(0.985)" },
-            { opacity: 1, transform: "translate3d(0, 0, 0) scale(1)" },
+            { opacity: 0, transform: "translate3d(0, -6px, 0)" },
+            { opacity: 1, transform: "translate3d(0, 0, 0)" },
           ],
-          { channel: "runMode", duration: 280 }
+          { channel: "runMode", duration: 280, easing: EASE_STRUCTURAL }
         );
       }
     } else {
@@ -670,6 +573,7 @@ function updateSafetyUI(safety) {
       if (!wasOpen || !logicalOpen) {
         cancelMotion("sandbox:actions");
         sandboxBox.classList.remove("is-open", "is-settled");
+        sandboxBox.classList.add("hidden");
         return;
       }
       // 收起先淡出（布局保持），播完再折叠；中途重开由 interruptAndReplay 从实时透明度折返
@@ -677,15 +581,17 @@ function updateSafetyUI(safety) {
         "sandbox:actions",
         sandboxBox,
         [
-          { opacity: 1, transform: "translate3d(0, 0, 0) scale(1)" },
-          { opacity: 0, transform: "translate3d(4px, 0, 0) scale(0.985)" },
+          { opacity: 1, transform: "translate3d(0, 0, 0)" },
+          { opacity: 0, transform: "translate3d(0, -6px, 0)" },
         ],
         {
           channel: "runMode",
           duration: 260,
+          easing: EASE_STRUCTURAL,
           onFinish: (aborted) => {
             if (!aborted && sandboxBox.getAttribute("aria-hidden") === "true") {
               sandboxBox.classList.remove("is-open", "is-settled");
+              sandboxBox.classList.add("hidden");
             }
           },
         }
@@ -695,9 +601,9 @@ function updateSafetyUI(safety) {
 
   if (!appState.activeConnection) {
     setSandboxExpanded(false);
-    dirtyBadge.classList.add("hidden");
-    tooltipEl.classList.add("hidden");
-    modeChip.classList.add("hidden");
+    dirtyBadge?.classList.add("hidden");
+    tooltipEl?.classList.add("hidden");
+    modeChip?.classList.add("hidden");
     syncModeButtonsDisabled();
     return;
   }
@@ -762,6 +668,8 @@ function updateConnectionUI() {
     dbSelect.disabled = true;
     syncCustomSelect(dbSelect);
     if (discItem) discItem.disabled = true;
+    const createDbBtn = $("btn-create-db");
+    if (createDbBtn) createDbBtn.disabled = true;
     updateSafetyUI({
       mode: "Normal",
       hasUncommitted: false,
@@ -786,6 +694,8 @@ function updateConnectionUI() {
   dbSelect.disabled = false;
   syncCustomSelect(dbSelect);
   if (discItem) discItem.disabled = false;
+  const createDbBtn = $("btn-create-db");
+  if (createDbBtn) createDbBtn.disabled = false;
   if (conn.safetyState) {
     updateSafetyUI(conn.safetyState);
   }
@@ -807,807 +717,6 @@ function renderDatabaseSelector() {
   syncCustomSelect(dbSelect);
 }
 
-function focusTreeItemByKey(container, treeKey) {
-  if (!treeKey) return;
-  const target = container.querySelector(`[data-tree-key="${CSS.escape(treeKey)}"]`);
-  if (target) {
-    target.focus();
-    target.scrollIntoView({ block: "nearest" });
-  }
-}
-
-function focusAdjacentTreeItem(container, currentKey, delta) {
-  const items = Array.from(container.querySelectorAll('[role="treeitem"]'));
-  if (!items.length) return;
-  const idx = items.findIndex((el) => el.dataset.treeKey === currentKey);
-  if (idx < 0) {
-    const fallback = delta >= 0 ? items[0] : items[items.length - 1];
-    fallback?.focus();
-    fallback?.scrollIntoView({ block: "nearest" });
-    return;
-  }
-  const next = items[Math.min(items.length - 1, Math.max(0, idx + delta))];
-  if (next) {
-    next.focus();
-    next.scrollIntoView({ block: "nearest" });
-  }
-}
-
-function focusEdgeTreeItem(container, edge) {
-  const items = Array.from(container.querySelectorAll('[role="treeitem"]'));
-  if (!items.length) return;
-  const target = edge === "first" ? items[0] : items[items.length - 1];
-  if (target) {
-    target.focus();
-    target.scrollIntoView({ block: "nearest" });
-  }
-}
-
-function filterLoadedTreeDatabases(dbs) {
-  const q = treeFilterText.trim().toLowerCase();
-  if (!q) return dbs;
-  return dbs.filter((db) => {
-    if (db.toLowerCase().includes(q)) return true;
-    const tables = appState.metadata?.tables?.[db] || [];
-    return tables.some((t) => {
-      if (t.toLowerCase().includes(q)) return true;
-      const cols = appState.metadata?.columns?.[`${db}.${t}`] || [];
-      return cols.some((c) => c.name.toLowerCase().includes(q));
-    });
-  });
-}
-
-function getTreeHooks() {
-  return {
-    onStatus: setStatus,
-    onToast: showFluentToast,
-    onMessage: showMessageDialog,
-    onShowCellDetail: (title, text, anchorEl = null) => {
-      openCellPeekPopover({ title, text, anchorEl });
-    },
-    onSafetySync: (s) => updateSafetyUI(s),
-    onDangerConfirm: (message, cb, confirmLabel = "确认执行高危操作") => {
-      activeDangerTarget = null;
-      activeDangerCallback = cb;
-      $("danger-pre").textContent = message;
-      const dangerConfirmBtn = $("btn-danger-confirm");
-      if (dangerConfirmBtn) dangerConfirmBtn.textContent = confirmLabel;
-      $("dlg-danger-confirm").showModal();
-      requestAnimationFrame(() => $("btn-danger-cancel")?.focus());
-    },
-    onErrorDoctor: (diag) => openErrorDoctorDialog(diag, null),
-    onTabsChanged: () => renderTabs(),
-    onOpenTableData: (database, table) => openTableDataTab(database, table),
-    onOpenTableDesign: (database, table, isNew = false) =>
-      openTableDesignTab(database, table, isNew),
-    onOpenExport: (payload) => openExportDataDialog(payload),
-  };
-}
-
-function openTableDataTab(database, table) {
-  const existing = appState.tabs.find(
-    (t) =>
-      t.kind === "table-data" &&
-      t.meta?.database === database &&
-      t.meta?.table === table
-  );
-  if (existing) {
-    switchTab(existing.id);
-    return;
-  }
-  const tab = createTab(`${table}`, "", null, {
-    kind: "table-data",
-    meta: { database, table },
-  });
-  appState.tabs.push(tab);
-  switchTab(tab.id);
-}
-
-function openTableDesignTab(database, table, isNew = false) {
-  if (!isNew) {
-    const existing = appState.tabs.find(
-      (t) =>
-        t.kind === "table-design" &&
-        !t.meta?.isNew &&
-        t.meta?.database === database &&
-        t.meta?.table === table
-    );
-    if (existing) {
-      switchTab(existing.id);
-      return;
-    }
-  }
-  const title = isNew ? `新建表 (${database})` : `设计 · ${table}`;
-  const tab = createTab(title, "", null, {
-    kind: "table-design",
-    meta: { database, table: isNew ? "new_table" : table, isNew },
-  });
-  appState.tabs.push(tab);
-  switchTab(tab.id);
-}
-
-function openErDiagramTab(database, focusTable = null) {
-  const existing = appState.tabs.find(
-    (t) => t.kind === "er-diagram" && t.meta?.database === database
-  );
-  if (existing) {
-    if (focusTable) {
-      existing.viewState.selectedTable = focusTable;
-    }
-    switchTab(existing.id);
-    return;
-  }
-  const tab = createTab(`ER · ${database}`, "", null, {
-    kind: "er-diagram",
-    meta: { database, focusTable },
-  });
-  appState.tabs.push(tab);
-  switchTab(tab.id);
-}
-
-async function lazyExpandDatabase(db) {
-  expandedDbs.add(db);
-  if (!appState.metadata.tables?.[db] && !loadingDbs.has(db)) {
-    loadingDbs.add(db);
-    renderSchemaTree();
-    try {
-      const infos = await api.fetchDatabaseTables(db, false);
-      appState.metadata.tableInfos = appState.metadata.tableInfos || {};
-      appState.metadata.tableInfos[db] = infos;
-      appState.metadata.tables[db] = infos.map((t) => t.name);
-      updateEditorSchema(appState.metadata, appState.activeConnection?.database);
-    } catch (e) {
-      setStatus(`加载库 ${db} 表清单失败: ${e}`);
-    } finally {
-      loadingDbs.delete(db);
-    }
-  }
-  renderSchemaTree();
-}
-
-async function lazyExpandTable(db, table) {
-  const key = `${db}.${table}`;
-  expandedTables.add(key);
-  if (!appState.metadata.columns?.[key] && !loadingTables.has(key)) {
-    loadingTables.add(key);
-    renderSchemaTree();
-    try {
-      const details = await api.fetchTableDetails(db, table, false);
-      appState.metadata.columns[key] = details.columns || [];
-      appState.metadata.indexes = appState.metadata.indexes || {};
-      appState.metadata.indexes[key] = details.indexes || [];
-      appState.metadata.foreignKeys = appState.metadata.foreignKeys || {};
-      appState.metadata.foreignKeys[key] = details.foreignKeys || [];
-      updateEditorSchema(appState.metadata, appState.activeConnection?.database);
-    } catch (e) {
-      setStatus(`加载表 ${key} 结构失败: ${e}`);
-    } finally {
-      loadingTables.delete(key);
-    }
-  }
-  renderSchemaTree();
-}
-
-function buildCrudTemplateSql(database, table, cols) {
-  const dbTbl = `${escapeMysqlIdent(database)}.${escapeMysqlIdent(table)}`;
-  const colNames = (cols || []).map((c) => c.name);
-  const colIdents = colNames.map(escapeMysqlIdent);
-  const nonAuto = (cols || []).filter((c) => !String(c.extra || "").toUpperCase().includes("AUTO_INCREMENT"));
-  const insCols = (nonAuto.length ? nonAuto : cols || []).map((c) => escapeMysqlIdent(c.name));
-  const insVals = insCols.map(() => "?").join(", ");
-  const pkCol = (cols || []).find((c) => c.columnKey === "PRI")?.name || colNames[0] || "id";
-  const setPairs = (nonAuto.length ? nonAuto : cols || [])
-    .slice(0, 4)
-    .map((c) => `${escapeMysqlIdent(c.name)} = ?`)
-    .join(", ");
-
-  return [
-    `-- ${database}.${table} 常用全限定 CRUD 模板`,
-    `SELECT ${colIdents.length ? colIdents.join(", ") : "*"}`,
-    `FROM ${dbTbl}`,
-    `LIMIT 100;`,
-    "",
-    `INSERT INTO ${dbTbl} (${insCols.join(", ")})`,
-    `VALUES (${insVals});`,
-    "",
-    `UPDATE ${dbTbl}`,
-    `SET ${setPairs || `${escapeMysqlIdent(pkCol)} = ?`}`,
-    `WHERE ${escapeMysqlIdent(pkCol)} = ?`,
-    `LIMIT 1;`,
-    "",
-    `DELETE FROM ${dbTbl}`,
-    `WHERE ${escapeMysqlIdent(pkCol)} = ?`,
-    `LIMIT 1;`,
-  ].join("\n");
-}
-
-function openDynamicTreeContextMenu(x, y, target, restoreFocusEl = null) {
-  hideAllContextMenus();
-  const menuEl = $("dynamic-context-menu");
-  if (!menuEl) return;
-  const mode = appState.safetyState?.mode || "Normal";
-  const isReadOnly = mode === "ReadOnly";
-  const isSandbox = mode === "Sandbox";
-
-  let items = [];
-  if (target.kind === "db") {
-    items = [
-      { label: "设为默认数据库", action: "set-default-db", shortcut: "USE" },
-      { label: "新建查询标签页", action: "new-query-db" },
-      { label: "新建数据表…", action: "new-table", disabled: isReadOnly },
-      { label: "查看 ER 关系图", action: "open-er" },
-      { type: "divider" },
-      { label: "导出整个数据库 (SQL / Excel)…", action: "export-db" },
-      { label: "流式导入 .sql 脚本…", action: "import-sql-db" },
-      { label: "刷新该库表清单", action: "refresh-db" },
-      { label: "复制数据库名称", action: "copy-db-name" },
-    ];
-  } else if (target.kind === "table") {
-    const isView = String(target.tableType || "").toUpperCase().includes("VIEW");
-    items = [
-      { label: "打开表数据视图", action: "open-table-data", shortcut: "双击" },
-      { label: "设计表结构", action: "design-table", disabled: isView },
-      { label: "导出单表 (SQL / Excel)…", action: "export-table" },
-      { label: "生成测试数据…", action: "mock-data", disabled: isView || isReadOnly },
-      { type: "divider" },
-      { label: "查看建表语句 (DDL)", action: "show-ddl" },
-      { label: "生成全限定 CRUD SQL", action: "gen-crud" },
-      { label: "在 ER 关系图中定位", action: "open-er-table" },
-      { type: "divider" },
-      { label: "复制表名", action: "copy-table-name" },
-      { label: "复制全限定名 `db`.`table`", action: "copy-fq-name" },
-      { label: "刷新表结构与索引", action: "refresh-table" },
-      { type: "divider" },
-      {
-        label: "清空整表 (TRUNCATE)",
-        action: "truncate-table",
-        danger: true,
-        disabled: isView || isReadOnly || isSandbox,
-        title: isReadOnly || isSandbox ? "仅正常模式允许执行 DDL" : "",
-      },
-      {
-        label: isView ? "删除视图 (DROP VIEW)" : "删除表 (DROP TABLE)",
-        action: "drop-table",
-        danger: true,
-        disabled: isReadOnly || isSandbox,
-        title: isReadOnly || isSandbox ? "仅正常模式允许执行 DDL" : "",
-      },
-    ];
-  } else if (target.kind === "column") {
-    items = [
-      { label: "复制列名", action: "copy-col-name" },
-      { label: "插入列名到编辑器", action: "insert-col-name" },
-      { label: "生成列 SELECT 查询", action: "select-col-query" },
-    ];
-  } else {
-    items = [
-      { label: "新建 SQL 查询标签", action: "new-query" },
-      { label: "刷新数据库列表", action: "refresh-all" },
-      { label: "折叠全部对象节点", action: "collapse-all" },
-      { type: "divider" },
-      { label: "流式导入 .sql 脚本…", action: "import-sql", disabled: isReadOnly },
-      { label: "选择 CSV 导入建表…", action: "import-csv", disabled: isReadOnly },
-    ];
-  }
-
-  sharedContextMenu.mount(menuEl, {
-    x,
-    y,
-    items,
-    restoreFocusEl,
-    onSelect: async (item) => {
-      const act = item.action;
-      if (act === "set-default-db") {
-        await switchDatabase(target.database);
-      } else if (act === "new-query-db") {
-        addNewTab(`查询 · ${target.database}`, `USE ${escapeMysqlIdent(target.database)};\n`);
-      } else if (act === "new-table") {
-        openTableDesignTab(target.database, "new_table", true);
-      } else if (act === "open-er") {
-        openErDiagramTab(target.database);
-      } else if (act === "export-db") {
-        openExportDataDialog({
-          mode: "db-or-table",
-          database: target.database,
-          table: null,
-          defaultFormat: "sql",
-        });
-      } else if (act === "export-table") {
-        openExportDataDialog({
-          mode: "db-or-table",
-          database: target.database,
-          table: target.table,
-          defaultFormat: "sql",
-        });
-      } else if (act === "import-sql-db") {
-        openSqlImportDialog("", target.database);
-      } else if (act === "refresh-db") {
-        const infos = await api.fetchDatabaseTables(target.database, true);
-        appState.metadata.tableInfos = appState.metadata.tableInfos || {};
-        appState.metadata.tableInfos[target.database] = infos;
-        appState.metadata.tables[target.database] = infos.map((t) => t.name);
-        expandedDbs.add(target.database);
-        renderSchemaTree();
-        updateEditorSchema(appState.metadata, appState.activeConnection?.database);
-      } else if (act === "copy-db-name") {
-        await navigator.clipboard.writeText(target.database);
-        showFluentToast(`已复制库名：${target.database}`);
-      } else if (act === "open-table-data") {
-        openTableDataTab(target.database, target.table);
-      } else if (act === "design-table") {
-        openTableDesignTab(target.database, target.table, false);
-      } else if (act === "mock-data") {
-        await openMockDataDialog(target.database, target.table);
-      } else if (act === "show-ddl") {
-        try {
-          const ddl = await api.showCreateTable(target.database, target.table);
-          showMessageDialog(`建表语句：${target.database}.${target.table}`, ddl, false);
-        } catch (e) {
-          showMessageDialog("获取建表语句失败", String(e));
-        }
-      } else if (act === "gen-crud") {
-        let cols = appState.metadata.columns?.[`${target.database}.${target.table}`];
-        if (!cols) {
-          try {
-            const det = await api.fetchTableDetails(target.database, target.table, false);
-            cols = det.columns;
-            appState.metadata.columns[`${target.database}.${target.table}`] = cols;
-          } catch {
-            cols = [];
-          }
-        }
-        addNewTab(`CRUD · ${target.table}`, buildCrudTemplateSql(target.database, target.table, cols));
-      } else if (act === "open-er-table") {
-        openErDiagramTab(target.database, target.table);
-      } else if (act === "copy-table-name") {
-        await navigator.clipboard.writeText(target.table);
-        showFluentToast(`已复制表名：${target.table}`);
-      } else if (act === "copy-fq-name") {
-        const fq = `${escapeMysqlIdent(target.database)}.${escapeMysqlIdent(target.table)}`;
-        await navigator.clipboard.writeText(fq);
-        showFluentToast(`已复制：${fq}`);
-      } else if (act === "refresh-table") {
-        const details = await api.fetchTableDetails(target.database, target.table, true);
-        const key = `${target.database}.${target.table}`;
-        appState.metadata.columns[key] = details.columns || [];
-        appState.metadata.indexes[key] = details.indexes || [];
-        renderSchemaTree();
-      } else if (act === "truncate-table" || act === "drop-table") {
-        const isView = String(target.tableType || "").toUpperCase().includes("VIEW");
-        const fq = `${escapeMysqlIdent(target.database)}.${escapeMysqlIdent(target.table)}`;
-        const sql =
-          act === "truncate-table"
-            ? `TRUNCATE TABLE ${fq};`
-            : isView
-            ? `DROP VIEW ${fq};`
-            : `DROP TABLE ${fq};`;
-        const sqlTab = appState.tabs.find((t) => t.kind === "sql") || appState.tabs[0];
-        if (sqlTab) switchTab(sqlTab.id);
-        await runOrStopSql(false, { sql, from: 0, to: 0, startLine: null });
-        if (act === "drop-table") {
-          const infos = await api.fetchDatabaseTables(target.database, true).catch(() => null);
-          if (infos) {
-            appState.metadata.tableInfos[target.database] = infos;
-            appState.metadata.tables[target.database] = infos.map((t) => t.name);
-            renderSchemaTree();
-          }
-        }
-      } else if (act === "copy-col-name") {
-        await navigator.clipboard.writeText(target.column);
-        showFluentToast(`已复制列名：${target.column}`);
-      } else if (act === "insert-col-name") {
-        insertTextAtCursor(escapeMysqlIdent(target.column));
-      } else if (act === "select-col-query") {
-        const q = `SELECT ${escapeMysqlIdent(target.column)} FROM ${escapeMysqlIdent(target.database)}.${escapeMysqlIdent(target.table)} LIMIT 100;`;
-        addNewTab(`查询 · ${target.table}.${target.column}`, q);
-      } else if (act === "new-query") {
-        addNewTab();
-      } else if (act === "refresh-all") {
-        await refreshSchemaMetadata();
-      } else if (act === "collapse-all") {
-        expandedDbs.clear();
-        expandedTables.clear();
-        renderSchemaTree();
-      } else if (act === "import-sql") {
-        openSqlImportDialog();
-      } else if (act === "import-csv") {
-        const csvPath = await api.pickLocalFile("选择要导入建表的 CSV 文件", "CSV 文件", ["csv"]).catch(() => null);
-        if (csvPath) await handleDroppedFiles([csvPath]);
-      }
-    },
-  });
-}
-
-function openTabContextMenu(x, y, tabId) {
-  hideAllContextMenus();
-  const menuEl = $("dynamic-context-menu");
-  if (!menuEl) return;
-  const idx = appState.tabs.findIndex((t) => t.id === tabId);
-  if (idx < 0) return;
-  const hasRight = idx < appState.tabs.length - 1;
-  const hasOthers = appState.tabs.length > 1;
-  const tab = appState.tabs[idx];
-
-  sharedContextMenu.mount(menuEl, {
-    x,
-    y,
-    items: [
-      { label: "重命名标签", action: "rename" },
-      { type: "divider" },
-      {
-        label: "关闭当前标签",
-        action: "close-current",
-        disabled: appState.tabs.length === 1 && tab.kind === "sql",
-      },
-      { label: "关闭其他标签", action: "close-others", disabled: !hasOthers },
-      { label: "关闭右侧标签", action: "close-right", disabled: !hasRight },
-      { type: "divider" },
-      { label: "关闭全部标签", action: "close-all" },
-    ],
-    onSelect: (item) => {
-      if (item.action === "rename") {
-        startTabRename(tabId);
-      } else if (item.action === "close-current") {
-        closeTab(tabId);
-      } else if (item.action === "close-others") {
-        appState.tabs = [tab];
-        switchTab(tab.id);
-      } else if (item.action === "close-right") {
-        appState.tabs = appState.tabs.slice(0, idx + 1);
-        if (!appState.tabs.some((t) => t.id === appState.activeTabId)) {
-          switchTab(tab.id);
-        } else {
-          renderTabs();
-        }
-      } else if (item.action === "close-all") {
-        const blank = createTab("查询 1", "");
-        appState.tabs = [blank];
-        switchTab(blank.id);
-      }
-    },
-  });
-}
-
-function renderSchemaTree(restoreFocusKey = null) {
-  const container = $("schema-tree");
-  const focusKeyToRestore =
-    restoreFocusKey ||
-    (document.activeElement && container.contains(document.activeElement)
-      ? document.activeElement.dataset?.treeKey || null
-      : null);
-
-  if (!appState.activeConnection) {
-    container.setAttribute("aria-busy", "false");
-    container.innerHTML = `
-      <div class="empty-hint">
-        <p>尚未连接 MySQL。</p>
-        <p>点击顶部连接胶囊或按 <strong>F5</strong> 检测本地 3306 端口。</p>
-      </div>`;
-    return;
-  }
-
-  if (isLoadingMetadata) {
-    container.setAttribute("aria-busy", "true");
-    container.innerHTML = `
-      <div class="empty-hint empty-loading" role="status">
-        <span class="loading-spinner" aria-hidden="true"></span>
-        <span>正在加载数据库列表…</span>
-      </div>`;
-    return;
-  }
-
-  container.setAttribute("aria-busy", "false");
-  const allDbs = appState.metadata?.databases || [];
-  if (allDbs.length === 0) {
-    container.innerHTML = `
-      <div class="empty-hint">
-        <p>当前实例暂无可见数据库，或账号暂无查看权限。</p>
-        <div class="empty-actions">
-          <button id="btn-empty-refresh-meta" type="button" class="btn btn-sm btn-ghost">刷新元数据</button>
-        </div>
-      </div>`;
-    $("btn-empty-refresh-meta")?.addEventListener("click", refreshSchemaMetadata);
-    return;
-  }
-
-  const q = treeFilterText.trim().toLowerCase();
-  const dbs = filterLoadedTreeDatabases(allDbs);
-  if (dbs.length === 0) {
-    container.innerHTML = `<div class="empty-hint"><p>本地已加载对象中没有匹配「${escapeHtml(treeFilterText)}」的库、表或字段。</p></div>`;
-    return;
-  }
-
-  container.innerHTML = "";
-  const activeDb = appState.activeConnection?.database;
-
-  for (const db of dbs) {
-    const dbWrap = document.createElement("div");
-    dbWrap.className = "tree-db";
-
-    const dbRow = document.createElement("div");
-    const dbKey = `db:${db}`;
-    const isExpanded = q ? true : expandedDbs.has(db);
-    dbRow.className =
-      "tree-db-row" +
-      (db === activeDb ? " active-db" : "") +
-      (selectedTreeKey === dbKey ? " tree-selected" : "");
-    dbRow.setAttribute("role", "treeitem");
-    dbRow.setAttribute("aria-expanded", isExpanded ? "true" : "false");
-    dbRow.tabIndex = 0;
-    dbRow.dataset.treeKey = dbKey;
-    dbRow.innerHTML = `
-      <span class="tree-chevron ${isExpanded ? "expanded" : ""}" aria-hidden="true">▸</span>
-      ${SVG_DB}
-      <span class="tree-node-name">${escapeHtml(db)}</span>
-      <span class="tree-quick-actions">
-        <button type="button" class="tree-quick-btn" data-db-quick="query" title="在 ${escapeHtml(db)} 中新建查询" aria-label="新建查询">+</button>
-        <button type="button" class="tree-quick-btn" data-db-quick="er" title="查看 ${escapeHtml(db)} ER 关系图" aria-label="ER 关系图">ER</button>
-      </span>
-    `;
-    dbRow.addEventListener("click", async (ev) => {
-      const qBtn = ev.target.closest("[data-db-quick]");
-      if (qBtn) {
-        ev.stopPropagation();
-        if (qBtn.dataset.dbQuick === "query") {
-          addNewTab(`查询 · ${db}`, `USE ${escapeMysqlIdent(db)};\n`);
-        } else if (qBtn.dataset.dbQuick === "er") {
-          openErDiagramTab(db);
-        }
-        return;
-      }
-      selectedTreeKey = dbKey;
-      if (expandedDbs.has(db)) {
-        expandedDbs.delete(db);
-        renderSchemaTree(dbKey);
-      } else {
-        await lazyExpandDatabase(db);
-      }
-    });
-    dbRow.addEventListener("dblclick", async () => {
-      await switchDatabase(db);
-    });
-    dbRow.addEventListener("contextmenu", (ev) => {
-      ev.preventDefault();
-      ev.stopPropagation();
-      selectedTreeKey = dbKey;
-      openDynamicTreeContextMenu(ev.clientX, ev.clientY, { kind: "db", database: db }, dbRow);
-    });
-    dbRow.addEventListener("keydown", async (ev) => {
-      if (isNativeTextOrSelectControl(ev.target)) return;
-      if (ev.key === "Enter" || ev.key === " ") {
-        ev.preventDefault();
-        selectedTreeKey = dbKey;
-        if (expandedDbs.has(db)) {
-          expandedDbs.delete(db);
-          renderSchemaTree(dbKey);
-        } else {
-          await lazyExpandDatabase(db);
-        }
-      } else if (ev.key === "ArrowRight") {
-        ev.preventDefault();
-        if (!expandedDbs.has(db)) {
-          await lazyExpandDatabase(db);
-        } else {
-          const firstChild = dbWrap.querySelector(".tree-table-row[role='treeitem']");
-          firstChild?.focus();
-          firstChild?.scrollIntoView({ block: "nearest" });
-        }
-      } else if (ev.key === "ArrowLeft") {
-        ev.preventDefault();
-        if (expandedDbs.has(db)) {
-          expandedDbs.delete(db);
-          renderSchemaTree(dbKey);
-        }
-      } else if (ev.key === "ArrowDown") {
-        ev.preventDefault();
-        focusAdjacentTreeItem(container, dbKey, 1);
-      } else if (ev.key === "ArrowUp") {
-        ev.preventDefault();
-        focusAdjacentTreeItem(container, dbKey, -1);
-      } else if (ev.key === "Home") {
-        ev.preventDefault();
-        focusEdgeTreeItem(container, "first");
-      } else if (ev.key === "End") {
-        ev.preventDefault();
-        focusEdgeTreeItem(container, "last");
-      }
-    });
-    dbWrap.appendChild(dbRow);
-
-    if (isExpanded) {
-      const tablesWrap = document.createElement("div");
-      tablesWrap.className = "tree-tables";
-      tablesWrap.setAttribute("role", "group");
-
-      if (loadingDbs.has(db)) {
-        tablesWrap.innerHTML = `<div class="tree-loading-inline"><span class="loading-spinner"></span><span>加载表与视图中…</span></div>`;
-      } else {
-        const infos = appState.metadata?.tableInfos?.[db];
-        const rawTables = infos
-          ? infos
-          : (appState.metadata?.tables?.[db] || []).map((name) => ({ name, tableType: "BASE TABLE" }));
-        const dbNameMatch = q && db.toLowerCase().includes(q);
-        const filteredTables = q && !dbNameMatch
-          ? rawTables.filter((t) => {
-              if (t.name.toLowerCase().includes(q)) return true;
-              const cols = appState.metadata?.columns?.[`${db}.${t.name}`] || [];
-              return cols.some((c) => c.name.toLowerCase().includes(q));
-            })
-          : rawTables;
-
-        for (const tObj of filteredTables) {
-          const table = tObj.name;
-          const isView = String(tObj.tableType || "").toUpperCase().includes("VIEW");
-          const key = `${db}.${table}`;
-          const tKey = `table:${key}`;
-          const tExpanded = q ? Boolean(appState.metadata?.columns?.[key]?.length) : expandedTables.has(key);
-
-          const tRow = document.createElement("div");
-          tRow.className = "tree-table-row" + (selectedTreeKey === tKey ? " tree-selected" : "");
-          tRow.setAttribute("role", "treeitem");
-          tRow.setAttribute("aria-expanded", tExpanded ? "true" : "false");
-          tRow.tabIndex = 0;
-          tRow.dataset.treeKey = tKey;
-          tRow.dataset.parentDb = dbKey;
-          tRow.innerHTML = `
-            <span class="tree-chevron ${tExpanded ? "expanded" : ""}" data-chevron="1" aria-hidden="true">▸</span>
-            ${SVG_TABLE}
-            <span class="tree-node-name">${escapeHtml(table)}</span>
-            ${isView ? `<span class="tree-view-tag">视图</span>` : ""}
-            <span class="tree-quick-actions">
-              <button type="button" class="tree-quick-btn" data-tbl-quick="data" title="打开表数据" aria-label="打开表数据">表</button>
-              ${!isView ? `<button type="button" class="tree-quick-btn" data-tbl-quick="design" title="设计表结构" aria-label="设计表">设</button>` : ""}
-            </span>
-          `;
-
-          tRow.addEventListener("click", async (ev) => {
-            const qBtn = ev.target.closest("[data-tbl-quick]");
-            if (qBtn) {
-              ev.stopPropagation();
-              if (qBtn.dataset.tblQuick === "data") openTableDataTab(db, table);
-              else if (qBtn.dataset.tblQuick === "design") openTableDesignTab(db, table, false);
-              return;
-            }
-            selectedTreeKey = tKey;
-            if (ev.target.closest("[data-chevron]")) {
-              if (expandedTables.has(key)) {
-                expandedTables.delete(key);
-                renderSchemaTree(tKey);
-              } else {
-                await lazyExpandTable(db, table);
-              }
-            } else {
-              if (!expandedTables.has(key)) {
-                await lazyExpandTable(db, table);
-              } else {
-                renderSchemaTree(tKey);
-              }
-            }
-          });
-          tRow.addEventListener("dblclick", (ev) => {
-            if (ev.target.closest("[data-chevron], [data-tbl-quick]")) return;
-            openTableDataTab(db, table);
-          });
-          tRow.addEventListener("keydown", async (ev) => {
-            if (isNativeTextOrSelectControl(ev.target)) return;
-            if (ev.key === "Enter" || ev.key === " ") {
-              ev.preventDefault();
-              selectedTreeKey = tKey;
-              if (expandedTables.has(key)) {
-                expandedTables.delete(key);
-                renderSchemaTree(tKey);
-              } else {
-                await lazyExpandTable(db, table);
-              }
-            } else if (ev.key === "ArrowRight") {
-              ev.preventDefault();
-              if (!expandedTables.has(key)) {
-                await lazyExpandTable(db, table);
-              } else {
-                const firstCol = tRow.nextElementSibling?.classList.contains("tree-cols")
-                  ? tRow.nextElementSibling.querySelector('.tree-col-row[role="treeitem"]')
-                  : null;
-                firstCol?.focus();
-                firstCol?.scrollIntoView({ block: "nearest" });
-              }
-            } else if (ev.key === "ArrowLeft") {
-              ev.preventDefault();
-              focusTreeItemByKey(container, dbKey);
-            } else if (ev.key === "ArrowDown") {
-              ev.preventDefault();
-              focusAdjacentTreeItem(container, tKey, 1);
-            } else if (ev.key === "ArrowUp") {
-              ev.preventDefault();
-              focusAdjacentTreeItem(container, tKey, -1);
-            } else if (ev.key === "Home") {
-              ev.preventDefault();
-              focusEdgeTreeItem(container, "first");
-            } else if (ev.key === "End") {
-              ev.preventDefault();
-              focusEdgeTreeItem(container, "last");
-            }
-          });
-          tRow.addEventListener("contextmenu", (ev) => {
-            ev.preventDefault();
-            ev.stopPropagation();
-            selectedTreeKey = tKey;
-            openDynamicTreeContextMenu(
-              ev.clientX,
-              ev.clientY,
-              { kind: "table", database: db, table, tableType: tObj.tableType },
-              tRow
-            );
-          });
-          tablesWrap.appendChild(tRow);
-
-          if (tExpanded) {
-            const colsWrap = document.createElement("div");
-            colsWrap.className = "tree-cols";
-            colsWrap.setAttribute("role", "group");
-            if (loadingTables.has(key)) {
-              colsWrap.innerHTML = `<div class="tree-loading-inline"><span class="loading-spinner"></span><span>加载字段中…</span></div>`;
-            } else {
-              const allCols = appState.metadata?.columns?.[key] || [];
-              const tblNameMatch = q && (dbNameMatch || table.toLowerCase().includes(q));
-              const cols = q && !tblNameMatch
-                ? allCols.filter((c) => c.name.toLowerCase().includes(q))
-                : allCols;
-              for (const col of cols) {
-                const cKey = `col:${key}.${col.name}`;
-                const cRow = document.createElement("div");
-                cRow.className = "tree-col-row";
-                cRow.setAttribute("role", "treeitem");
-                cRow.tabIndex = 0;
-                cRow.dataset.treeKey = cKey;
-                cRow.dataset.parentDb = dbKey;
-                const pkTag = col.columnKey === "PRI" ? `<span class="tree-col-pk">PK</span>` : "";
-                cRow.title = `${col.columnType || col.dataType}${col.columnComment ? ` · ${col.columnComment}` : ""}`;
-                cRow.innerHTML = `<span class="tree-col-left">${pkTag}<span>${escapeHtml(col.name)}</span></span><span class="tree-col-type">${escapeHtml(col.columnType || col.dataType)}</span>`;
-                cRow.addEventListener("contextmenu", (ev) => {
-                  ev.preventDefault();
-                  ev.stopPropagation();
-                  openDynamicTreeContextMenu(
-                    ev.clientX,
-                    ev.clientY,
-                    { kind: "column", database: db, table, column: col.name },
-                    cRow
-                  );
-                });
-                cRow.addEventListener("keydown", (ev) => {
-                  if (isNativeTextOrSelectControl(ev.target)) return;
-                  if (ev.key === "ArrowLeft") {
-                    ev.preventDefault();
-                    focusTreeItemByKey(container, tKey);
-                  } else if (ev.key === "ArrowDown") {
-                    ev.preventDefault();
-                    focusAdjacentTreeItem(container, cKey, 1);
-                  } else if (ev.key === "ArrowUp") {
-                    ev.preventDefault();
-                    focusAdjacentTreeItem(container, cKey, -1);
-                  } else if (ev.key === "Home") {
-                    ev.preventDefault();
-                    focusEdgeTreeItem(container, "first");
-                  } else if (ev.key === "End") {
-                    ev.preventDefault();
-                    focusEdgeTreeItem(container, "last");
-                  }
-                });
-                colsWrap.appendChild(cRow);
-              }
-            }
-            tablesWrap.appendChild(colsWrap);
-          }
-        }
-      }
-      dbWrap.appendChild(tablesWrap);
-    }
-    container.appendChild(dbWrap);
-  }
-
-  if (focusKeyToRestore) {
-    focusTreeItemByKey(container, focusKeyToRestore);
-  }
-}
 
 function positionMenuSafely(menu, x, y) {
   if (!menu) return;
@@ -1752,867 +861,6 @@ async function handleRefreshApp() {
   window.location.reload();
 }
 
-function getTabIconSvg(kind) {
-  if (kind === "table-data") {
-    return `<svg class="tab-type-svg icon-stroke" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="1.5" stroke="currentColor"/><path d="M2 6H14M6 6V13.5" stroke="currentColor"/></svg>`;
-  }
-  if (kind === "table-design") {
-    return `<svg class="tab-type-svg icon-stroke" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M9.5 3.5L12.5 6.5L5.5 13.5H2.5V10.5L9.5 3.5Z" stroke="currentColor"/></svg>`;
-  }
-  if (kind === "er-diagram") {
-    return `<svg class="tab-type-svg icon-stroke" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="1.8" y="2.5" width="4.5" height="4" rx="1" stroke="currentColor"/><rect x="9.7" y="9.5" width="4.5" height="4" rx="1" stroke="currentColor"/><path d="M6.3 4.5H8V11.5H9.7" stroke="currentColor"/></svg>`;
-  }
-  return `<svg class="tab-type-svg icon-stroke" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M4.5 5L7 8L4.5 11M8.5 11H11.5" stroke="currentColor"/><rect x="2" y="2.5" width="12" height="11" rx="2" stroke="currentColor"/></svg>`;
-}
-
-function startTabRename(tabId) {
-  const target = appState.tabs.find((t) => t.id === tabId);
-  if (!target) return;
-  editingTabId = tabId;
-  renderTabs();
-}
-
-let pendingNewTabId = null;
-let tabMotionSeq = 0;
-
-function triggerTabEnterMotion(targets, { isNewTab = false } = {}) {
-  const els = (targets || []).filter(Boolean);
-  if (shouldSkipMotion() || !els.length) return;
-  const seq = ++tabMotionSeq;
-  bumpChannelToken("tabSwitch");
-  const fromOp = isNewTab ? 0.4 : 0.35;
-  els.forEach((el, idx) => {
-    const key = `tab:enter:${idx}`;
-    interruptAndReplay(
-      key,
-      el,
-      [
-        { opacity: fromOp, transform: "translate3d(0, 6px, 0)" },
-        { opacity: 1, transform: "translate3d(0, 0, 0)" },
-      ],
-      {
-        duration: 160,
-        easing: EASE_STRUCTURAL,
-        fill: "none",
-        channel: "tabSwitch",
-        onFinish: (aborted) => {
-          if (aborted || seq !== tabMotionSeq) return;
-          el.style.removeProperty("opacity");
-          el.style.removeProperty("transform");
-        },
-      }
-    );
-  });
-}
-
-function renderTabs() {
-  const bar = $("tabbar");
-  if (!bar) return;
-  const prevRects = new Map();
-  if (!editingTabId) {
-    bar.querySelectorAll(".tab-item[data-tab-id]").forEach((node) => {
-      prevRects.set(node.dataset.tabId, node.getBoundingClientRect());
-    });
-  }
-  bar.innerHTML = "";
-  let activeEl = null;
-  let pendingRenameInput = null;
-
-  for (const tab of appState.tabs) {
-    const item = document.createElement("div");
-    item.className = "tab-item" + (tab.id === appState.activeTabId ? " active" : "");
-    item.dataset.tabId = tab.id;
-    if (tab.id === appState.activeTabId) activeEl = item;
-
-    const iconWrap = document.createElement("span");
-    iconWrap.className = "icon-inline";
-    iconWrap.innerHTML = getTabIconSvg(tab.kind || "sql");
-    item.appendChild(iconWrap);
-
-    if (editingTabId === tab.id) {
-      const input = document.createElement("input");
-      input.type = "text";
-      input.className = "tab-rename-input";
-      input.value = tab.title;
-      input.maxLength = 64;
-      input.setAttribute("aria-label", "重命名标签页");
-
-      let settled = false;
-      const commit = () => {
-        if (settled) return;
-        settled = true;
-        const nextTitle = input.value.trim();
-        editingTabId = null;
-        if (!nextTitle) {
-          tab.isCustomTitle = false;
-          renumberAutoQueryTabs(appState.tabs);
-          renderTabs();
-          return;
-        }
-        tab.title = nextTitle;
-        tab.isCustomTitle = true;
-        renderTabs();
-      };
-      const cancel = () => {
-        if (settled) return;
-        settled = true;
-        editingTabId = null;
-        renderTabs();
-      };
-
-      input.addEventListener("click", (ev) => ev.stopPropagation());
-      input.addEventListener("dblclick", (ev) => ev.stopPropagation());
-      input.addEventListener("mousedown", (ev) => ev.stopPropagation());
-      input.addEventListener("keydown", (ev) => {
-        if (
-          ev.key === "ArrowLeft" ||
-          ev.key === "ArrowRight" ||
-          ev.key === "ArrowUp" ||
-          ev.key === "ArrowDown" ||
-          ev.key === "Home" ||
-          ev.key === "End" ||
-          ev.key === "Backspace" ||
-          ev.key === "Delete" ||
-          ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "a")
-        ) {
-          ev.stopPropagation();
-        }
-        if (ev.key === "Enter") {
-          ev.preventDefault();
-          ev.stopPropagation();
-          commit();
-        } else if (ev.key === "Escape") {
-          ev.preventDefault();
-          ev.stopPropagation();
-          cancel();
-        }
-      });
-      input.addEventListener("blur", () => commit());
-      item.appendChild(input);
-      pendingRenameInput = input;
-    } else {
-      const title = document.createElement("span");
-      title.className = "tab-title";
-      title.textContent = tab.title;
-      title.title = `${tab.title}（双击可重命名）`;
-      title.addEventListener("dblclick", (ev) => {
-        ev.stopPropagation();
-        startTabRename(tab.id);
-      });
-      item.appendChild(title);
-    }
-
-    if (appState.tabs.length > 1 || tab.kind !== "sql") {
-      const closeBtn = document.createElement("button");
-      closeBtn.type = "button";
-      closeBtn.className = "tab-close";
-      closeBtn.textContent = "×";
-      closeBtn.title = "关闭标签页 (中键)";
-      closeBtn.setAttribute("aria-label", `关闭 ${tab.title}`);
-      closeBtn.addEventListener("click", (ev) => {
-        ev.stopPropagation();
-        closeTab(tab.id);
-      });
-      item.appendChild(closeBtn);
-    }
-
-    item.addEventListener("mousedown", (ev) => {
-      if (ev.button === 1) {
-        ev.preventDefault();
-        closeTab(tab.id);
-      }
-    });
-    item.addEventListener("contextmenu", (ev) => {
-      ev.preventDefault();
-      openTabContextMenu(ev.clientX, ev.clientY, tab.id);
-    });
-    item.addEventListener("click", () => {
-      if (editingTabId !== tab.id) switchTab(tab.id);
-    });
-    bar.appendChild(item);
-  }
-
-  // 紧跟最后一个标签后的浏览器风格「+」新建查询按钮（随标签横向滚动）
-  const newBtn = document.createElement("button");
-  newBtn.id = "btn-tab-new-inline";
-  newBtn.type = "button";
-  newBtn.className = "tab-new-inline-btn";
-  newBtn.textContent = "+";
-  newBtn.title = "新建 SQL 查询标签页 (Ctrl+N)";
-  newBtn.setAttribute("aria-label", "新建 SQL 查询标签页");
-  newBtn.addEventListener("click", (ev) => {
-    ev.stopPropagation();
-    addNewTab();
-    requestAnimationFrame(() => focusEditor());
-  });
-  bar.appendChild(newBtn);
-
-  if (pendingRenameInput) {
-    pendingRenameInput.focus();
-    pendingRenameInput.select();
-  } else if (activeEl && editingTabId !== appState.activeTabId) {
-    requestAnimationFrame(() => {
-      activeEl.scrollIntoView?.({ block: "nearest", inline: "nearest" });
-    });
-  }
-
-  const enterTabId = pendingNewTabId;
-  pendingNewTabId = null;
-  if (prevRects.size > 0 && !shouldSkipMotion()) {
-    bar.querySelectorAll(".tab-item[data-tab-id]").forEach((node) => {
-      const tabId = node.dataset.tabId;
-      const before = prevRects.get(tabId);
-      if (!before) {
-        if (tabId === enterTabId) {
-          interruptAndReplay(
-            `tab:new:${tabId}`,
-            node,
-            [
-              { opacity: 0, transform: "translate3d(-6px, 0, 0) scale(0.985)" },
-              { opacity: 1, transform: "translate3d(0, 0, 0) scale(1)" },
-            ],
-            {
-              duration: 260,
-              easing: EASE_STRUCTURAL,
-              fill: "none",
-              channel: "tabSwitch",
-              onFinish: () => {
-                node.style.removeProperty("opacity");
-                node.style.removeProperty("transform");
-              },
-            }
-          );
-        }
-        return;
-      }
-      const after = node.getBoundingClientRect();
-      const dx = before.left - after.left;
-      if (Math.abs(dx) >= 1) {
-        const dampedDx = Math.max(-14, Math.min(14, dx * 0.55));
-        runMotion(
-          `tab:flip:${tabId}`,
-          node,
-          [
-            { transform: `translate3d(${dampedDx.toFixed(1)}px, 0, 0)` },
-            { transform: "translate3d(0, 0, 0)" },
-          ],
-          { duration: 280, easing: EASE_STRUCTURAL, willChange: "transform" }
-        );
-      }
-    });
-  }
-}
-
-function switchTab(tabId) {
-  const prevTab = getActiveTab();
-  const nextTab = appState.tabs.find((t) => t.id === tabId);
-  const alreadyRendered =
-    appState.activeTabId === tabId &&
-    nextTab &&
-    ((nextTab.kind === "sql" && !$("editor-pane")?.classList.contains("hidden")) ||
-      (nextTab.kind !== "sql" && activeWorkbenchView && !$("workbench-view-host")?.classList.contains("hidden")));
-  if (alreadyRendered) {
-    return;
-  }
-
-  if (prevTab && prevTab.kind === "sql") {
-    prevTab.viewState = prevTab.viewState || {};
-    const cmScroller = document.querySelector("#editor-pane .cm-scroller");
-    const resWrap = $("result-table-wrap");
-    if (cmScroller) prevTab.viewState.editorScrollTop = cmScroller.scrollTop;
-    if (resWrap) prevTab.viewState.resultScrollTop = resWrap.scrollTop;
-  }
-
-  if (editingTabId && editingTabId !== tabId) {
-    editingTabId = null;
-  }
-
-  if (activeWorkbenchView) {
-    activeWorkbenchView.unmount();
-    activeWorkbenchView = null;
-  }
-
-  appState.activeTabId = tabId;
-  const tab = getActiveTab();
-  const host = $("workbench-view-host");
-  const edCard = $("editor-card");
-  const edPane = $("editor-pane");
-  const resizerH = $("resizer-h");
-  const resPane = $("result-pane");
-
-  if (!tab || tab.kind === "sql") {
-    edCard?.classList.remove("is-view-active");
-    host?.classList.add("hidden");
-    edPane?.classList.remove("hidden");
-    resizerH?.classList.remove("hidden");
-    resPane?.classList.remove("hidden");
-    if (tab) {
-      setEditorContent(tab.sql);
-      $("result-filter").value = tab.filterText || "";
-      renderResult(tab.result);
-      const savedEdScroll = Number(tab.viewState?.editorScrollTop || 0);
-      const savedResScroll = Number(tab.viewState?.resultScrollTop || 0);
-      requestAnimationFrame(() => {
-        const cmScroller = document.querySelector("#editor-pane .cm-scroller");
-        if (cmScroller) cmScroller.scrollTop = savedEdScroll;
-        const resWrap = $("result-table-wrap");
-        if (resWrap) resWrap.scrollTop = savedResScroll;
-      });
-    }
-    triggerTabEnterMotion([edPane, resPane], { isNewTab: Boolean(pendingNewTabId && tab?.id === pendingNewTabId) });
-  } else {
-    edCard?.classList.add("is-view-active");
-    edPane?.classList.add("hidden");
-    resizerH?.classList.add("hidden");
-    resPane?.classList.add("hidden");
-    host?.classList.remove("hidden");
-
-    const hooks = getTreeHooks();
-    if (tab.kind === "table-data") {
-      activeWorkbenchView = new TableDataView();
-    } else if (tab.kind === "table-design") {
-      activeWorkbenchView = new TableDesignView();
-    } else if (tab.kind === "er-diagram") {
-      activeWorkbenchView = new ErDiagramView();
-    }
-    activeWorkbenchView?.mount(host, { tab, hooks });
-    triggerTabEnterMotion([host]);
-  }
-  renderTabs();
-  syncDockActiveIndicators();
-}
-
-function addNewTab(title = null, sql = "") {
-  const isAuto = !title;
-  const resolvedTitle = isAuto ? getNextAutoQueryTitle(appState.tabs) : title;
-  const tab = createTab(resolvedTitle, sql, null, {
-    kind: "sql",
-    isCustomTitle: !isAuto && !/^查询 \d+$/.test(resolvedTitle),
-  });
-  pendingNewTabId = tab.id;
-  appState.tabs.push(tab);
-  switchTab(tab.id);
-}
-
-function closeTab(tabId) {
-  const idx = appState.tabs.findIndex((t) => t.id === tabId);
-  if (idx === -1) return;
-  const closing = appState.tabs[idx];
-  if (closing) {
-    closing.result = null;
-    if (typeof closing.destroy === "function") {
-      try { closing.destroy(); } catch {}
-    }
-  }
-  if (appState.tabs.length <= 1) {
-    if (appState.tabs[0].kind === "sql") return;
-    const blank = createTab("查询 1", "", null, { kind: "sql", isCustomTitle: false });
-    appState.tabs = [blank];
-    switchTab(blank.id);
-    return;
-  }
-  appState.tabs.splice(idx, 1);
-  renumberAutoQueryTabs(appState.tabs);
-  if (appState.activeTabId === tabId) {
-    const fallback = appState.tabs[Math.max(0, idx - 1)];
-    switchTab(fallback.id);
-  } else {
-    renderTabs();
-  }
-}
-
-/* ==================== 结果表：排序、过滤、双击长文本、多格式复制 ==================== */
-function getProcessedRows(tab) {
-  const result = tab?.result;
-  if (!result || result.kind !== "rows") return [];
-
-  let rows = result.rows || [];
-  const q = (tab.filterText || "").trim().toLowerCase();
-  if (q) {
-    rows = rows.filter((row) =>
-      row.some((cell) => cell.kind !== "null" && cell.value.toLowerCase().includes(q))
-    );
-  }
-
-  if (tab.sortCol >= 0 && tab.sortDir !== 0) {
-    const colIdx = tab.sortCol;
-    const dir = tab.sortDir;
-    rows = [...rows].sort((a, b) => {
-      const ca = a[colIdx];
-      const cb = b[colIdx];
-      if (ca?.kind === "null" && cb?.kind === "null") return 0;
-      if (ca?.kind === "null") return 1;
-      if (cb?.kind === "null") return -1;
-      const va = ca?.value ?? "";
-      const vb = cb?.value ?? "";
-      const na = Number(va);
-      const nb = Number(vb);
-      if (va !== "" && vb !== "" && !Number.isNaN(na) && !Number.isNaN(nb)) {
-        return (na - nb) * dir;
-      }
-      return va.localeCompare(vb, "zh-CN") * dir;
-    });
-  }
-
-  return rows;
-}
-
-const EMPTY_TIPS_BANK = [
-  {
-    kind: "cuesql",
-    tag: "CueSQL 技巧",
-    html: '按 <span class="kbd-combo"><kbd>Ctrl</kbd>+<kbd>Enter</kbd></span> 智能运行当前语句块，输入表别名后按 <kbd>Tab</kbd> 补全字段，上方中央胶囊会即时汇总提示与反馈。',
-  },
-  {
-    kind: "cuesql",
-    tag: "CueSQL 技巧",
-    html: '顶栏左侧「正常 / 只读 / 沙盒」一键切换，开启<strong>沙盒模式</strong>后所有增删改均暂存为可随时回滚的草稿，确认无误再点击「提交」。',
-  },
-  {
-    kind: "cuesql",
-    tag: "CueSQL 技巧",
-    html: '在左侧数据库对象树<strong>双击表名</strong>直接进入可视化表数据视图；<strong>右键表或库</strong>可打开表设计器，也可通过悬浮 Dock 快速开启 ER 关系图与导入导出。',
-  },
-  {
-    kind: "cuesql",
-    tag: "快捷布局",
-    html: '打开 Dock 或顶栏的<strong>更多功能 (···)</strong>即可一键切换浅色、暗色或护眼滤镜；在设置中心还可切换「底部悬浮 / 右侧悬浮 / 经典顶栏」布局与三档视觉效果。',
-  },
-  {
-    kind: "cuesql",
-    tag: "性能体检",
-    html: '按 <span class="kbd-combo"><kbd>Ctrl</kbd>+<kbd>E</kbd></span> 一键对当前查询执行 <code>EXPLAIN</code> 性能体检，通俗看懂全表扫描与索引命中。',
-  },
-  {
-    kind: "cuesql",
-    tag: "命令面板",
-    html: '按 <span class="kbd-combo"><kbd>Ctrl</kbd>+<kbd>K</kbd></span> 打开全局命令面板，支持中文与拼音首字母直达建表、造数、导出、布局切换及主题调整。',
-  },
-  {
-    kind: "cuesql",
-    tag: "排版与手册",
-    html: '按 <span class="kbd-combo"><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd></span> 一键格式化杂乱 SQL；按 <kbd>F1</kbd> 打开带避坑指南的离线速查手册。',
-  },
-  {
-    kind: "sql",
-    tag: "空值判断",
-    html: '判断空值必须用 <code>IS NULL</code> / <code>IS NOT NULL</code>，写成 <code>= NULL</code> 永远查不到任何数据。',
-  },
-  {
-    kind: "sql",
-    tag: "外连接过滤",
-    html: '使用 <code>LEFT JOIN</code> 时，右表的过滤条件应写在 <code>ON</code> 后面；若写在 <code>WHERE</code> 里会把空值行滤掉导致退化为内连接。',
-  },
-  {
-    kind: "sql",
-    tag: "分组筛选",
-    html: '<code>WHERE</code> 在分组前过滤单行，<code>HAVING</code> 在 <code>GROUP BY</code> 分组聚合后再筛选汇总结果。',
-  },
-  {
-    kind: "sql",
-    tag: "前缀索引",
-    html: '模糊查询 <code>LIKE \'张%\'</code> 可命中前缀索引，而左模糊 <code>\'%张%\'</code> 会导致普通索引失效。',
-  },
-  {
-    kind: "sql",
-    tag: "删改预演",
-    html: '执行 <code>UPDATE</code> 或 <code>DELETE</code> 前，先用相同 <code>WHERE</code> 条件跑一遍 <code>SELECT</code> 确认影响行数。',
-  },
-  {
-    kind: "sql",
-    tag: "高精度数值",
-    html: '金额或高精数值列优先选用 <code>DECIMAL(12,2)</code>，避免 <code>FLOAT/DOUBLE</code> 带来二进制小数精度误差。',
-  },
-  {
-    kind: "guide",
-    tag: "工作台技巧",
-    html: '点击标签栏末尾 <code>+</code> 可快速新建查询，双击任意标签名（或右键选择「重命名标签」）可直接原位改名。',
-  },
-  {
-    kind: "guide",
-    tag: "护眼与个性",
-    html: '在<strong>更多功能 (···)</strong>菜单顶部可随时直点切换浅色、暗色与局部护眼滤镜；在「设置 → 外观与界面」还可自定义全局背景、字体颜色与终端强化效果。',
-  },
-  {
-    kind: "guide",
-    tag: "任务栏直达",
-    html: '在 Windows 任务栏右键 CueSQL 图标，可直接选择「新建 SQL 查询」「打开设置中心」或快速显示/隐藏工作台窗口。',
-  },
-  {
-    kind: "guide",
-    tag: "环境防呆",
-    html: '将连接设为「生产环境（红）」默认开启连接即只读保护；若需临时修改，仍可在顶栏三态滑块手动切回正常或沙盒模式。',
-  },
-  {
-    kind: "guide",
-    tag: "图钉固定栏",
-    html: '点击左侧数据库对象栏右上角图钉图标，可在「悬浮抽屉」与「左侧固定停靠」间零弹跳切换。',
-  },
-  {
-    kind: "guide",
-    tag: "沉浸快捷栏",
-    html: '底部与右侧悬浮快捷栏在鼠标移开约 3 秒后会柔和淡化降低存在感，靠近或聚焦即刻恢复清晰，可在设置中心自由开关。',
-  },
-  {
-    kind: "guide",
-    tag: "智能记忆补全",
-    html: '常用字段、表名与函数会自动根据最近使用与频次在输入提示中优先靠前，并带有柔和的「常用」微标。',
-  },
-  {
-    kind: "guide",
-    tag: "长文速览",
-    html: '表格中遇到长文本或结构化内容时，悬停显示展开按钮（或双击单元格）可弹出圆角速览浮层并一键复制全文。',
-  },
-];
-
-let currentEmptyTipIndices = [];
-
-function pickRandomEmptyTips(count = 3, exclude = []) {
-  const pool = EMPTY_TIPS_BANK.map((_, i) => i).filter((i) => !exclude.includes(i));
-  const src = pool.length >= count ? pool : EMPTY_TIPS_BANK.map((_, i) => i);
-  const shuffled = [...src].sort(() => Math.random() - 0.5);
-  const picked = [];
-  const usedTags = new Set();
-  for (const idx of shuffled) {
-    const tag = EMPTY_TIPS_BANK[idx]?.tag;
-    if (tag && usedTags.has(tag)) continue;
-    if (tag) usedTags.add(tag);
-    picked.push(idx);
-    if (picked.length >= count) break;
-  }
-  if (picked.length < count) {
-    for (const idx of shuffled) {
-      if (!picked.includes(idx)) picked.push(idx);
-      if (picked.length >= count) break;
-    }
-  }
-  return picked;
-}
-
-function renderEmptyTipsInto(container, tipIndices) {
-  if (!container) return;
-  container.innerHTML = tipIndices
-    .map((idx) => {
-      const tip = EMPTY_TIPS_BANK[idx];
-      if (!tip) return "";
-      const dotCls = tip.kind === "sql" ? "empty-tip-dot is-sql" : "empty-tip-dot";
-      return `<div class="empty-tip-row"><span class="${dotCls}" aria-hidden="true"></span><strong class="empty-tip-title">${escapeHtml(tip.tag)}</strong><span>—</span><span>${tip.html}</span></div>`;
-    })
-    .join("");
-}
-
-function renderResult(result) {
-  const emptyEl = $("result-empty");
-  const emptyMsgEl = $("result-empty-msg");
-  const toolbarEl = $("result-toolbar");
-  const wrapEl = $("result-table-wrap");
-  const thead = $("result-thead");
-  const tbody = $("result-tbody");
-  const rowsChip = $("status-rows");
-  const timeChip = $("status-time");
-  const truncChip = $("status-truncated");
-
-  if (!result) {
-    toolbarEl.classList.add("hidden");
-    emptyMsgEl.className = "empty-query-hint";
-    if (!currentEmptyTipIndices.length) {
-      currentEmptyTipIndices = pickRandomEmptyTips(3);
-    }
-
-    const tipsHeadLabel = appState.activeConnection
-      ? '按 <span class="kbd-combo"><kbd>Ctrl</kbd>+<kbd>Enter</kbd></span> 运行 SQL，输入表别名后按 <kbd>Tab</kbd> 补全字段'
-      : '实用小贴士 · 按 <span class="kbd-combo"><kbd>Ctrl</kbd>+<kbd>Enter</kbd></span> 运行，按 <kbd>Tab</kbd> 补全';
-    const tipsBoxHtml = `
-      <div class="empty-tips-box">
-        <div class="empty-tips-head">
-          <span class="empty-tips-title">${tipsHeadLabel}</span>
-          <button id="btn-empty-tips-next" type="button" class="btn btn-ghost empty-tips-refresh">换一批</button>
-        </div>
-        <div id="empty-tips-list" class="empty-tips-list"></div>
-      </div>`;
-
-    if (!appState.activeConnection) {
-      emptyMsgEl.innerHTML = `
-        <div class="empty-hero-row">
-          <span class="empty-cat-tray">${SVG_EMPTY_CAT}</span>
-          <div>尚未连接 MySQL 数据库，请先新建或选择一个连接后开始查询。</div>
-        </div>
-        <div class="empty-actions">
-          <button id="btn-empty-connect" type="button" class="btn btn-sm btn-primary">新建 / 选择连接</button>
-          <button id="btn-empty-env-check" type="button" class="btn btn-sm btn-ghost">环境与端口自检 (F5)</button>
-        </div>
-        ${tipsBoxHtml}`;
-      $("btn-empty-connect")?.addEventListener("click", openConnectionsDialog);
-      $("btn-empty-env-check")?.addEventListener("click", handleEnvCheck);
-    } else {
-      emptyMsgEl.innerHTML = tipsBoxHtml;
-    }
-
-    const tipsListEl = $("empty-tips-list");
-    renderEmptyTipsInto(tipsListEl, currentEmptyTipIndices);
-    $("btn-empty-tips-next")?.addEventListener("click", () => {
-      currentEmptyTipIndices = pickRandomEmptyTips(3, currentEmptyTipIndices);
-      const listEl = $("empty-tips-list");
-      renderEmptyTipsInto(listEl, currentEmptyTipIndices);
-      runMotion(
-        "tips:swap",
-        listEl,
-        [
-          { opacity: 0, transform: "translate3d(0, 4px, 0)" },
-          { opacity: 1, transform: "translate3d(0, 0, 0)" },
-        ],
-        { duration: 220 }
-      );
-    });
-
-    emptyEl.classList.remove("hidden");
-    wrapEl.classList.add("hidden");
-    rowsChip.classList.add("hidden");
-    timeChip.classList.add("hidden");
-    truncChip.classList.add("hidden");
-    return;
-  }
-
-  timeChip.textContent = `${result.elapsedMs} ms`;
-  timeChip.classList.remove("hidden");
-
-  if (result.kind === "affected") {
-    toolbarEl.classList.add("hidden");
-    emptyMsgEl.className = "empty-query-msg";
-    emptyMsgEl.textContent = result.message || `执行成功，影响 ${result.affectedRows} 行。`;
-    emptyEl.classList.remove("hidden");
-    wrapEl.classList.add("hidden");
-    rowsChip.textContent = `影响 ${result.affectedRows} 行`;
-    rowsChip.classList.remove("hidden");
-    truncChip.classList.add("hidden");
-    return;
-  }
-
-  if (!result.rows || result.rows.length === 0) {
-    toolbarEl.classList.add("hidden");
-    emptyMsgEl.className = "empty-query-msg";
-    emptyMsgEl.textContent = `查询成功，返回 0 行结果。（字段：${(result.columns || []).map((c) => c.name).join(", ") || "无"}）`;
-    emptyEl.classList.remove("hidden");
-    wrapEl.classList.add("hidden");
-    rowsChip.textContent = "0 行";
-    rowsChip.classList.remove("hidden");
-    truncChip.classList.add("hidden");
-    return;
-  }
-
-  const tab = getActiveTab();
-  const displayRows = getProcessedRows(tab);
-
-  toolbarEl.classList.remove("hidden");
-  emptyEl.classList.add("hidden");
-  wrapEl.classList.remove("hidden");
-  rowsChip.textContent = `${result.rowCount} 行`;
-  rowsChip.classList.remove("hidden");
-  $("result-filter-count").textContent =
-    displayRows.length === result.rows.length
-      ? `${result.rows.length} 行`
-      : `筛选 ${displayRows.length} / ${result.rows.length} 行`;
-
-  if (result.truncated) {
-    truncChip.textContent = `已硬截断至前 ${result.maxRows} 行`;
-    truncChip.title = "点击打开整表 / 整库全量导出向导";
-    truncChip.setAttribute("role", "button");
-    truncChip.tabIndex = 0;
-    truncChip.classList.remove("hidden");
-    $("btn-result-export-full")?.classList.remove("hidden");
-  } else {
-    truncChip.classList.add("hidden");
-    $("btn-result-export-full")?.classList.add("hidden");
-  }
-
-  const trHead = document.createElement("tr");
-  result.columns.forEach((col, colIdx) => {
-    const th = document.createElement("th");
-    const sortArrow =
-      tab.sortCol === colIdx && tab.sortDir !== 0
-        ? `<span class="sort-ind">${tab.sortDir === 1 ? "▲" : "▼"}</span>`
-        : "";
-    th.innerHTML = `${escapeHtml(col.name)}<span class="col-type">${escapeHtml(col.typeName)}</span>${sortArrow}`;
-    th.title = "点击按此列升序/降序排序";
-    th.addEventListener("click", () => {
-      if (tab.sortCol !== colIdx) {
-        tab.sortCol = colIdx;
-        tab.sortDir = 1;
-      } else if (tab.sortDir === 1) {
-        tab.sortDir = -1;
-      } else {
-        tab.sortCol = -1;
-        tab.sortDir = 0;
-      }
-      renderResult(tab.result);
-    });
-    trHead.appendChild(th);
-  });
-  thead.innerHTML = "";
-  thead.appendChild(trHead);
-
-  const frag = document.createDocumentFragment();
-  resultVirtualState.rows = displayRows;
-  resultVirtualState.columns = result.columns || [];
-  resultVirtualState.startIdx = -1;
-  resultVirtualState.endIdx = -1;
-  resultVirtualState.measured = false;
-  ensureResultTableDelegation();
-  wrapEl.scrollTop = 0;
-  renderResultVirtualWindow(true, frag);
-}
-
-var resultVirtualState = {
-  rows: [],
-  columns: [],
-  rowHeight: 29,
-  startIdx: -1,
-  endIdx: -1,
-  measured: false,
-  bound: false,
-};
-
-function ensureResultTableDelegation() {
-  if (resultVirtualState.bound) return;
-  resultVirtualState.bound = true;
-  const wrapEl = $("result-table-wrap");
-  const tbody = $("result-tbody");
-  if (wrapEl) {
-    const onScroll = createRafThrottled(() => renderResultVirtualWindow(false));
-    wrapEl.addEventListener("scroll", onScroll, { passive: true });
-  }
-  if (tbody) {
-    const openCellFromTd = (td) => {
-      if (!td) return;
-      const tr = td.closest("tr[data-row-idx]");
-      if (!tr) return;
-      const rowIdx = Number(tr.dataset.rowIdx);
-      const colIdx = Number(td.dataset.colIdx);
-      const cell = resultVirtualState.rows[rowIdx]?.[colIdx];
-      if (!cell) return;
-      const colName = resultVirtualState.columns[colIdx]?.name || "单元格";
-      const valStr = cell.kind === "null" ? "NULL" : String(cell.value ?? "");
-      openCellPeekPopover({
-        title: `${colName}（内容速览）`,
-        text: valStr,
-        anchorEl: td,
-      });
-    };
-    tbody.addEventListener("click", (ev) => {
-      const btn = ev.target instanceof Element ? ev.target.closest(".cell-peek-trigger") : null;
-      if (!btn) return;
-      ev.stopPropagation();
-      openCellFromTd(btn.closest("td"));
-    });
-    tbody.addEventListener("dblclick", (ev) => {
-      const td = ev.target instanceof Element ? ev.target.closest("td[data-col-idx]") : null;
-      if (td) openCellFromTd(td);
-    });
-  }
-}
-
-function buildResultRowElement(row, rowIdx) {
-  const tr = document.createElement("tr");
-  tr.dataset.rowIdx = String(rowIdx);
-  row.forEach((cell, colIdx) => {
-    const td = document.createElement("td");
-    td.dataset.colIdx = String(colIdx);
-    const valStr = cell.kind === "null" ? "NULL" : String(cell.value ?? "");
-    const needsPeek =
-      cell.kind !== "null" &&
-      cell.kind !== "blob" &&
-      (valStr.length > 48 || valStr.includes("\n") || valStr.startsWith("{") || valStr.startsWith("["));
-
-    if (cell.kind === "null") {
-      td.innerHTML = `<span class="cell-null">NULL</span>`;
-    } else if (cell.kind === "blob") {
-      td.innerHTML = `<span class="cell-blob">${escapeHtml(cell.value)}</span>`;
-    } else if (cell.value === "") {
-      td.innerHTML = `<span class="cell-empty-str">""</span>`;
-      td.title = "空字符串（双击查看）";
-    } else {
-      td.textContent = cell.value;
-      td.title = `${cell.value}\n（双击速览完整内容）`;
-    }
-
-    if (needsPeek) {
-      td.classList.add("cell-has-peek");
-      const peekBtn = document.createElement("button");
-      peekBtn.type = "button";
-      peekBtn.className = "cell-peek-trigger";
-      peekBtn.title = "展开速览全文";
-      peekBtn.setAttribute("aria-label", "展开速览全文");
-      peekBtn.textContent = "⤢";
-      td.appendChild(peekBtn);
-    }
-    tr.appendChild(td);
-  });
-  return tr;
-}
-
-function renderResultVirtualWindow(force = false, fragReuse = null) {
-  const wrapEl = $("result-table-wrap");
-  const tbody = $("result-tbody");
-  if (!wrapEl || !tbody) return;
-  const rows = resultVirtualState.rows;
-  const total = rows.length;
-  const colCount = Math.max(1, resultVirtualState.columns.length);
-
-  if (total <= 60) {
-    if (!force) return;
-    resultVirtualState.startIdx = 0;
-    resultVirtualState.endIdx = total;
-    const frag = fragReuse || document.createDocumentFragment();
-    for (let i = 0; i < total; i++) {
-      frag.appendChild(buildResultRowElement(rows[i], i));
-    }
-    tbody.innerHTML = "";
-    tbody.appendChild(frag);
-    return;
-  }
-
-  const rowH = resultVirtualState.rowHeight || 29;
-  const viewH = wrapEl.clientHeight || 360;
-  const scrollTop = wrapEl.scrollTop || 0;
-  const overscan = 12;
-  const startIdx = Math.max(0, Math.floor(scrollTop / rowH) - overscan);
-  const visibleCount = Math.max(12, Math.ceil(viewH / rowH));
-  const endIdx = Math.min(total, startIdx + visibleCount + overscan * 2);
-
-  if (!force && startIdx === resultVirtualState.startIdx && endIdx === resultVirtualState.endIdx) {
-    return;
-  }
-  resultVirtualState.startIdx = startIdx;
-  resultVirtualState.endIdx = endIdx;
-
-  const frag = fragReuse || document.createDocumentFragment();
-  if (startIdx > 0) {
-    const topSpacer = document.createElement("tr");
-    topSpacer.className = "vr-spacer";
-    topSpacer.innerHTML = `<td colspan="${colCount}" style="height:${startIdx * rowH}px;padding:0;border:0"></td>`;
-    frag.appendChild(topSpacer);
-  }
-  for (let i = startIdx; i < endIdx; i++) {
-    frag.appendChild(buildResultRowElement(rows[i], i));
-  }
-  if (endIdx < total) {
-    const botSpacer = document.createElement("tr");
-    botSpacer.className = "vr-spacer";
-    botSpacer.innerHTML = `<td colspan="${colCount}" style="height:${(total - endIdx) * rowH}px;padding:0;border:0"></td>`;
-    frag.appendChild(botSpacer);
-  }
-  tbody.innerHTML = "";
-  tbody.appendChild(frag);
-
-  if (!resultVirtualState.measured) {
-    const sample = tbody.querySelector("tr[data-row-idx]");
-    const measuredH = sample?.getBoundingClientRect().height || 0;
-    if (measuredH >= 20 && measuredH <= 80) {
-      resultVirtualState.rowHeight = Math.round(measuredH);
-      resultVirtualState.measured = true;
-    }
-  }
-}
 
 function openEditorContextMenu(x, y) {
   hideAllContextMenus();
@@ -2624,286 +872,6 @@ function openEditorContextMenu(x, y) {
   positionMenuSafely(menu, x, y);
 }
 
-async function copyResultAs(format) {
-  const tab = getActiveTab();
-  const result = tab?.result;
-  if (!result || result.kind !== "rows") return;
-
-  const cols = result.columns;
-  const rows = getProcessedRows(tab);
-  const output = formatRowsAs(format, cols, rows, {
-    database: appState.activeConnection?.database || null,
-    table: "table_name",
-  });
-
-  await navigator.clipboard.writeText(output);
-  setStatus(`已复制 ${rows.length} 行结果为 ${format.toUpperCase()} 格式`);
-}
-
-/* ==================== 报错医生 / SQL 格式化 / EXPLAIN / 学习总结 ==================== */
-function openErrorDoctorDialog(diag, targetRange) {
-  activeErrorDoctorState = {
-    target: targetRange,
-    fixedSql: diag.fixedSql || null,
-    code: diag.code || null,
-    source: diag.source || null,
-    title: diag.title || "SQL 诊断",
-  };
-
-  $("ed-title").textContent = diag.title || "SQL 诊断";
-  const lines = [
-    diag.explanation,
-    "",
-    `建议：${diag.suggestion}`,
-    "",
-    `原始信息：${diag.rawError}`,
-  ];
-  $("ed-pre").textContent = lines.join("\n");
-
-  const fixWrap = $("ed-fix-wrap");
-  const fixBtn = $("btn-ed-fix-rerun");
-  if (diag.fixedSql) {
-    $("ed-fix-pre").textContent = diag.fixedSql;
-    fixWrap.classList.remove("hidden");
-    fixBtn.classList.remove("hidden");
-  } else {
-    fixWrap.classList.add("hidden");
-    fixBtn.classList.add("hidden");
-  }
-
-  $("dlg-error-doctor").showModal();
-  if (diag.fixedSql) fixBtn.focus();
-}
-
-async function applyFixAndRerun() {
-  if (!activeErrorDoctorState?.fixedSql) return;
-  const { target, fixedSql } = activeErrorDoctorState;
-  $("dlg-error-doctor").close();
-  const newTarget = replaceEditorRange(target.from, target.to, fixedSql);
-  activeErrorDoctorState = null;
-  await runOrStopSql(false, newTarget);
-}
-
-async function handleFormatSql() {
-  const target = getSelectedOrCurrentSqlTarget();
-  if (!target.sql) return;
-  try {
-    const formatted = await api.formatSql(target.sql);
-    replaceEditorRange(target.from, target.to, formatted);
-    setStatus("SQL 格式化完成");
-  } catch (e) {
-    showMessageDialog("SQL 格式化失败", String(e));
-  }
-}
-
-async function handleExplainSql() {
-  if (!appState.activeConnection) {
-    const msg = "请先连接数据库后再执行性能体检（EXPLAIN）。";
-    setStatus(msg);
-    showFluentToast(msg, "warn");
-    return;
-  }
-  const target = getSelectedOrCurrentSqlTarget();
-  if (!target.sql) {
-    const msg = "请先在编辑器中输入并选中一条 SQL 语句，或将光标置于查询语句内，再按 Ctrl+E 进行性能体检。";
-    setStatus("未检测到有效 SQL 语句，请输入或将光标置于语句内");
-    showFluentToast(msg, "info");
-    focusEditor();
-    return;
-  }
-  try {
-    const report = await api.explainSql(target.sql);
-    renderExplainReport($("explain-summary"), $("explain-steps"), report);
-    const dlgEx = $("dlg-explain");
-    dlgEx.showModal();
-    runMotion("result:explain-in", dlgEx, [{ opacity: 0 }, { opacity: 1 }], { duration: 220 });
-  } catch (e) {
-    showMessageDialog("EXPLAIN 体检失败", String(e));
-  }
-}
-
-async function openSqlPlainDialog({ requireSelection = false } = {}) {
-  const selected = getSelectedText();
-  if (requireSelection && !selected.trim()) {
-    showFluentToast("请先在编辑器中选中一段 SQL，再用大白话拆解执行顺序", "warn");
-    focusEditor();
-    return;
-  }
-  const target = selected.trim()
-    ? { sql: selected }
-    : getSelectedOrCurrentSqlTarget();
-  if (!target.sql) {
-    showFluentToast("请先选中或输入一条 SELECT 查询，再拆解执行顺序", "warn");
-    focusEditor();
-    return;
-  }
-  try {
-    const report = await api.analyzeSqlPlain(target.sql);
-    $("plain-summary").textContent = report.summary || "";
-    const stepsEl = $("plain-steps");
-    const warnEl = $("plain-warnings");
-    stepsEl.innerHTML = (report.steps || [])
-      .map(
-        (step, idx) => `
-        <div class="plain-step">
-          <span class="plain-step-index">${idx + 1}</span>
-          <div>
-            <div class="plain-step-title">${escapeHtml(step.title)}</div>
-            <div class="plain-step-detail">${escapeHtml(step.detail)}</div>
-          </div>
-        </div>`
-      )
-      .join("");
-    warnEl.innerHTML = (report.warnings || [])
-      .map(
-        (w) => `
-        <div class="plain-warning">
-          <strong>${escapeHtml(w.title)}</strong><br />
-          ${escapeHtml(w.detail)}<br />
-          <span>建议：${escapeHtml(w.suggestion)}</span>
-        </div>`
-      )
-      .join("");
-    $("dlg-sql-plain").showModal();
-    runMotion("plain:dialog", $("dlg-sql-plain"), [{ opacity: 0 }, { opacity: 1 }], { duration: 220 });
-  } catch (e) {
-    showMessageDialog("SQL 拆解失败", String(e));
-  }
-}
-
-const SQL_MISTAKE_STORAGE_KEY = "cuesql.sql-mistakes.v1";
-let summaryActiveTab = "commands";
-let mistakesClearArmed = false;
-let mistakesClearTimer = null;
-
-function loadSqlMistakes() {
-  try {
-    const raw = localStorage.getItem(SQL_MISTAKE_STORAGE_KEY);
-    const list = raw ? JSON.parse(raw) : [];
-    return Array.isArray(list) ? list : [];
-  } catch {
-    return [];
-  }
-}
-
-function saveSqlMistakes(list) {
-  try {
-    localStorage.setItem(SQL_MISTAKE_STORAGE_KEY, JSON.stringify(list.slice(0, 30)));
-  } catch {}
-}
-
-function categorizeSqlMistake(diag) {
-  const code = Number(diag?.code || 0);
-  const text = `${diag?.title || ""} ${diag?.explanation || ""}`;
-  if ([1055, 1140].includes(code) || /only_full_group_by|分组|GROUP BY/i.test(text)) {
-    return "分组与聚合列冲突";
-  }
-  if ([1062, 1169, 1451, 1452, 1216, 1217, 1215].includes(code) || /外键|唯一|约束|foreign|duplicate/i.test(text)) {
-    return "外键 / 唯一约束冲突";
-  }
-  if (code === 1054 || /Unknown column|字段.*不存在|列.*不存在/i.test(text)) {
-    return "字段不存在";
-  }
-  if (code === 1146 || /table.*doesn't exist|表.*不存在/i.test(text)) {
-    return "表不存在";
-  }
-  if (code === 1064 || /syntax|语法/i.test(text)) {
-    return "SQL 语法错误";
-  }
-  if ([1045, 1049, 2003, 2005, 2013].includes(code)) {
-    return "连接与权限问题";
-  }
-  return "其他执行错误";
-}
-
-function recordSqlMistake(sql, diag = {}) {
-  const text = String(sql || "").trim();
-  if (!text) return;
-  const category = categorizeSqlMistake(diag);
-  const key = `${category}:${diag.code || diag.title || "unknown"}`;
-  const now = Date.now();
-  const list = loadSqlMistakes();
-  let item = list.find((m) => m.key === key);
-  if (!item) {
-    item = {
-      key,
-      category,
-      code: diag.code ? String(diag.code) : "",
-      title: diag.title || category,
-      count: 0,
-      lastAt: now,
-      sqlPreview: text.length > 260 ? `${text.slice(0, 260)}…` : text,
-      reason: diag.explanation || "数据库返回了执行错误。",
-      fix: diag.fixedSql || diag.suggestion || "根据提示修正列名、表名、分组列或约束条件后重试。",
-      samples: [],
-    };
-    list.unshift(item);
-  }
-  item.count += 1;
-  item.lastAt = now;
-  item.title = diag.title || item.title;
-  item.reason = diag.explanation || item.reason;
-  item.fix = diag.fixedSql || diag.suggestion || item.fix;
-  item.sqlPreview = text.length > 260 ? `${text.slice(0, 260)}…` : text;
-  item.samples = [text.slice(0, 160), ...(item.samples || []).filter((s) => s !== text.slice(0, 160))].slice(0, 3);
-  saveSqlMistakes(list);
-}
-
-function formatMistakeTime(ts) {
-  try {
-    return new Date(ts).toLocaleString("zh-CN", { hour12: false });
-  } catch {
-    return "";
-  }
-}
-
-function renderMistakeBook() {
-  const list = loadSqlMistakes();
-  const stats = $("mistakes-stats-line");
-  const cards = $("mistakes-cards");
-  const clearBtn = $("btn-mistakes-clear");
-  if (!stats || !cards) return;
-  const totalCount = list.reduce((sum, m) => sum + Number(m.count || 0), 0);
-  stats.textContent = list.length
-    ? `已记录 ${list.length} 类高频错误，累计 ${totalCount} 次失败。按错误类型归类，点击清空可重新开始复盘。`
-    : "还没有错题记录。执行失败的 SQL 会自动归类到这里，方便对照原因与正确写法。";
-  cards.innerHTML = "";
-  list.forEach((m) => {
-    const card = document.createElement("div");
-    card.className = "mistake-card";
-    card.innerHTML = `
-      <div class="mistake-head">
-        <span class="mistake-freq">${Number(m.count || 0)} 次</span>
-        <span>${escapeHtml(m.category)}</span>
-        ${m.code ? `<span class="muted">错误码 ${escapeHtml(m.code)}</span>` : ""}
-        <span class="muted">最近：${escapeHtml(formatMistakeTime(m.lastAt))}</span>
-      </div>
-      <pre class="mistake-sql">${escapeHtml(m.sqlPreview || "")}</pre>
-      <div class="mistake-reason">原因：${escapeHtml(m.reason || "")}</div>
-      <div class="mistake-fix">正确写法 / 建议：${escapeHtml(m.fix || "")}</div>
-    `;
-    cards.appendChild(card);
-  });
-  if (clearBtn) clearBtn.disabled = list.length === 0;
-}
-
-function switchSummaryTab(tab) {
-  summaryActiveTab = tab === "mistakes" ? "mistakes" : "commands";
-  const dlg = $("dlg-learning-summary");
-  const apply = () => {
-    document.querySelectorAll("#summary-tabs [data-summary-tab]").forEach((btn) => {
-      const active = btn.dataset.summaryTab === summaryActiveTab;
-      btn.classList.toggle("active", active);
-      btn.setAttribute("aria-selected", active ? "true" : "false");
-    });
-    $("summary-commands-view")?.classList.toggle("hidden", summaryActiveTab !== "commands");
-    $("summary-mistakes-view")?.classList.toggle("hidden", summaryActiveTab !== "mistakes");
-    $("btn-summary-export")?.classList.toggle("hidden", summaryActiveTab !== "commands");
-    if (summaryActiveTab === "mistakes") renderMistakeBook();
-  };
-  if (dlg?.open) animateModalHeight(dlg, apply);
-  else apply();
-}
 
 async function openSandboxDiffDialog({ confirmMode = false } = {}) {
   const dlg = $("dlg-sandbox-diff");
@@ -2927,6 +895,11 @@ async function refreshSandboxDiff() {
   try {
     const changes = await api.getSandboxChanges();
     const totalRows = (changes || []).reduce((sum, c) => sum + (c.rows?.length || 0), 0);
+    const totalAffected = (changes || []).reduce(
+      (sum, c) => sum + Number(c.totalAffected || c.rows?.length || 0),
+      0
+    );
+    const hasTruncated = (changes || []).some((c) => Boolean(c.truncated));
     if (!changes || changes.length === 0) {
       summaryEl.textContent = appState.safetyState?.hasUncommitted
         ? "本次沙盒事务已暂存改动，但暂未采集到可逐字段对比的行数据；可先回滚或继续修改后再查看。"
@@ -2934,7 +907,9 @@ async function refreshSandboxDiff() {
       listEl.innerHTML = `<div class="diff-empty">暂无可以展示的变更对比</div>`;
       return;
     }
-    summaryEl.textContent = `本次沙盒事务共 ${changes.length} 条写操作，采集到 ${totalRows} 行前后对比。绿色为新增行，黄色为修改字段，红色为删除行。`;
+    summaryEl.textContent = hasTruncated
+      ? `已展示前 500 行变更样本（本次沙盒事务共 ${changes.length} 条写操作，累计影响 ${totalAffected} 行）。绿色为新增行，黄色为修改字段，红色为删除行。`
+      : `本次沙盒事务共 ${changes.length} 条写操作，采集到 ${totalRows} 行前后对比。绿色为新增行，黄色为修改字段，红色为删除行。`;
     listEl.innerHTML = changes
       .map((change) => {
         const kindLabel =
@@ -2988,41 +963,6 @@ async function commitSandboxFromDiff() {
   }
 }
 
-async function openLearningSummaryDialog(isExitPrompt = false) {
-  try {
-    const summary = await api.getLearningSummary();
-    $("summary-title").textContent = isExitPrompt
-      ? "本次学习总结（退出前提醒）"
-      : "高频 SQL 命令学习总结 (Ctrl+L)";
-    $("summary-stats-line").textContent = `本次会话共有效执行 ${summary.totalValidSql} 条 SQL，以下为 Top 5 高频命令要点：`;
-
-    const cards = $("summary-cards");
-    cards.innerHTML = "";
-    if (!summary.topCommands.length) {
-      cards.innerHTML = `<div class="summary-card">暂无有效 SQL 执行记录，运行几条 SQL 后再来查看吧！</div>`;
-    } else {
-      for (const item of summary.topCommands) {
-        const div = document.createElement("div");
-        div.className = "summary-card";
-        div.innerHTML = `
-          <div class="font-semibold text-sm">${escapeHtml(item.command)}（${item.count} 次）— ${escapeHtml(item.title)}</div>
-          <div class="text-sm mt-2">${escapeHtml(item.tip)}</div>
-          <div class="text-xs font-mono text-muted mt-2">示例：${escapeHtml(item.example)}</div>
-        `;
-        cards.appendChild(div);
-      }
-    }
-
-    $("chk-summary-dont-ask").checked = false;
-    $("summary-dont-ask-wrap").classList.toggle("hidden", !isExitPrompt);
-    $("btn-summary-exit").classList.toggle("hidden", !isExitPrompt);
-    renderMistakeBook();
-    switchSummaryTab(summaryActiveTab);
-    $("dlg-learning-summary").showModal();
-  } catch (e) {
-    showMessageDialog("生成学习总结失败", String(e));
-  }
-}
 
 /* ==================== F1 离线语法速查库 ==================== */
 function highlightMatches(text, query) {
@@ -3283,6 +1223,7 @@ async function handleDroppedFiles(paths) {
     tblHtml += `</tbody></table>`;
     sampleWrap.innerHTML = tblHtml;
 
+    updateDeterminateProgress("csv", { percent: 0, visible: false });
     syncCustomSelectsIn($("dlg-csv-import"));
     $("dlg-csv-import").showModal();
     setStatus("CSV 编码与列类型预览已就绪");
@@ -3291,396 +1232,6 @@ async function handleDroppedFiles(paths) {
   }
 }
 
-/* ==================== 全局命令面板 (Ctrl+K) ==================== */
-function resolvePaletteContextTarget() {
-  const tab = getActiveTab();
-  let database = tab?.meta?.database || null;
-  let table = tab?.meta?.table || null;
-
-  if (!database && selectedTreeKey) {
-    if (selectedTreeKey.startsWith("db:")) {
-      database = selectedTreeKey.slice(3);
-    } else if (selectedTreeKey.startsWith("tbl:")) {
-      const rest = selectedTreeKey.slice(4);
-      const dot = rest.indexOf(".");
-      if (dot > 0) {
-        database = rest.slice(0, dot);
-        table = rest.slice(dot + 1);
-      }
-    } else if (selectedTreeKey.startsWith("col:")) {
-      const parts = selectedTreeKey.slice(4).split(".");
-      if (parts.length >= 2) {
-        database = parts[0];
-        table = parts[1];
-      }
-    }
-  }
-
-  if (!database) {
-    database = appState.activeConnection?.database || appState.metadata?.databases?.[0] || null;
-  }
-  if (!table && database) {
-    const tbls = appState.metadata?.tables?.[database];
-    if (Array.isArray(tbls) && tbls.length === 1) {
-      table = tbls[0];
-    }
-  }
-  return { database, table };
-}
-
-function getPaletteActions() {
-  const { database, table } = resolvePaletteContextTarget();
-  return [
-    {
-      label: "新建数据表（可视化表设计器）",
-      hint: "New Table",
-      keywords: "新建表 创建表 建表 设计器 new table xjb cjb",
-      run: () => {
-        if (!appState.activeConnection || !database) {
-          showFluentToast("请先连接数据库并选择目标库", "warn");
-          return;
-        }
-        openTableDesignTab(database, "new_table", true);
-      },
-    },
-    {
-      label: table ? `打开表数据视图：${database}.${table}` : "打开当前表数据视图",
-      hint: "Table Data",
-      keywords: "打开表 表数据 浏览 编辑 网格 table data dkbsj",
-      run: () => {
-        if (!appState.activeConnection || !database || !table) {
-          showFluentToast("请先在左侧对象树中选中一张数据表", "warn");
-          return;
-        }
-        openTableDataTab(database, table);
-      },
-    },
-    {
-      label: table ? `设计当前表结构：${database}.${table}` : "设计当前表结构",
-      hint: "Table Design",
-      keywords: "设计表 修改表结构 字段 索引 design table sjb bjg",
-      run: () => {
-        if (!appState.activeConnection || !database || !table) {
-          showFluentToast("请先在左侧对象树中选中一张数据表", "warn");
-          return;
-        }
-        openTableDesignTab(database, table, false);
-      },
-    },
-    {
-      label: database ? `打开数据库 ER 关系图：${database}` : "打开数据库 ER 关系图",
-      hint: "ER Diagram",
-      keywords: "er 关系图 实体关系 外键 拓扑 diagram gx",
-      run: () => {
-        if (!appState.activeConnection || !database) {
-          showFluentToast("请先连接数据库并选择要查看的库", "warn");
-          return;
-        }
-        openErDiagramTab(database, table || null);
-      },
-    },
-    {
-      label: table ? `生成测试数据：${database}.${table}` : "生成模拟测试数据",
-      hint: "Test Data",
-      keywords: "生成测试数据 造数 填充 批量插入 test data scsj cssj",
-      run: () => {
-        if (!appState.activeConnection || !database || !table) {
-          showFluentToast("请先在左侧对象树中选中一张数据表", "warn");
-          return;
-        }
-        openMockDataDialog(database, table);
-      },
-    },
-    {
-      label: "多格式导出（CSV / JSON / SQL / Markdown）",
-      hint: "Export",
-      keywords: "导出 结果集 csv json sql markdown export dc dcsj",
-      run: () => {
-        const tab = getActiveTab();
-        if (tab?.kind === "table-data" && activeWorkbenchView?.exportCurrentView) {
-          activeWorkbenchView.exportCurrentView();
-          return;
-        }
-        const res = tab?.result;
-        if (!res || res.kind !== "rows") {
-          showFluentToast("请先在当前标签执行查询或打开表数据视图后再导出", "warn");
-          return;
-        }
-        openExportDataDialog({
-          database: appState.activeConnection?.database || null,
-          table: null,
-          columns: res.columns,
-          rows: getProcessedRows(tab),
-          formatter: formatRowsAs,
-        });
-      },
-    },
-    {
-      label: "流式导入 .sql 脚本",
-      hint: "SQL Import",
-      keywords: "导入 sql 脚本 执行文件 delimiter drsql",
-      run: () => openSqlImportDialog("", database || null),
-    },
-    {
-      label: "导入 CSV 自动建表",
-      hint: "CSV Import",
-      keywords: "导入 csv 建表 表格 drcsv",
-      run: async () => {
-        const csvPath = await api.pickLocalFile("选择要导入建表的 CSV 文件", "CSV 文件", ["csv"]).catch(() => null);
-        if (csvPath) await handleDroppedFiles([csvPath]);
-      },
-    },
-    {
-      label: "刷新数据库对象树",
-      hint: "Refresh Tree",
-      keywords: "刷新对象树 刷新元数据 库表 refresh metadata sxs sxdxs",
-      run: refreshSchemaMetadata,
-    },
-    {
-      label: "全部折叠数据库对象节点",
-      hint: "Collapse Tree",
-      keywords: "折叠全部 收起对象树 collapse tree zd qbzd",
-      run: () => {
-        expandedDbs.clear();
-        expandedTables.clear();
-        renderSchemaTree();
-      },
-    },
-    {
-      label: "刷新应用界面",
-      hint: "Ctrl+Shift+R",
-      keywords: "刷新应用 刷新界面 重新加载 reload refresh sxyy sxjm",
-      run: handleRefreshApp,
-    },
-    { label: "切换到：正常模式", hint: "立即生效", keywords: "正常模式 切换模式 normal zcms", run: () => handleModeSwitch("Normal") },
-    { label: "切换到：只读模式", hint: "仅放行查询", keywords: "只读模式 切换模式 readonly zdms", run: () => handleModeSwitch("ReadOnly") },
-    { label: "切换到：沙盒模式", hint: "暂存改动可回滚", keywords: "沙盒模式 切换模式 事务 sandbox shms", run: () => handleModeSwitch("Sandbox") },
-    { label: "新建 SQL 查询标签页", hint: "Ctrl+N", keywords: "新建标签 查询 new tab xjbq", run: () => addNewTab() },
-    {
-      label: "重命名当前标签",
-      hint: "双击标签",
-      keywords: "重命名 标签 改名 rename tab cmmbq",
-      run: () => {
-        const cur = getActiveTab();
-        if (cur) startTabRename(cur.id);
-      },
-    },
-    { label: "打开 SQL 执行历史", hint: "Ctrl+O", keywords: "历史记录 查询历史 history lsjl", run: openHistoryDialog },
-    { label: "EXPLAIN 性能体检", hint: "Ctrl+E", keywords: "explain 性能 体检 执行计划 xntj", run: handleExplainSql },
-    { label: "SQL 一键格式化", hint: "Ctrl+Shift+F", keywords: "格式化 美化 format gsh", run: handleFormatSql },
-    { label: "SQL 命令与语法离线手册", hint: "F1", keywords: "命令手册 语法速查 帮助 cheatsheet help mlsc yfsc", run: openHelpDialog },
-    { label: "高频 SQL 命令学习总结", hint: "Ctrl+L", keywords: "学习总结 高频命令 summary xxzj", run: () => openLearningSummaryDialog(false) },
-    { label: "连接管理 / 切换数据库", hint: "Connections", keywords: "连接管理 切换数据库 新建连接 connections ljgl", run: openConnectionsDialog },
-    { label: "环境与本地 3306 端口自检", hint: "F5", keywords: "环境自检 端口检测 3306 env hizj", run: handleEnvCheck },
-    { label: "打开设置中心", hint: "Ctrl+,", keywords: "设置中心 偏好 settings szzx", run: () => openSettingsDialog() },
-    {
-      label: "自定义背景与终端样式",
-      hint: "外观定制",
-      keywords: "背景 纯色 渐变 图片 字体颜色 终端 磨砂 background terminal zdybj zdsy",
-      run: () => openSettingsDialog("appearance"),
-    },
-    { label: "存储空间管理", hint: "Storage", keywords: "存储空间管理 存储 空间 清理 缓存 数据 storage space clean ccgl qlhc", run: () => openSettingsDialog("storage") },
-    { label: "打开本地数据目录", hint: "Data Dir", keywords: "打开本地数据目录 数据目录 文件夹 data folder dksjml", run: () => api.openDataDir().catch((e) => showFluentToast(String(e), "warn")) },
-    { label: "一键切换暗黑 / 当前偏好主题", hint: "Theme", keywords: "切换主题 暗黑 浅色 配色 theme qhzt", run: toggleDarkPreferredTheme },
-    {
-      label: "切换护眼模式（局部暖色滤镜）",
-      hint: "Eye Care",
-      keywords: "护眼模式 暖色 滤镜 低蓝光 eye care hyms",
-      run: toggleEyeCareMode,
-    },
-    {
-      label: "切换视觉性能：简洁极速",
-      hint: "Eco",
-      keywords: "性能 简洁极速 省电 纯实色 eco xndw jjjs",
-      run: () => setPerfTierAndSave("eco"),
-    },
-    {
-      label: "切换视觉性能：均衡细腻",
-      hint: "Balanced",
-      keywords: "性能 均衡细腻 默认 balanced xndw jhxn",
-      run: () => setPerfTierAndSave("balanced"),
-    },
-    {
-      label: "切换视觉性能：液态玻璃",
-      hint: "Liquid",
-      keywords: "性能 液态玻璃 悬浮岛 磨砂 liquid glass xndw ytbl",
-      run: () => setPerfTierAndSave("liquid"),
-    },
-    {
-      label: "切换快捷栏布局：底部悬浮",
-      hint: "Bottom Dock",
-      keywords: "dock 底部悬浮 快捷栏 布局 bottom dbxf",
-      run: () => setDockPositionAndSave("bottom"),
-    },
-    {
-      label: "切换快捷栏布局：右侧垂直悬浮",
-      hint: "Right Dock",
-      keywords: "dock 右侧悬浮 垂直 快捷栏 布局 right ycxf",
-      run: () => setDockPositionAndSave("right"),
-    },
-    {
-      label: "切换快捷栏布局：经典顶栏",
-      hint: "Top Bar",
-      keywords: "dock 经典顶栏 顶部工具栏 布局 top jddl",
-      run: () => setDockPositionAndSave("top"),
-    },
-    { label: "收起 / 展开左侧对象栏", hint: "Ctrl+B", keywords: "折叠侧边栏 收起 展开 隐藏侧栏 sidebar zdcl sqzk", run: toggleSidebarVisibility },
-    {
-      label: "切换 Dock 空闲柔和淡化",
-      hint: "悬浮栏防干扰",
-      keywords: "dock 淡化 空闲 隐身 快捷栏 fade xsdh",
-      run: () => {
-        const nextVal = appState.settings?.appearance?.dock_idle_fade === false;
-        return updateAppearanceAndPersist(
-          (ap) => {
-            ap.dock_idle_fade = nextVal;
-          },
-          () => (nextVal ? "已开启 Dock 空闲柔和淡化" : "已关闭 Dock 空闲柔和淡化")
-        );
-      },
-    },
-    {
-      label: "切换智能记忆常用补全",
-      hint: "智能推荐",
-      keywords: "智能补全 常用 记忆 习惯 推荐 tab completion znbq",
-      run: async () => {
-        if (!appState.settings) return;
-        const next = JSON.parse(JSON.stringify(appState.settings));
-        next.editor = next.editor || {};
-        const nextVal = next.editor.smart_completion_habits === false;
-        next.editor.smart_completion_habits = nextVal;
-        const saved = await api.updateSettings(next);
-        appState.settings = saved;
-        if (!nextVal) {
-          updateCompletionHabits(null, false);
-        } else {
-          const snap = await api.getCompletionHabits().catch(() => null);
-          updateCompletionHabits(snap, true);
-        }
-        setStatus(nextVal ? "已开启智能记忆常用补全" : "已关闭智能记忆常用补全");
-      },
-    },
-    {
-      label: "清空补全习惯",
-      hint: "重置推荐排序",
-      keywords: "清空 重置 补全 习惯 常用 qkbqxg",
-      run: async () => {
-        await api.clearCompletionHabits();
-        updateCompletionHabits(null, appState.settings?.editor?.smart_completion_habits !== false);
-        showFluentToast("已清空补全习惯，已恢复默认排序", "success");
-        setStatus("已清空补全习惯");
-      },
-    },
-    {
-      label: "信息密度：紧凑模式",
-      hint: "Compact",
-      keywords: "信息密度 紧凑 行高 表格 density compact xxmd jc",
-      run: () =>
-        updateAppearanceAndPersist(
-          (ap) => {
-            ap.density = "compact";
-          },
-          () => "已切换为紧凑信息密度"
-        ),
-    },
-    {
-      label: "信息密度：舒适模式",
-      hint: "Comfortable",
-      keywords: "信息密度 舒适 默认 行高 density comfortable xxmd ss",
-      run: () =>
-        updateAppearanceAndPersist(
-          (ap) => {
-            ap.density = "comfortable";
-          },
-          () => "已切换为舒适信息密度"
-        ),
-    },
-    {
-      label: "信息密度：宽松模式",
-      hint: "Spacious",
-      keywords: "信息密度 宽松 大行距 density spacious xxmd ks",
-      run: () =>
-        updateAppearanceAndPersist(
-          (ap) => {
-            ap.density = "spacious";
-          },
-          () => "已切换为宽松信息密度"
-        ),
-    },
-    {
-      label: "切换表格交替行底纹（斑马纹）",
-      hint: "Stripes",
-      keywords: "交替行底纹 斑马纹 表格 对比 zebra stripes bzm jthdw",
-      run: () => {
-        const nextVal = appState.settings?.appearance?.table_zebra_stripes === false;
-        return updateAppearanceAndPersist(
-          (ap) => {
-            ap.table_zebra_stripes = nextVal;
-          },
-          () => (nextVal ? "已开启表格交替行底纹" : "已关闭表格交替行底纹")
-        );
-      },
-    },
-    ...Object.entries(APPEARANCE_RECIPES).map(([key, info]) => ({
-      label: `应用外观配方：${info.label}`,
-      hint: "一键配置",
-      keywords: `外观配方 风格 预设 ${info.label} ${key} wgpf`,
-      run: () =>
-        applyAppearanceRecipe(key, { save: true }).then(() =>
-          setStatus(`已应用外观配方：${info.label}`)
-        ),
-    })),
-    { label: "界面重置为 100% 缩放", hint: "Ctrl+0", keywords: "缩放 放大 缩小 重置 zoom sf", run: () => adjustUiScale(0, true) },
-    { label: "新手教程（5 页产品引导）", hint: "Onboarding", keywords: "新手教程 引导 入门 tutorial xsjc", run: () => openOnboardingDialog(0) },
-    { label: "意见反馈（Bug / 建议 / 咨询）", hint: "Feedback", keywords: "意见反馈 反馈 bug 建议 咨询 feedback yjfk fk", run: () => openFeedbackDialog() },
-    { label: "检查软件更新", hint: "Update", keywords: "检查更新 更新 软件更新 检查版本 update jcgx gx", run: () => checkForUpdatesInteractive() },
-  ];
-}
-
-function renderPaletteList(query, force = false) {
-  const q = query.trim().toLowerCase();
-  if (!force && $("dlg-command-palette")?.open && q === paletteLastRenderKey) {
-    return;
-  }
-  paletteLastRenderKey = q;
-  const actions = getPaletteActions();
-  filteredPaletteActions = q
-    ? actions.filter(
-        (a) =>
-          a.label.toLowerCase().includes(q) ||
-          a.hint.toLowerCase().includes(q) ||
-          (a.keywords && a.keywords.toLowerCase().includes(q))
-      )
-    : actions;
-  paletteIndex = 0;
-
-  const list = $("palette-list");
-  list.innerHTML = "";
-  filteredPaletteActions.forEach((act, idx) => {
-    const li = document.createElement("li");
-    if (idx === 0) li.classList.add("active");
-    li.innerHTML = `<span>${escapeHtml(act.label)}</span><span class="ctx-shortcut">${escapeHtml(act.hint)}</span>`;
-    li.addEventListener("click", () => {
-      $("dlg-command-palette").close();
-      act.run();
-    });
-    list.appendChild(li);
-  });
-}
-
-function openCommandPalette() {
-  $("palette-input").value = "";
-  renderPaletteList("", true);
-  $("dlg-command-palette").showModal();
-  syncDockActiveIndicators();
-  $("palette-input").focus();
-}
-
-function closeCommandPalette() {
-  $("palette-input").value = "";
-  const dlg = $("dlg-command-palette");
-  if (dlg?.open) dlg.close();
-}
 
 /* 高频外观/模式切换的持久化：300ms 防抖 + 最新值覆盖（Latest-Wins），消除高频写盘 I/O 阻塞 */
 let settingsPersistTimer = null;
@@ -3738,35 +1289,88 @@ async function updateAppearanceAndPersist(mutator, statusMsg = null) {
 
 async function selectAppearancePolarity(targetDark, originCoords = null) {
   if (!appState.settings) return;
-  const cur = appState.settings.appearance?.theme || "light";
-  const prefRaw = appState.settings.appearance?.preferred_theme || "light";
-  const pref = prefRaw && !resolveIsDark(prefRaw) ? prefRaw : "light";
+  const cur = normalizeThemeKey(appState.settings.appearance?.theme || "light");
+  const prefRaw = normalizeThemeKey(appState.settings.appearance?.preferred_theme || "light");
+  const pref = prefRaw && !resolveIsDark(prefRaw) && prefRaw !== "warm-paper" ? prefRaw : "light";
   const nextTheme = targetDark ? (resolveIsDark(cur) ? cur : "dark") : pref;
 
+  setEyeCarePrevTheme(null);
   const nextSettings = JSON.parse(JSON.stringify(appState.settings));
-  if (!resolveIsDark(cur) && targetDark) {
+  if (!resolveIsDark(cur) && cur !== "warm-paper" && targetDark) {
     nextSettings.appearance.preferred_theme = cur;
   }
+  const prevId = resolveEffectiveTheme(cur);
+  const nextId = resolveEffectiveTheme(nextTheme);
   nextSettings.appearance.theme = nextTheme;
+  nextSettings.appearance.eye_care = nextId === "warm-paper";
+  if (nextSettings.appearance.gradient_follow_theme !== false) {
+    const themeGrad = THEME_GRADIENT_PRESETS[nextId] || THEME_GRADIENT_PRESETS.light;
+    nextSettings.appearance.bg_gradient_id = `theme:${nextId}`;
+    nextSettings.appearance.bg_gradient_start = themeGrad.start;
+    nextSettings.appearance.bg_gradient_end = themeGrad.end;
+    nextSettings.appearance.bg_gradient_angle = themeGrad.angle;
+  }
   appState.settings = nextSettings;
   runViewTransition(
     () => {
       applyVisualSettings(nextSettings);
+      syncDockActiveIndicators();
     },
-    { originCoords, prevThemeId: cur, nextThemeId: nextTheme }
+    { originCoords, prevThemeId: prevId, nextThemeId: nextId }
   );
   setStatus(`主题已切换为：${THEME_LABELS[nextTheme] || nextTheme}`);
   persistSettingsLatestWins(nextSettings);
 }
 
-async function toggleEyeCareMode() {
-  const nextEye = !Boolean(appState.settings?.appearance?.eye_care);
-  await updateAppearanceAndPersist(
-    (ap) => {
-      ap.eye_care = nextEye;
+function syncSidebarMicroButton(collapsed) {
+  const btn = $("btn-sidebar-micro-expand");
+  if (!btn) return;
+  const label = collapsed ? "展开对象浏览器 (Ctrl+B)" : "收起对象浏览器 (Ctrl+B)";
+  btn.title = label;
+  btn.setAttribute("aria-label", label);
+  btn.setAttribute("aria-expanded", collapsed ? "false" : "true");
+}
+
+async function toggleEyeCareMode(originCoords = null) {
+  if (!appState.settings) return;
+  const cur = normalizeThemeKey(appState.settings.appearance?.theme || "light");
+  const isCurrentlyEyeCare = resolveEffectiveTheme(cur) === "warm-paper";
+  let nextTheme;
+  if (isCurrentlyEyeCare) {
+    const prev = getEyeCarePrevTheme();
+    nextTheme = prev && prev !== "warm-paper" ? prev : "light";
+    setEyeCarePrevTheme(null);
+  } else {
+    setEyeCarePrevTheme(cur);
+    nextTheme = "warm-paper";
+  }
+
+  const nextSettings = JSON.parse(JSON.stringify(appState.settings));
+  const prevId = resolveEffectiveTheme(cur);
+  const nextId = resolveEffectiveTheme(nextTheme);
+  nextSettings.appearance.theme = nextTheme;
+  nextSettings.appearance.eye_care = nextId === "warm-paper";
+  if (nextSettings.appearance.gradient_follow_theme !== false) {
+    const themeGrad = THEME_GRADIENT_PRESETS[nextId] || THEME_GRADIENT_PRESETS.light;
+    nextSettings.appearance.bg_gradient_id = `theme:${nextId}`;
+    nextSettings.appearance.bg_gradient_start = themeGrad.start;
+    nextSettings.appearance.bg_gradient_end = themeGrad.end;
+    nextSettings.appearance.bg_gradient_angle = themeGrad.angle;
+  }
+  appState.settings = nextSettings;
+  runViewTransition(
+    () => {
+      applyVisualSettings(nextSettings);
+      syncDockActiveIndicators();
     },
-    () => (nextEye ? "已开启局部暖色护眼滤镜" : "已关闭局部暖色护眼滤镜")
+    { originCoords, prevThemeId: prevId, nextThemeId: nextId }
   );
+  setStatus(
+    nextId === "warm-paper"
+      ? `已开启护眼模式：${THEME_LABELS["warm-paper"] || "暖雾小猫"}`
+      : `已关闭护眼模式，恢复为：${THEME_LABELS[nextTheme] || nextTheme}`
+  );
+  persistSettingsLatestWins(nextSettings);
 }
 
 async function setPerfTierAndSave(tier) {
@@ -3811,141 +1415,6 @@ async function adjustUiScale(delta, reset = false) {
 }
 
 /* ==================== 核心运行、切模式、退出流转 ==================== */
-function openDirtyDecisionDialog(title, message, onDecision) {
-  activeDirtyCallback = onDecision;
-  $("dirty-title").textContent = title || "沙盒中有未提交修改";
-  $("dirty-pre").textContent = message;
-  $("dlg-dirty-decision").showModal();
-  requestAnimationFrame(() => {
-    $("btn-dirty-cancel")?.focus();
-  });
-}
-
-function getDangerConfirmVerb(sqlText) {
-  const upper = String(sqlText || "").trim().toUpperCase();
-  if (/^\s*DROP\b/i.test(upper)) return "确认执行 DROP 删除";
-  if (/^\s*TRUNCATE\b/i.test(upper)) return "确认清空整表 (TRUNCATE)";
-  if (/^\s*DELETE\b/i.test(upper)) return "确认执行 DELETE 删除";
-  if (/^\s*UPDATE\b/i.test(upper)) return "确认执行批量 UPDATE";
-  return "确认执行高危 SQL";
-}
-
-async function runOrStopSql(confirmDangerous = false, overrideTarget = null) {
-  if (appState.isExecuting) {
-    setStatus("正在发送 KILL QUERY 中断信号...");
-    try {
-      const msg = await api.stopActiveQuery();
-      setStatus(msg);
-    } catch (e) {
-      showMessageDialog("强停查询失败", String(e));
-    }
-    return;
-  }
-
-  if (!appState.activeConnection) {
-    openConnectionsDialog();
-    return;
-  }
-
-  if (!overrideTarget && getActiveTab()?.kind !== "sql") {
-    showFluentToast("当前处于可视化视图，请切换至 SQL 查询标签页后再运行语句", "info");
-    return;
-  }
-
-  const target = overrideTarget || getSelectedOrCurrentSqlTarget();
-  if (!target.sql) {
-    setStatus("没有可执行的 SQL 语句。");
-    return;
-  }
-
-  const tab = getActiveTab();
-  updateRunButtonUI(true);
-  setStatus("正在执行 SQL...");
-
-  try {
-    const outcome = await api.executeSql(target.sql, confirmDangerous, target.startLine || null);
-
-    if (outcome.safetyState) {
-      updateSafetyUI(outcome.safetyState);
-    }
-
-    if (outcome.sandboxReconnected) {
-      showMessageDialog(
-        "沙盒连接断开重连提醒",
-        "连接已断开重连，此前未提交的修改已自动回滚。\n（当前已重新恢复沙盒模式，新改动将继续暂存待提交）",
-        false
-      );
-    }
-
-    if (outcome.status === "needs_danger_confirm") {
-      activeDangerTarget = target;
-      const lines = (outcome.dangerousWarnings || []).map((w) => `• ${w.message}`);
-      lines.push("", `待执行语句：\n${target.sql}`);
-      $("danger-pre").textContent = lines.join("\n");
-      const dangerConfirmBtn = $("btn-danger-confirm");
-      if (dangerConfirmBtn) {
-        dangerConfirmBtn.textContent = getDangerConfirmVerb(target.sql);
-      }
-      $("dlg-danger-confirm").showModal();
-      requestAnimationFrame(() => {
-        $("btn-danger-cancel")?.focus();
-      });
-      setStatus("等待高危操作二次确认...");
-      return;
-    }
-
-    if (outcome.status === "diagnosis" && outcome.diagnosis) {
-      recordSqlMistake(target.sql, outcome.diagnosis);
-      setStatus(outcome.diagnosis.title || "SQL 执行被拦截或出错");
-      openErrorDoctorDialog(outcome.diagnosis, target);
-      return;
-    }
-
-    if (outcome.status === "ok" && outcome.result) {
-      updateSafetyUI(outcome.result.safetyState || outcome.safetyState);
-      if (
-        outcome.currentDatabase &&
-        appState.activeConnection &&
-        outcome.currentDatabase !== appState.activeConnection.database
-      ) {
-        appState.activeConnection.database = outcome.currentDatabase;
-        expandedDbs.add(outcome.currentDatabase);
-        renderDatabaseSelector();
-        renderSchemaTree();
-        updateEditorSchema(appState.metadata, outcome.currentDatabase);
-      }
-      tab.result = outcome.result;
-      tab.sortCol = -1;
-      tab.sortDir = 0;
-      renderResult(outcome.result);
-      setStatus(outcome.result.message || "执行完成");
-
-      if (appState.settings?.editor?.auto_save_history !== false) {
-        api.saveHistorySql(target.sql, tab.title).catch(() => {});
-      }
-      if (appState.settings?.editor?.smart_completion_habits !== false) {
-        setTimeout(() => {
-          api
-            .getCompletionHabits()
-            .then((snap) => updateCompletionHabits(snap, true))
-            .catch(() => {});
-        }, 120);
-      }
-    }
-  } catch (e) {
-    recordSqlMistake(target.sql, {
-      title: "SQL 执行异常",
-      explanation: String(e),
-      suggestion: "先确认连接是否正常，再检查 SQL 关键字、表名与字段名是否完整。",
-    });
-    setStatus("SQL 执行异常");
-    showMessageDialog("SQL 执行失败", String(e), true);
-  } finally {
-    updateRunButtonUI(false);
-  }
-}
-
-let modeSwitchSeq = 0;
 
 async function handleModeSwitch(targetMode, confirmRed = false, dirtyAction = null) {
   if (!appState.activeConnection || appState.isExecuting) return;
@@ -4179,7 +1648,7 @@ function resetConnectionForm() {
     $("cf-password").value = "";
     $("cf-password").placeholder = "输入密码（若无密码请留空）";
     $("cf-database").value = "";
-    $("cf-env").value = "green";
+    $("cf-env").value = "neutral";
     if ($("cf-auto-readonly")) $("cf-auto-readonly").checked = true;
     syncConnAutoReadOnlyVisibility();
     syncCustomSelectsIn($("dlg-connections"));
@@ -4249,16 +1718,36 @@ function showConnFeedback(text, isError = false) {
   });
 }
 
+let topbarProgressDepth = 0;
+
+function beginTopbarProgress() {
+  topbarProgressDepth += 1;
+  $("topbar-stream-progress")?.classList.add("is-active");
+}
+
+function endTopbarProgress() {
+  topbarProgressDepth = Math.max(0, topbarProgressDepth - 1);
+  if (topbarProgressDepth === 0) {
+    $("topbar-stream-progress")?.classList.remove("is-active");
+  }
+}
+
 async function connectById(id, { targetDatabase = null, isAutoReconnect = false } = {}) {
   setStatus(isAutoReconnect ? "正在自动恢复上次连接..." : "正在连接 MySQL...");
-  const info = await api.connectDb(id);
-  if (targetDatabase && targetDatabase !== info.database) {
-    try {
-      await api.useDatabase(targetDatabase);
-      info.database = targetDatabase;
-    } catch {
-      // 若上次库已被删除，保留当前连接默认库，不阻断连接恢复
+  beginTopbarProgress();
+  let info;
+  try {
+    info = await api.connectDb(id);
+    if (targetDatabase && targetDatabase !== info.database) {
+      try {
+        await api.useDatabase(targetDatabase);
+        info.database = targetDatabase;
+      } catch {
+        // 若上次库已被删除，保留当前连接默认库，不阻断连接恢复
+      }
     }
+  } finally {
+    endTopbarProgress();
   }
   appState.activeConnection = info;
   if (info.database) expandedDbs.add(info.database);
@@ -4493,20 +1982,20 @@ function initSplitResizers() {
     document.body.style.cursor = "col-resize";
   });
 
-  // 点击抽屉外工作区空白处收起悬浮侧栏（宽屏固定停靠态与内部操作不触发；<=960px 窄屏临时抽屉可收起）
+  // 点击抽屉外工作区空白处收起悬浮侧栏（捕获阶段处理，白名单豁免展开胶囊/顶栏/Dock 按钮，防止与 click 二次触发竞态）
   document.addEventListener("pointerdown", (ev) => {
     if (draggingV || !sidebar || sidebar.classList.contains("hidden")) return;
     if (window.innerWidth > 960 && document.documentElement.getAttribute("data-sidebar-pinned") === "true") return;
     const t = ev.target;
     if (!(t instanceof Node)) return;
     if (sidebar.contains(t)) return;
-    if (t instanceof Element && t.closest('#btn-toggle-sidebar, [data-dock-action="toggle-sidebar"], #resizer-v, dialog[open], [popover]')) {
+    if (t instanceof Element && t.closest('#btn-sidebar-micro-expand, #btn-toggle-sidebar, [data-dock-action="toggle-sidebar"], #resizer-v, dialog[open], [popover]')) {
       return;
     }
     if (t instanceof Element && t.closest(".workspace")) {
       closeSidebarOverlay();
     }
-  });
+  }, { capture: true });
 
   // 图钉 📌 停靠切换：完整复刻 Dock 入场编排（380ms EASE_STRUCTURAL + fill:"both" + 令牌守卫 anim.cancel() 零闪烁收尾）
   const animatePinnedMainShift = (nextPinned, curMainStyle, token) => {
@@ -4647,6 +2136,7 @@ function initSplitResizers() {
 
 /* ---------------- 入口初始化 ---------------- */
 async function bootstrap() {
+  initSqlMistakesStore().catch(() => {});
   ensureSidebarInnerWrapper();
   ensureSandboxInnerWrapper();
   try { initCustomSelects(); } catch (e) { console.error("[CueSQL] initCustomSelects failed:", e); }
@@ -4734,7 +2224,7 @@ async function bootstrap() {
   initDock({
     onSelectLight: (origin) => selectAppearancePolarity(false, origin),
     onSelectDark: (origin) => selectAppearancePolarity(true, origin),
-    onToggleEyeCare: () => toggleEyeCareMode(),
+    onToggleEyeCare: (origin) => toggleEyeCareMode(origin),
     onAction: async (act, btn, ev) => {
       if (act === "toggle-sidebar") {
         toggleSidebarVisibility();
@@ -4752,27 +2242,23 @@ async function bootstrap() {
         }
         openErDiagramTab(database, table || null);
       } else if (act === "import-export") {
-        const r = btn.getBoundingClientRect();
-        const dockPos = document.documentElement.getAttribute("data-dock-position") || "bottom";
-        const inTopbar = Boolean(btn.closest(".toolbar-dock-managed"));
-        const menuX = inTopbar
-          ? Math.max(8, Math.min(r.left, window.innerWidth - 220))
-          : dockPos === "right"
-            ? Math.max(8, r.left - 220)
-            : r.left;
-        const menuY = inTopbar
-          ? r.bottom + 8
-          : dockPos === "right"
-            ? r.top
-            : Math.max(8, r.top - 120);
+        const dynMenu = $("dynamic-context-menu");
+        const wasOpenByMe =
+          dynMenu &&
+          !dynMenu.classList.contains("hidden") &&
+          dynMenu.dataset.closing !== "1" &&
+          sharedContextMenu.state?.triggerEl === btn;
+        hideAllContextMenus();
+        if (wasOpenByMe) return;
         const tab = getActiveTab();
         const canExport = Boolean(
           (tab?.kind === "table-data" && activeWorkbenchView?.exportCurrentView) ||
             (tab?.result && tab.result.kind === "rows")
         );
         sharedContextMenu.mount($("dynamic-context-menu"), {
-          x: menuX,
-          y: menuY,
+          triggerEl: btn,
+          anchorEl: btn,
+          gap: 10,
           restoreFocusEl: btn,
           items: [
             { label: "流式导入 .sql 脚本…", action: "dock-import-sql" },
@@ -4825,8 +2311,7 @@ async function bootstrap() {
 
   await api.onMetadataReady(async (meta) => {
     finishMetadataLoading();
-    const snap = pendingTreeSnapshot;
-    pendingTreeSnapshot = null;
+    const snap = consumePendingTreeSnapshot();
     appState.metadata = meta;
     if (snap) {
       const validDbs = new Set(meta.databases || []);
@@ -5064,10 +2549,10 @@ async function bootstrap() {
     hideAllContextMenus();
     if (!wasHidden) return;
 
-    const curTheme = appState.settings?.appearance?.theme || "light";
+    const curTheme = normalizeThemeKey(appState.settings?.appearance?.theme || "light");
     const isDarkNow = resolveIsDark(curTheme);
-    const isEyeNow = Boolean(appState.settings?.appearance?.eye_care);
-    menu.querySelector('[data-more-theme="light"]')?.classList.toggle("is-active", !isDarkNow);
+    const isEyeNow = resolveEffectiveTheme(curTheme) === "warm-paper";
+    menu.querySelector('[data-more-theme="light"]')?.classList.toggle("is-active", !isDarkNow && !isEyeNow);
     menu.querySelector('[data-more-theme="dark"]')?.classList.toggle("is-active", isDarkNow);
     const eyeOpt = menu.querySelector('[data-more-theme="eye-care"]');
     if (eyeOpt) {
@@ -5165,7 +2650,7 @@ async function bootstrap() {
       hideAllContextMenus();
       if (opt === "light") await selectAppearancePolarity(false, origin);
       else if (opt === "dark") await selectAppearancePolarity(true, origin);
-      else if (opt === "eye-care") await toggleEyeCareMode();
+      else if (opt === "eye-care") await toggleEyeCareMode(origin);
       return;
     }
     const dockBtn = ev.target.closest("button[data-more-dock]");
@@ -5268,7 +2753,7 @@ async function bootstrap() {
   // 学习总结分段与 SQL 错题本
   $("summary-tabs").addEventListener("click", (ev) => {
     const btn = ev.target.closest("[data-summary-tab]");
-    if (!btn || btn.dataset.summaryTab === summaryActiveTab) return;
+    if (!btn || btn.dataset.summaryTab === uiCtx.summaryActiveTab) return;
     switchSummaryTab(btn.dataset.summaryTab);
   });
   $("btn-mistakes-clear").addEventListener("click", () => {
@@ -5290,9 +2775,7 @@ async function bootstrap() {
     if (mistakesClearTimer) clearTimeout(mistakesClearTimer);
     btn.textContent = "清空错题记录";
     if (hint) hint.textContent = "";
-    try {
-      localStorage.removeItem(SQL_MISTAKE_STORAGE_KEY);
-    } catch {}
+    clearSqlMistakesLocal();
     renderMistakeBook();
     showFluentToast("SQL 错题本已清空，可以重新积累复盘记录", "success");
   });
@@ -5341,9 +2824,19 @@ async function bootstrap() {
     };
 
     $("btn-csv-start").disabled = true;
+    updateDeterminateProgress("csv", {
+      percent: 15,
+      text: "正在自动建表并流式批量导入 CSV...",
+      visible: true,
+    });
     setStatus("正在自动建表并流式批量导入 CSV...");
     try {
       const res = await api.executeCsvImport(payload);
+      updateDeterminateProgress("csv", {
+        percent: 100,
+        text: `CSV 导入完成：${res.database}.${res.tableName}（共 ${res.importedRows} 行）`,
+        visible: true,
+      });
       $("dlg-csv-import").close();
       activeCsvPreview = null;
       setStatus(`CSV 导入完成：${res.database}.${res.tableName}（共 ${res.importedRows} 行，耗时 ${res.elapsedMs} ms）`);
@@ -5352,6 +2845,7 @@ async function bootstrap() {
       renderSchemaTree();
       updateEditorSchema(meta, appState.activeConnection?.database);
     } catch (e) {
+      updateDeterminateProgress("csv", { percent: 0, visible: false });
       showMessageDialog("CSV 导入失败", String(e));
     } finally {
       $("btn-csv-start").disabled = false;
@@ -5552,6 +3046,8 @@ async function bootstrap() {
       !ev.target.closest("#btn-run-menu") &&
       !ev.target.closest("#btn-more-menu") &&
       !ev.target.closest('[data-dock-action="more"]') &&
+      !ev.target.closest("#btn-import-export") &&
+      !ev.target.closest('[data-dock-action="import-export"]') &&
       !ev.target.closest("#history-popover") &&
       !ev.target.closest("#btn-history") &&
       !ev.target.closest('[data-dock-action="history"]') &&
@@ -5661,8 +3157,11 @@ async function bootstrap() {
     }
   });
 
-  document.querySelectorAll("[data-close]").forEach((btn) => {
-    btn.addEventListener("click", () => $(btn.dataset.close).close());
+  document.addEventListener("click", (ev) => {
+    const btn = ev.target instanceof Element ? ev.target.closest("[data-close]") : null;
+    if (!btn) return;
+    const dlg = btn.closest("dialog") || (btn.dataset.close ? $(btn.dataset.close) : null);
+    dlg?.close?.();
   });
 
   // 编辑器辅助弹窗关闭后自动将焦点归还编辑器（仅当无其他模态弹窗打开时）
@@ -5831,11 +3330,16 @@ async function bootstrap() {
 
   initSplitResizers();
   initSpatialNavigation();
-  document.documentElement.setAttribute(
-    "data-sidebar-collapsed",
-    $("sidebar")?.classList.contains("hidden") ? "true" : "false"
-  );
-  $("btn-sidebar-micro-expand")?.addEventListener("click", () => toggleSidebarVisibility(true));
+  const initCollapsed = $("sidebar")?.classList.contains("hidden");
+  document.documentElement.setAttribute("data-sidebar-collapsed", initCollapsed ? "true" : "false");
+  syncSidebarMicroButton(Boolean(initCollapsed));
+  $("btn-sidebar-micro-expand")?.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    toggleSidebarVisibility();
+  });
+  $("btn-create-db")?.addEventListener("click", () => {
+    openCreateDatabaseDialog({ onSwitchDatabase: switchDatabase });
+  });
   initV3Modals({
     onStatus: setStatus,
     onToast: showFluentToast,

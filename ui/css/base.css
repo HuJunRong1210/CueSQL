@@ -249,22 +249,6 @@ label,
   background: radial-gradient(circle at 82% 0%, var(--mode-atmosphere), transparent 52%);
 }
 
-/* 局部独立暖色护眼滤镜：仅覆盖编辑器与结果/输出区，严禁阻挡鼠标与选区 */
-.eye-care-overlay {
-  display: none;
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  user-select: none;
-  z-index: 4;
-  background: var(--eye-care-bg);
-  mix-blend-mode: var(--eye-care-blend);
-}
-
-:root[data-eye-care="on"] .eye-care-overlay {
-  display: block;
-}
-
 .hidden {
   display: none !important;
 }

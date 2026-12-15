@@ -20,3 +20,6 @@ connections.json
 .DS_Store
 Thumbs.db
 
+# Tauri 自动生成的权限 Schema
+src-tauri/gen/schemas/
+

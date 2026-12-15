@@ -59,6 +59,8 @@ export const api = {
   stopActiveQuery: () => invoke("stop_active_query"),
   previewTable: (database, table) => invoke("preview_table", { database, table }),
   showCreateTable: (database, table) => invoke("show_create_table", { database, table }),
+  createDatabase: (database, charset, collation) =>
+    invoke("create_database", { database, charset, collation }),
   explainSql: (sql) => invoke("explain_sql", { sql }),
   previewCsvImport: (filePath) => invoke("preview_csv_import", { filePath }),
   executeCsvImport: (payload) => invoke("execute_csv_import", payload),
@@ -191,6 +193,10 @@ export const api = {
   getCompletionHabits: () => invoke("get_completion_habits"),
   recordCompletionAdoption: (input) => invoke("record_completion_adoption", { input }),
   clearCompletionHabits: () => invoke("clear_completion_habits"),
+
+  loadSqlMistakes: () => invoke("load_sql_mistakes"),
+  saveSqlMistakes: (entries) => invoke("save_sql_mistakes", { entries }),
+  clearSqlMistakes: () => invoke("clear_sql_mistakes"),
 
   takePendingStartupAction: () => invoke("take_pending_startup_action"),
 };

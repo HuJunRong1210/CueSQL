@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-theme="light" data-perf-tier="eco" data-dock-position="bottom" data-eye-care="off">
+<html lang="zh-CN" data-theme="light" data-perf-tier="eco" data-dock-position="bottom">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -66,11 +66,11 @@
       <div class="toolbar-group toolbar-shrink-0">
         <div id="mode-segmented" class="segmented has-thumb" role="group" aria-label="SQL 执行安全模式" data-tip="切换 SQL 执行安全模式">
           <span id="mode-seg-thumb" class="seg-thumb" aria-hidden="true"></span>
-          <button class="seg-item active" data-mode="Normal" data-tip="正常模式：操作立即生效，高危语句二次确认">正常</button>
-          <button class="seg-item" data-mode="ReadOnly" data-tip="只读模式：仅放行查询类语句，拦截一切修改与结构变更">只读</button>
-          <button class="seg-item" data-mode="Sandbox" data-tip="沙盒模式：暂存改动待提交，拦截不可逆变更，支持随时回滚">沙盒</button>
+          <button class="seg-item active" data-mode="Normal" title="正常模式：操作立即生效，高危语句二次确认" data-tip="正常模式：操作立即生效，高危语句二次确认">正常</button>
+          <button class="seg-item" data-mode="ReadOnly" title="只读模式：仅放行查询类语句，拦截一切修改与结构变更" data-tip="只读模式：仅放行查询类语句，拦截一切修改与结构变更">只读</button>
+          <button class="seg-item" data-mode="Sandbox" title="沙盒模式：暂存改动待提交，拦截不可逆变更，支持随时回滚" data-tip="沙盒模式：暂存改动待提交，拦截不可逆变更，支持随时回滚">沙盒</button>
         </div>
-        <div id="sandbox-actions" class="sandbox-actions" aria-hidden="true">
+        <div id="sandbox-actions" class="sandbox-actions hidden" aria-hidden="true">
           <div id="sandbox-badge-wrap" class="sandbox-badge-wrap">
             <span id="sandbox-dirty-badge" class="dirty-badge hidden">0</span>
             <div id="sandbox-tooltip" class="sandbox-tooltip hidden"></div>
@@ -161,6 +161,9 @@
         </button>
       </div>
     </div>
+    <div id="topbar-stream-progress" class="topbar-stream-progress" aria-hidden="true">
+      <span class="topbar-stream-bar"></span>
+    </div>
   </header>
 
   <!-- 运行分裂胶囊下拉菜单（Top-Layer，统一 iOS 26 玻璃风格） -->
@@ -200,6 +203,9 @@
       <div class="sidebar-header">
         <span class="sidebar-title">数据库对象</span>
         <div class="sidebar-header-actions">
+          <button id="btn-create-db" type="button" class="btn-icon" title="创建数据库" aria-label="创建数据库" disabled>
+            <svg class="toolbar-svg icon-stroke" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M10 4.5V15.5M4.5 10H15.5" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></svg>
+          </button>
           <button id="btn-pin-sidebar" type="button" class="btn-icon sidebar-pin-btn" title="固定侧边栏到左侧" aria-label="固定侧边栏" aria-pressed="false">
             <svg class="toolbar-svg icon-stroke" fill="none" aria-hidden="true"><use href="#icon-pin" /></svg>
           </button>
@@ -246,7 +252,6 @@
         <!-- 编辑器容器 -->
         <div id="editor-pane" class="editor-pane">
           <div id="cm-host" class="cm-host"></div>
-          <div class="eye-care-overlay" aria-hidden="true"></div>
         </div>
       </div>
 
@@ -255,7 +260,6 @@
 
       <!-- 结果表格区 -->
       <div id="result-pane" class="result-pane">
-        <div class="eye-care-overlay" aria-hidden="true"></div>
         <!-- 结果表工具条（过滤 + 多格式一键复制 + 导出文件） -->
         <div id="result-toolbar" class="result-toolbar hidden">
           <input id="result-filter" class="result-filter" type="text" placeholder="当前结果实时过滤..." />
@@ -489,7 +493,7 @@
           <div class="setting-grid-2">
             <label class="setting-check">
               <input id="set-eye-care" type="checkbox" />
-              <span>局部暖色护眼（仅柔化编辑与结果区）</span>
+              <span>护眼模式（一键切换「暖雾小猫」主题）</span>
             </label>
             <label class="setting-check">
               <input id="set-zebra-stripes" type="checkbox" />
@@ -1036,6 +1040,16 @@
       <div id="csv-cols-wrap" class="csv-cols-wrap"></div>
       <div class="text-xs font-semibold mt-3 mb-2">样本数据预览（前几行）：</div>
       <div id="csv-sample-wrap" class="csv-sample-wrap"></div>
+      <div id="csv-progress-wrap" class="update-progress-wrap hidden mt-3">
+        <div class="update-progress-meta">
+          <span id="csv-progress-text">正在流式导入 CSV…</span>
+          <span class="spacer"></span>
+          <span id="csv-progress-pct" class="update-progress-percent">0%</span>
+        </div>
+        <div class="update-progress-track">
+          <div id="csv-progress-fill" class="update-progress-fill"></div>
+        </div>
+      </div>
     </div>
     <div class="modal-footer">
       <button type="button" class="btn btn-ghost" data-close="dlg-csv-import">取消 (Esc)</button>
@@ -1107,7 +1121,7 @@
           <div>
             <label>环境标签（可选）</label>
             <select id="cf-env">
-              <option value="neutral">无 · 默认环境</option>
+              <option value="neutral">无</option>
               <option value="green">本地开发（绿）</option>
               <option value="orange">测试环境（橙）</option>
               <option value="red">生产环境（红）</option>
@@ -1651,6 +1665,51 @@
       <button id="btn-unsaved-save" type="button" class="btn btn-primary">保存并离开</button>
     </div>
   </dialog>
+
+  <!-- 原生 <dialog>：创建数据库（惰性模板） -->
+  <dialog id="dlg-create-db" class="modal modal-md"><template>
+    <div class="modal-header">
+      <h3>创建数据库</h3>
+      <button type="button" class="btn-icon" data-close="dlg-create-db" aria-label="关闭创建数据库弹窗"><span aria-hidden="true">✕</span></button>
+    </div>
+    <div class="modal-body">
+      <div class="form-row mb-2">
+        <label for="createdb-name">数据库名称 <span class="text-danger">*</span></label>
+        <input id="createdb-name" type="text" maxlength="64" placeholder="例如：shop_prod 或 lesson_01" autocomplete="off" />
+      </div>
+      <div class="form-row two-col mb-2">
+        <div>
+          <label for="createdb-charset">字符集（CHARACTER SET）</label>
+          <select id="createdb-charset">
+            <option value="utf8mb4" selected>utf8mb4（推荐 · 完整 Unicode / Emoji）</option>
+            <option value="utf8mb3">utf8mb3（兼容旧版 utf8）</option>
+            <option value="gbk">gbk（中文国标双字节）</option>
+            <option value="latin1">latin1（单字节西文）</option>
+          </select>
+        </div>
+        <div>
+          <label for="createdb-collation">排序规则（COLLATE）</label>
+          <select id="createdb-collation"></select>
+        </div>
+      </div>
+      <label class="checkbox-line mb-2">
+        <input id="createdb-switch" type="checkbox" checked />
+        <span>创建后立即切换到该数据库</span>
+      </label>
+      <div class="text-xs text-muted mb-1">SQL 实时预览：</div>
+      <pre id="createdb-preview" class="msg-pre info"></pre>
+      <div id="createdb-safety-box" class="form-feedback warn hidden mt-2">
+        <span id="createdb-safety-msg"></span>
+        <button id="btn-createdb-switch-normal" type="button" class="btn btn-sm btn-primary ml-2">切换至正常模式并创建</button>
+      </div>
+      <div id="createdb-feedback" class="form-feedback hidden mt-2"></div>
+    </div>
+    <div class="modal-footer">
+      <button type="button" class="btn btn-ghost" data-close="dlg-create-db">取消 (Esc)</button>
+      <span class="spacer"></span>
+      <button id="btn-createdb-submit" type="button" class="btn btn-primary">创建数据库</button>
+    </div>
+  </template></dialog>
 
 </body>
 </html>

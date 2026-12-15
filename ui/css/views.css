@@ -2179,7 +2179,7 @@ dialog.feedback-modal { width: min(560px, 92vw); max-height: min(88vh, 680px); }
 .update-progress-meta { display: flex; align-items: center; gap: 0.5rem; font-size: 0.75rem; color: var(--text-muted); }
 .update-progress-percent, .update-progress-bytes { font-family: var(--mono); color: var(--text); }
 .update-progress-track { width: 100%; height: 6px; border-radius: var(--radius-sm); background: var(--surface-muted); overflow: hidden; }
-.update-progress-fill { width: 0%; height: 100%; border-radius: var(--radius-sm); background: var(--accent); }
+.update-progress-fill { width: 100%; height: 100%; border-radius: var(--radius-sm); background: var(--accent); transform-origin: left center; transform: scaleX(0); transition: transform 180ms cubic-bezier(0.25, 1, 0.5, 1); }
 .update-manual-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 0.45rem; }
 
 .storage-overview-card { padding: 0.625rem 0.875rem; border-radius: var(--radius-md); border: 1px solid var(--surface-l4-border); background: var(--surface-l4); display: flex; flex-direction: column; gap: 0.48rem; }

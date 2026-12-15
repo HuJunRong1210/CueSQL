@@ -2,6 +2,7 @@
 import {
   resolvePopoverMountTarget,
   clampPopoverToViewport,
+  positionAndAnimateAnchoredPopover,
   pushOverlay,
   closeOverlay,
 } from "./overlay-manager.js";
@@ -129,11 +130,19 @@ export class ContextMenuController {
     try {
       this.container.showPopover?.();
     } catch {}
-    clampPopoverToViewport(this.container, {
-      x: Number(nextState.x ?? 12),
-      y: Number(nextState.y ?? 12),
-      margin: 8,
-    });
+    if (nextState.anchorEl) {
+      positionAndAnimateAnchoredPopover(this.container, nextState.anchorEl, {
+        gap: Number(nextState.gap ?? 10),
+      });
+    } else {
+      this.container.style.bottom = "auto";
+      this.container.style.right = "auto";
+      clampPopoverToViewport(this.container, {
+        x: Number(nextState.x ?? 12),
+        y: Number(nextState.y ?? 12),
+        margin: 8,
+      });
+    }
     pushOverlay({
       id: "context-menu",
       el: this.container,

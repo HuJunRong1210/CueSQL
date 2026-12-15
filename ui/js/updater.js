@@ -321,7 +321,7 @@ async function handleDownloadOrRestart() {
   const progPct = $("update-progress-percent");
   const progBytes = $("update-progress-bytes");
   if (progLabel) progLabel.textContent = "正在连接 GitHub Releases 下载更新…";
-  if (progFill) progFill.style.width = "0%";
+  if (progFill) progFill.style.transform = "scaleX(0)";
   if (progPct) progPct.textContent = "0%";
   if (progBytes) progBytes.textContent = "";
   syncDialogActionState();
@@ -333,7 +333,7 @@ async function handleDownloadOrRestart() {
   try {
     progressUnlisten = await api.onUpdateProgress((payload) => {
       const pct = Math.min(100, Math.max(0, Math.round(Number(payload?.percent || 0))));
-      if (progFill) progFill.style.width = `${pct}%`;
+      if (progFill) progFill.style.transform = `scaleX(${pct / 100})`;
       if (progPct) progPct.textContent = `${pct}%`;
       if (progBytes) {
         const dl = formatMegabytes(payload?.downloaded);

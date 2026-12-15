@@ -389,10 +389,7 @@ export class TableDesignView {
     }
 
     const d = this.draft;
-    const modeBanner =
-      mode !== "Normal"
-        ? `<div class="tdv-banner tdv-banner-warn"><span><strong>${mode === "ReadOnly" ? "只读模式" : "沙盒模式"}拦截提示：</strong>CREATE / ALTER TABLE 属于会触发 MySQL 隐式提交的 DDL，已禁止直接执行（请先预览 DDL 并切换至「正常模式」）。</span></div>`
-        : "";
+    const modeBanner = "";
 
     const headerBar = `
       <div class="tdev-header-bar">

@@ -327,19 +327,29 @@ export function computeAnchoredPopoverLayout(popEl, anchorBtn, { gap = 10, margi
 
   let left = safe.left;
   let top = safe.top;
+  let bottomPinPx = null;
   let transformOrigin = "top right";
   let startTranslate = "translate3d(0, -10px, 0)";
 
   if (inDock && dockPos === "bottom") {
-    // 底部 Dock：严格在 Dock 正上方，底边 = Dock 顶边 - 12px
+    // 底部 Dock：底边严格贴齐 Dock 上缘 dockTop - 10px，避免内容高度变化引起悬空漂移
+    const dockEl = document.getElementById("cuesql-dock");
+    const rail = dockEl?.closest(".cuesql-dock-rail");
+    const dockTop = rail && dockEl
+      ? rail.getBoundingClientRect().bottom - dockEl.offsetHeight
+      : safe.bottom + OVERLAY_SAFE_MARGIN;
+    const targetBottomEdge = Math.max(safe.top + 120, Math.round(dockTop - gap));
+    const maxBottomH = Math.max(120, targetBottomEdge - safe.top);
     left = ar.left + ar.width / 2 - pw / 2;
-    top = safe.bottom - boxH;
+    bottomPinPx = Math.max(0, Math.round(safe.vh - targetBottomEdge));
+    popEl.style.maxHeight = `${Math.floor(Math.min(maxH, maxBottomH))}px`;
     transformOrigin = "bottom center";
-    startTranslate = "translate3d(0, 12px, 0)";
+    startTranslate = "translate3d(0, 10px, 0)";
   } else if (inDock && dockPos === "left") {
     // 左侧 Dock：左缘锚定 dockRight + 10px 向右展开，垂直居中并受上下安全区夹紧
     left = safe.left;
     top = ar.top + ar.height / 2 - boxH / 2;
+    popEl.style.maxHeight = `${Math.floor(maxH)}px`;
     transformOrigin = "left center";
     startTranslate = "translate3d(-10px, 0, 0)";
   } else {
@@ -348,17 +358,21 @@ export function computeAnchoredPopoverLayout(popEl, anchorBtn, { gap = 10, margi
     const openAbove = below < boxH && above > below;
     top = openAbove ? ar.top - boxH - 8 : ar.bottom + 8;
     left = Math.round(ar.right - pw);
+    popEl.style.maxHeight = `${Math.floor(maxH)}px`;
     transformOrigin = openAbove ? "bottom right" : "top right";
     startTranslate = openAbove ? "translate3d(0, 10px, 0)" : "translate3d(0, -10px, 0)";
   }
 
-  popEl.style.maxHeight = `${Math.floor(maxH)}px`;
   popEl.style.maxWidth = `${Math.floor(safe.right - safe.left)}px`;
   popEl.style.position = "fixed";
   popEl.style.left = `${Math.round(Math.max(safe.left, Math.min(left, safe.right - pw)))}px`;
-  popEl.style.top = `${Math.round(Math.max(safe.top, Math.min(top, safe.bottom - boxH)))}px`;
-  popEl.style.right = "auto";
-  popEl.style.bottom = "auto";
+  if (bottomPinPx !== null) {
+    popEl.style.top = "auto";
+    popEl.style.bottom = `${bottomPinPx}px`;
+  } else {
+    popEl.style.top = `${Math.round(Math.max(safe.top, Math.min(top, safe.bottom - boxH)))}px`;
+    popEl.style.bottom = "auto";
+  }
   popEl.style.transformOrigin = transformOrigin;
   popEl.dataset.animFrom = startTranslate;
   popEl.dataset.animOrigin = transformOrigin;

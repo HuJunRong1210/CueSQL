@@ -539,6 +539,45 @@ function runDockSwitchChoreography(dockEl, prevPos, nextPos) {
   const nextResBottom = resPane ? resPane.getBoundingClientRect().bottom : 0;
   bindDockEvents(dockEl);
 
+  // 左侧展开胶囊随 left Dock ↔ bottom/top Dock 切换执行纯 GPU 进退场
+  const microBtn = document.getElementById("btn-sidebar-micro-expand");
+  if (microBtn) {
+    if (prevPos !== "left" && nextPos === "left") {
+      microBtn.classList.add("is-dock-exiting");
+      interruptAndReplay(
+        "sidebar:micro-expand",
+        microBtn,
+        [
+          { opacity: 1, transform: "translate3d(0, 0, 0)" },
+          { opacity: 0, transform: "translate3d(-14px, 0, 0)" },
+        ],
+        {
+          channel: "dockSwitch",
+          duration: 280,
+          easing: EASE_STRUCTURAL,
+          onFinish: (aborted) => {
+            if (!aborted) microBtn.classList.remove("is-dock-exiting");
+          },
+        }
+      );
+    } else if (prevPos === "left" && nextPos !== "left") {
+      microBtn.classList.remove("is-dock-exiting");
+      interruptAndReplay(
+        "sidebar:micro-expand",
+        microBtn,
+        [
+          { opacity: 0, transform: "translate3d(-14px, 0, 0)" },
+          { opacity: 1, transform: "translate3d(0, 0, 0)" },
+        ],
+        {
+          channel: "dockSwitch",
+          duration: 280,
+          easing: EASE_STRUCTURAL,
+        }
+      );
+    }
+  }
+
   // 左侧 Dock 切换时完整复刻 Dock 入场编排（380ms EASE_STRUCTURAL + fill:"both" + token 守卫 anim.cancel()）
   if (mainPane) {
     const startTransform =
@@ -606,7 +645,7 @@ function runDockSwitchChoreography(dockEl, prevPos, nextPos) {
     const outEnd =
       prevPos === "left"
         ? "translate3d(-18px, 0, 0)"
-        : "translate3d(0, calc(100% + 12px), 0)";
+        : "translate3d(0, 18px, 0)";
     runMotion(
       "dock:exit-clone",
       dockClone,
@@ -697,7 +736,7 @@ function runDockSwitchChoreography(dockEl, prevPos, nextPos) {
   const fromTx =
     nextPos === "left"
       ? "translate3d(-18px, 0, 0)"
-      : "translate3d(0, calc(100% + 12px), 0)";
+      : "translate3d(0, 18px, 0)";
   const toTx = "translate3d(0, 0, 0)";
   const enterEasing = EASE_STRUCTURAL;
   // 中途打断旧入场：从 Dock 实时插值位置与透明度顺接重播，绝不闪回屏外起点

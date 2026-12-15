@@ -6,7 +6,16 @@ use tauri::{AppHandle, Emitter, State, Url};
 use tauri_plugin_updater::{Update, UpdaterExt};
 use tokio::sync::Mutex;
 
-const CHECK_TIMEOUT_SECS: u64 = 8;
+const OFFICIAL_CHECK_TIMEOUT_SECS: u64 = 8;
+const MIRROR_CHECK_TIMEOUT_SECS: u64 = 4;
+
+fn check_timeout_for_endpoint(endpoint: &str) -> u64 {
+    if endpoint.contains("ghfast.top") {
+        MIRROR_CHECK_TIMEOUT_SECS
+    } else {
+        OFFICIAL_CHECK_TIMEOUT_SECS
+    }
+}
 const DOWNLOAD_TIMEOUT_SECS: u64 = 60;
 
 pub const DEFAULT_UPDATE_ENDPOINTS: &[&str] = &[
@@ -192,10 +201,11 @@ async fn check_endpoints_sequential(app: &AppHandle) -> Result<Option<Update>, S
             }
         };
 
+        let timeout_secs = check_timeout_for_endpoint(&ep);
         for attempt in 0..2 {
             let builder = app
                 .updater_builder()
-                .timeout(Duration::from_secs(CHECK_TIMEOUT_SECS))
+                .timeout(Duration::from_secs(timeout_secs))
                 .endpoints(vec![parsed_url.clone()])
                 .map_err(|e| translate_updater_error(&e.to_string()))?;
 

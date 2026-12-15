@@ -13,6 +13,7 @@ pub struct AppPaths {
     pub settings_file: PathBuf,
     pub completion_habits_file: PathBuf,
     pub snippets_file: PathBuf,
+    pub mistakes_file: PathBuf,
     pub master_key_file: PathBuf,
 }
 
@@ -38,6 +39,7 @@ impl AppPaths {
             settings_file: data_dir.join("settings.json"),
             completion_habits_file: data_dir.join("completion_habits.json"),
             snippets_file: data_dir.join("snippets.json"),
+            mistakes_file: data_dir.join("mistakes.json"),
             master_key_file: data_dir.join(".master.key"),
             root_dir,
             data_dir,
@@ -87,6 +89,7 @@ impl AppPaths {
         self.settings_file = self.data_dir.join("settings.json");
         self.completion_habits_file = self.data_dir.join("completion_habits.json");
         self.snippets_file = self.data_dir.join("snippets.json");
+        self.mistakes_file = self.data_dir.join("mistakes.json");
         self.master_key_file = self.data_dir.join(".master.key");
         Ok(self)
     }

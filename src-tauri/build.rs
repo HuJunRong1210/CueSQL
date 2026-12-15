@@ -30,6 +30,7 @@ fn main() {
     let ui_dir = manifest_dir.join("..").join("ui");
     let mut stamp_hash: u64 = 0xcbf29ce484222325;
     fnv1a_update(&mut stamp_hash, env!("CARGO_PKG_VERSION").as_bytes());
+    println!("cargo:rerun-if-changed=../ui");
 
     if ui_dir.exists() {
         let mut dirs = Vec::new();

@@ -634,7 +634,8 @@ dialog.modal .btn-ghost:hover:not(:disabled) {
 }
 
 /* 右键菜单 / 下拉浮层（Top-Layer popover="manual" + 四边防裁切 + 130ms 动效） */
-.context-menu {
+.context-menu,
+[popover].context-menu {
   position: fixed;
   inset: auto;
   margin: 0;
@@ -1289,7 +1290,7 @@ dialog.modal[open]::backdrop {
 :root[data-dock-position="bottom"] .cuesql-dock-rail {
   left: 8px;
   right: 8px;
-  bottom: 11px;
+  bottom: 16px;
   justify-content: center;
   align-items: flex-end;
 }
@@ -1356,7 +1357,7 @@ dialog.modal[open]::backdrop {
   max-width: 100%;
   padding: 0 10px;
   border-radius: var(--radius-pill);
-  overflow-x: auto;
+  overflow-x: clip;
   overflow-y: visible;
   scrollbar-width: none;
 }

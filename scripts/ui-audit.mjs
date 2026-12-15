@@ -353,8 +353,9 @@ for (const [label, srcText] of [
 if (/sidebar\s*,\s*\n?\s*document\.querySelector\("\.main-pane"\)/.test(dockJs)) {
   errors.push("[Dock Flip] dock.js must not FLIP-compensate sidebar/main-pane in addition to workspace padding");
 }
-if (!/cuesql\.sql-mistakes\.v1/.test(uiJs)) {
-  errors.push("[Mistake Book] ui.js must persist SQL mistake records locally");
+const queryRunnerJs = fs.readFileSync(path.join(JS_DIR, "query-runner.js"), "utf8");
+if (!/saveSqlMistakes|loadSqlMistakes/.test(queryRunnerJs)) {
+  errors.push("[Mistake Book] query-runner.js must persist SQL mistake records");
 }
 if (/zen-mode|zenMode|focusMode|zen-exit-pill|data-zen-mode|initZenEdgeReveal|openZenMode|closeZenMode|toggleZenMode/.test(htmlText + "\n" + uiJs + "\n" + dockJs)) {
   errors.push("[No Focus Mode] Focus/Zen mode code or DOM leftovers must be completely removed");
@@ -391,8 +392,398 @@ for (const deduped of ["explain", "format"]) {
 }
 
 const mainRs = fs.readFileSync(path.join(ROOT, "src-tauri", "src", "main.rs"), "utf8");
-if (!/db_manager::get_sandbox_changes/.test(mainRs) || !/analyzer::analyze_sql_plain/.test(mainRs)) {
+if (!/db_manager::(?:safety::)?get_sandbox_changes/.test(mainRs) || !/analyzer::analyze_sql_plain/.test(mainRs)) {
   errors.push("[Command] main.rs must register analyze_sql_plain and get_sandbox_changes");
+}
+
+// ES Module 静态导入/导出完整性校验（阻断拆文件导致的断链与顶层语法错误）
+const esmExportsMap = new Map();
+for (const file of jsFiles) {
+  const txt = fs.readFileSync(file, "utf8");
+  const exported = new Set();
+  for (const m of txt.matchAll(/export\s+(?:async\s+)?(?:function|const|let|var|class)\s+([A-Za-z0-9_$]+)/g)) {
+    exported.add(m[1]);
+  }
+  for (const m of txt.matchAll(/export\s*\{([^}]+)\}/g)) {
+    for (const part of m[1].split(",")) {
+      const alias = part.trim().split(/\s+as\s+/).pop().trim();
+      if (alias) exported.add(alias);
+    }
+  }
+  esmExportsMap.set(path.basename(file), exported);
+  if (/\b(?:let|const|var|function)\s+[A-Za-z0-9_$]+\.[A-Za-z0-9_$]+/.test(txt)) {
+    errors.push(`[ESM Syntax] ${path.relative(ROOT, file)} contains invalid dotted declaration`);
+  }
+  try {
+    execFileSync(process.execPath, ["--check", file], { stdio: "pipe" });
+  } catch (err) {
+    const stderr = String(err?.stderr || err?.message || err).trim().split("\n").slice(0, 3).join(" | ");
+    errors.push(`[JS Syntax] ${path.relative(ROOT, file)} failed node --check: ${stderr}`);
+  }
+}
+for (const file of jsFiles) {
+  const txt = fs.readFileSync(file, "utf8");
+  const rel = path.relative(ROOT, file);
+  for (const m of txt.matchAll(/import\s+\{([^}]+)\}\s+from\s+["']\.\/([^"']+)["']/g)) {
+    const targetName = m[2];
+    const targetExports = esmExportsMap.get(targetName);
+    if (!targetExports) {
+      errors.push(`[ESM Import] ${rel} imports missing module ./${targetName}`);
+      continue;
+    }
+    for (const spec of m[1].split(",")) {
+      const orig = spec.trim().split(/\s+as\s+/)[0].trim();
+      if (orig && !targetExports.has(orig)) {
+        errors.push(`[ESM Import] ${rel} imports missing export '${orig}' from ./${targetName}`);
+      }
+    }
+  }
+}
+
+// ES Module 词法作用域/自由变量静态扫描（阻断拆分后遗漏变量/常量导致的 ReferenceError）
+const BROWSER_GLOBALS = new Set([
+  "window", "document", "navigator", "localStorage", "sessionStorage", "location", "history",
+  "console", "setTimeout", "clearTimeout", "setInterval", "clearInterval", "requestAnimationFrame",
+  "cancelAnimationFrame", "performance", "getComputedStyle", "matchMedia", "ResizeObserver",
+  "MutationObserver", "IntersectionObserver", "Event", "CustomEvent", "KeyboardEvent", "MouseEvent",
+  "PointerEvent", "Element", "HTMLElement", "HTMLInputElement", "HTMLSelectElement", "HTMLTextAreaElement",
+  "HTMLDialogElement", "Node", "NodeFilter", "DocumentFragment", "DOMParser", "DOMMatrixReadOnly", "URL",
+  "URLSearchParams", "Blob", "File", "FileReader", "FormData", "Headers", "Request", "Response", "fetch",
+  "AbortController", "Promise", "Map", "Set", "WeakMap", "WeakSet", "Array", "Object", "String",
+  "Number", "Boolean", "Math", "Date", "JSON", "RegExp", "Error", "TypeError", "SyntaxError",
+  "ReferenceError", "RangeError", "Symbol", "Proxy", "Reflect", "Intl", "parseInt", "parseFloat",
+  "isNaN", "isFinite", "encodeURIComponent", "decodeURIComponent", "encodeURI", "decodeURI", "atob", "btoa",
+  "structuredClone", "queueMicrotask", "confirm", "alert", "prompt", "undefined", "null", "true", "false",
+  "NaN", "Infinity", "globalThis", "arguments", "this", "super", "import", "await", "async", "of", "in",
+  "as", "from", "default", "return", "if", "else", "for", "while", "do", "switch", "case", "break",
+  "continue", "throw", "try", "catch", "finally", "new", "typeof", "instanceof", "delete", "void",
+  "yield", "let", "const", "var", "function", "class", "extends", "static", "get", "set", "export",
+  "CSS", "crypto", "TextEncoder", "TextDecoder", "Uint8Array", "Image", "Audio", "Option", "ClipboardItem",
+  "requestIdleCallback", "cancelIdleCallback"
+]);
+
+function blankStringsAndCommentsForScopeScan(code) {
+  let out = "";
+  let i = 0;
+  const n = code.length;
+
+  function scanTemplate() {
+    out += " ";
+    i++;
+    while (i < n && code[i] !== "`") {
+      if (code[i] === "\\") { out += "  "; i += 2; continue; }
+      if (code[i] === "$" && code[i + 1] === "{") {
+        out += "  "; i += 2;
+        scanBlockUntilCloseBrace();
+        continue;
+      }
+      out += code[i] === "\n" ? "\n" : " ";
+      i++;
+    }
+    if (i < n) { out += " "; i++; }
+  }
+
+  function scanBlockUntilCloseBrace() {
+    let depth = 1;
+    while (i < n && depth > 0) {
+      const ch = code[i];
+      const next = code[i + 1];
+      if (ch === "/" && next === "/") {
+        while (i < n && code[i] !== "\n") { out += " "; i++; }
+        continue;
+      }
+      if (ch === "/" && next === "*") {
+        out += "  "; i += 2;
+        while (i < n && !(code[i] === "*" && code[i + 1] === "/")) {
+          out += code[i] === "\n" ? "\n" : " ";
+          i++;
+        }
+        if (i < n) { out += "  "; i += 2; }
+        continue;
+      }
+      if (ch === "'" || ch === '"') {
+        const q = ch; out += " "; i++;
+        while (i < n && code[i] !== q) {
+          if (code[i] === "\\") { out += "  "; i += 2; continue; }
+          out += code[i] === "\n" ? "\n" : " ";
+          i++;
+        }
+        if (i < n) { out += " "; i++; }
+        continue;
+      }
+      if (ch === "`") {
+        scanTemplate();
+        continue;
+      }
+      if (ch === "/") {
+        const prev = out.replace(/\s+$/, "");
+        const prevChar = prev.slice(-1);
+        if ("=(,[!:&|?;{}".includes(prevChar) || /\breturn$/.test(prev)) {
+          out += " "; i++;
+          let inClass = false;
+          while (i < n) {
+            if (code[i] === "\\") { out += "  "; i += 2; continue; }
+            if (code[i] === "[") inClass = true;
+            else if (code[i] === "]") inClass = false;
+            else if (code[i] === "/" && !inClass) {
+              out += " "; i++;
+              while (i < n && /[a-z]/i.test(code[i])) { out += " "; i++; }
+              break;
+            } else if (code[i] === "\n") break;
+            out += " "; i++;
+          }
+          continue;
+        }
+      }
+      if (ch === "{") depth++;
+      else if (ch === "}") {
+        depth--;
+        if (depth === 0) { out += " "; i++; return; }
+      }
+      out += ch;
+      i++;
+    }
+  }
+
+  while (i < n) {
+    const ch = code[i];
+    const next = code[i + 1];
+    if (ch === "/" && next === "/") {
+      while (i < n && code[i] !== "\n") { out += " "; i++; }
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      out += "  "; i += 2;
+      while (i < n && !(code[i] === "*" && code[i + 1] === "/")) {
+        out += code[i] === "\n" ? "\n" : " ";
+        i++;
+      }
+      if (i < n) { out += "  "; i += 2; }
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      const q = ch; out += " "; i++;
+      while (i < n && code[i] !== q) {
+        if (code[i] === "\\") { out += "  "; i += 2; continue; }
+        out += code[i] === "\n" ? "\n" : " ";
+        i++;
+      }
+      if (i < n) { out += " "; i++; }
+      continue;
+    }
+    if (ch === "`") {
+      scanTemplate();
+      continue;
+    }
+    if (ch === "/") {
+      const prev = out.replace(/\s+$/, "");
+      const prevChar = prev.slice(-1);
+      if ("=(,[!:&|?;{}".includes(prevChar) || /\breturn$/.test(prev)) {
+        out += " "; i++;
+        let inClass = false;
+        while (i < n) {
+          if (code[i] === "\\") { out += "  "; i += 2; continue; }
+          if (code[i] === "[") inClass = true;
+          else if (code[i] === "]") inClass = false;
+          else if (code[i] === "/" && !inClass) {
+            out += " "; i++;
+            while (i < n && /[a-z]/i.test(code[i])) { out += " "; i++; }
+            break;
+          } else if (code[i] === "\n") break;
+          out += " "; i++;
+        }
+        continue;
+      }
+    }
+    out += ch;
+    i++;
+  }
+  return out;
+}
+
+function extractLhsBindings(str, declared) {
+  let i = 0;
+  const n = str.length;
+  function skipExpr() {
+    let p = 0, b = 0, c = 0;
+    while (i < n) {
+      const ch = str[i];
+      if (ch === "(") p++;
+      else if (ch === ")") { if (p > 0) p--; }
+      else if (ch === "[") b++;
+      else if (ch === "]") { if (b > 0) b--; else return; }
+      else if (ch === "{") c++;
+      else if (ch === "}") { if (c > 0) c--; else return; }
+      else if (ch === "," && p === 0 && b === 0 && c === 0) return;
+      i++;
+    }
+  }
+  function parsePattern() {
+    while (i < n) {
+      while (i < n && /\s/.test(str[i])) i++;
+      if (i >= n) return;
+      const ch = str[i];
+      if (ch === ",") { i++; continue; }
+      if (ch === "}" || ch === "]") { i++; return; }
+      if (ch === "=") { i++; skipExpr(); continue; }
+      if (ch === "." && str.slice(i, i + 3) === "...") { i += 3; continue; }
+      if (ch === "{") {
+        i++;
+        while (i < n && str[i] !== "}") {
+          while (i < n && /\s/.test(str[i])) i++;
+          if (str[i] === "}") { i++; break; }
+          if (str.slice(i, i + 3) === "...") { i += 3; parsePattern(); continue; }
+          const m = str.slice(i).match(/^([A-Za-z_$][A-Za-z0-9_$]*)/);
+          if (m) {
+            i += m[1].length;
+            while (i < n && /\s/.test(str[i])) i++;
+            if (str[i] === ":") {
+              i++;
+              parsePattern();
+            } else {
+              declared.add(m[1]);
+              while (i < n && /\s/.test(str[i])) i++;
+              if (str[i] === "=") { i++; skipExpr(); }
+            }
+          } else {
+            i++;
+          }
+          while (i < n && (/\s/.test(str[i]) || str[i] === ",")) i++;
+        }
+        continue;
+      }
+      if (ch === "[") {
+        i++;
+        while (i < n && str[i] !== "]") {
+          while (i < n && /\s/.test(str[i])) i++;
+          if (str[i] === "]") { i++; break; }
+          if (str[i] === ",") { i++; continue; }
+          parsePattern();
+          while (i < n && /\s/.test(str[i])) i++;
+          if (str[i] === "=") { i++; skipExpr(); }
+          if (str[i] === ",") i++;
+        }
+        continue;
+      }
+      const m = str.slice(i).match(/^([A-Za-z_$][A-Za-z0-9_$]*)/);
+      if (m) {
+        if (!["as", "of", "in"].includes(m[1])) declared.add(m[1]);
+        i += m[1].length;
+        while (i < n && /\s/.test(str[i])) i++;
+        if (str[i] === "=") { i++; skipExpr(); }
+      } else {
+        i++;
+      }
+    }
+  }
+  parsePattern();
+}
+
+for (const file of jsFiles) {
+  const rel = path.relative(ROOT, file);
+  const raw = fs.readFileSync(file, "utf8");
+  const clean = blankStringsAndCommentsForScopeScan(raw);
+  const declared = new Set(BROWSER_GLOBALS);
+  for (const m of clean.matchAll(/import\s+([\s\S]*?)\s+from\s+/g)) {
+    for (const id of m[1].matchAll(/\b([A-Za-z_$][A-Za-z0-9_$]*)\b/g)) declared.add(id[1]);
+  }
+  // 仅提取声明左值（遇到顶层 '=' 即跳过右值初始化表达式，避免漏检 ++x / fn() / 右侧变量）
+  {
+    const re = /\b(?:const|let|var)\s+/g;
+    let m;
+    while ((m = re.exec(clean))) {
+      let j = m.index + m[0].length;
+      let p = 0, b = 0, c = 0;
+      while (j < clean.length) {
+        const ch = clean[j];
+        if (ch === "(") p++;
+        else if (ch === ")") { if (p > 0) p--; }
+        else if (ch === "[") b++;
+        else if (ch === "]") { if (b > 0) b--; }
+        else if (ch === "{") c++;
+        else if (ch === "}") { if (c > 0) c--; }
+        else if (ch === ";" && p === 0 && b === 0 && c === 0) break;
+        else if (
+          p === 0 &&
+          b === 0 &&
+          c === 0 &&
+          !/[A-Za-z0-9_$]/.test(clean[j - 1] || "") &&
+          (clean.slice(j).startsWith("of ") || clean.slice(j).startsWith("in "))
+        ) {
+          break;
+        }
+        j++;
+      }
+      extractLhsBindings(clean.slice(m.index + m[0].length, j), declared);
+    }
+  }
+  {
+    const re = /\bfunction\s*\*?\s*([A-Za-z_$][A-Za-z0-9_$]*)?\s*\(/g;
+    let m;
+    while ((m = re.exec(clean))) {
+      if (m[1]) declared.add(m[1]);
+      let j = re.lastIndex, p = 1;
+      while (j < clean.length && p > 0) {
+        if (clean[j] === "(") p++;
+        else if (clean[j] === ")") p--;
+        j++;
+      }
+      extractLhsBindings(clean.slice(re.lastIndex, j - 1), declared);
+    }
+  }
+  for (const m of clean.matchAll(/\bclass\s+([A-Za-z_$][A-Za-z0-9_$]*)/g)) declared.add(m[1]);
+  for (const m of clean.matchAll(/\bcatch\s*\(\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*\)/g)) declared.add(m[1]);
+  {
+    const re = /\)\s*=>/g;
+    let m;
+    while ((m = re.exec(clean))) {
+      let j = m.index - 1, p = 1;
+      while (j >= 0 && p > 0) {
+        if (clean[j] === ")") p++;
+        else if (clean[j] === "(") p--;
+        j--;
+      }
+      if (p === 0) extractLhsBindings(clean.slice(j + 2, m.index), declared);
+    }
+  }
+  for (const m of clean.matchAll(/\b([A-Za-z_$][A-Za-z0-9_$]*)\s*=>/g)) declared.add(m[1]);
+  {
+    const re = /(?:async\s+)?([A-Za-z_$][A-Za-z0-9_$]*)\s*\(/g;
+    let m;
+    while ((m = re.exec(clean))) {
+      const kw = m[1];
+      let j = re.lastIndex, p = 1;
+      while (j < clean.length && p > 0) {
+        if (clean[j] === "(") p++;
+        else if (clean[j] === ")") p--;
+        j++;
+      }
+      if (clean.slice(j).match(/^\s*\{/) && !["if", "for", "while", "switch", "catch", "with", "function"].includes(kw)) {
+        declared.add(kw);
+        extractLhsBindings(clean.slice(re.lastIndex, j - 1), declared);
+      }
+    }
+  }
+  for (const m of clean.matchAll(/\bexport\s*\{([^}]+)\}/g)) {
+    for (const id of m[1].matchAll(/\b([A-Za-z_$][A-Za-z0-9_$]*)\b/g)) declared.add(id[1]);
+  }
+
+  const linesArr = clean.split("\n");
+  for (let li = 0; li < linesArr.length; li++) {
+    const line = linesArr[li];
+    for (const m of line.matchAll(/(?<![.\w$])\b([A-Za-z_$][A-Za-z0-9_$]*)\b(?!\s*:)/g)) {
+      const id = m[1];
+      if (!declared.has(id) && !/^\d/.test(id)) {
+        errors.push(`[ESM Scope] ${rel}:${li + 1} -> undeclared identifier '${id}'`);
+      }
+    }
+  }
+}
+
+// 惰性 <template> 弹窗防失灵：禁止仅在启动期用 querySelectorAll("[data-close]") 静态绑定，须走全局事件委托
+const uiMainJs = fs.readFileSync(path.join(JS_DIR, "ui.js"), "utf8");
+if (/querySelectorAll\(\s*["']\[data-close\]["']\s*\)/.test(uiMainJs) || !/closest\(\s*["']\[data-close\]["']\s*\)/.test(uiMainJs)) {
+  errors.push("[Lazy Dialog Close] ui.js must handle [data-close] via delegated click listener");
 }
 
 console.log(`ui-audit: checked ${jsFiles.length} JS files, ${cssFiles.length} CSS files.`);
