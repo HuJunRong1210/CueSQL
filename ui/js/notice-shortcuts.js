@@ -73,6 +73,58 @@ export function createNoticeShortcutsModule(ctx) {
   let noticeTextSeq = 0;
   let noticeRafId = 0;
   let noticePendingText = null;
+  let noticeScrollBound = false;
+
+  function syncNoticeOverflow(slotEl = null, fullText = null) {
+    const pill = $("center-notice-pill");
+    const slot = slotEl || pill?.querySelector(".center-notice-text-slot");
+    if (!pill || !slot) return;
+    const activeLine = slot.querySelector('.center-notice-text:not([data-exiting="true"])');
+    const resolvedText = fullText != null ? String(fullText) : (activeLine?.textContent || "");
+    if (resolvedText) {
+      if (activeLine) activeLine.title = resolvedText;
+      pill.title = resolvedText;
+    }
+    const isOverflow = slot.scrollWidth > slot.clientWidth + 1;
+    if (isOverflow) {
+      slot.setAttribute("data-overflow", "true");
+    } else {
+      slot.removeAttribute("data-overflow");
+    }
+  }
+
+  function ensureNoticeHorizontalScroll() {
+    if (noticeScrollBound) return;
+    const pill = $("center-notice-pill");
+    const slot = pill?.querySelector(".center-notice-text-slot");
+    if (!pill || !slot) return;
+    noticeScrollBound = true;
+
+    pill.addEventListener(
+      "wheel",
+      (ev) => {
+        if (slot.scrollWidth <= slot.clientWidth + 1) return;
+        if (Math.abs(ev.deltaY) > Math.abs(ev.deltaX)) {
+          ev.preventDefault();
+          slot.scrollLeft += ev.deltaY;
+        } else if (ev.deltaX !== 0) {
+          ev.preventDefault();
+          slot.scrollLeft += ev.deltaX;
+        }
+      },
+      { passive: false }
+    );
+
+    const rafSync = createRafThrottled(() => syncNoticeOverflow(slot));
+    if (typeof ResizeObserver === "function") {
+      const ro = new ResizeObserver(() => rafSync());
+      ro.observe(slot);
+    }
+    window.addEventListener("resize", rafSync, { passive: true });
+    requestAnimationFrame(() => syncNoticeOverflow(slot));
+  }
+
+  ensureNoticeHorizontalScroll();
 
   function pulseNoticeGlow(kind = "info") {
     const pill = $("center-notice-pill");
@@ -118,6 +170,7 @@ export function createNoticeShortcutsModule(ctx) {
   }
 
   function applyNoticeText(nextText) {
+    ensureNoticeHorizontalScroll();
     const pill = $("center-notice-pill");
     const slot = pill?.querySelector(".center-notice-text-slot");
     if (!pill || !slot) return;
@@ -131,6 +184,8 @@ export function createNoticeShortcutsModule(ctx) {
     if (prevLine && prevLine.textContent === nextText) {
       prevLine.title = nextText;
       pill.title = nextText;
+      slot.scrollLeft = 0;
+      syncNoticeOverflow(slot, nextText);
       return;
     }
 
@@ -148,9 +203,15 @@ export function createNoticeShortcutsModule(ctx) {
     nextLine.title = nextText;
     pill.title = nextText;
     slot.appendChild(nextLine);
+    slot.scrollLeft = 0;
+    syncNoticeOverflow(slot, nextText);
+    requestAnimationFrame(() => {
+      if (seq === noticeTextSeq) syncNoticeOverflow(slot, nextText);
+    });
 
     if (shouldSkipMotion()) {
       prevLine?.remove();
+      syncNoticeOverflow(slot, nextText);
       return;
     }
 
@@ -171,6 +232,7 @@ export function createNoticeShortcutsModule(ctx) {
       );
       const cleanupPrev = () => {
         if (prevLine.isConnected) prevLine.remove();
+        if (seq === noticeTextSeq) syncNoticeOverflow(slot, nextText);
       };
       if (outAnim) {
         outAnim.onfinish = cleanupPrev;
@@ -197,6 +259,7 @@ export function createNoticeShortcutsModule(ctx) {
           if (seq === noticeTextSeq && nextLine.isConnected) {
             nextLine.style.removeProperty("opacity");
             nextLine.style.removeProperty("transform");
+            syncNoticeOverflow(slot, nextText);
           }
         },
       }

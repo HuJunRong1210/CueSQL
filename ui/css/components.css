@@ -1146,7 +1146,33 @@ dialog.modal[open]::backdrop {
   max-width: 100%;
   height: 28px;
   line-height: 28px;
-  overflow: hidden;
+  padding-inline: 3px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  white-space: nowrap;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.center-notice-text-slot::-webkit-scrollbar {
+  display: none;
+}
+
+.center-notice-text-slot[data-overflow="true"] {
+  -webkit-mask-image: linear-gradient(
+    to right,
+    transparent 0,
+    rgba(0, 0, 0, 1) 8px,
+    rgba(0, 0, 0, 1) calc(100% - 14px),
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to right,
+    transparent 0,
+    rgba(0, 0, 0, 1) 8px,
+    rgba(0, 0, 0, 1) calc(100% - 14px),
+    transparent 100%
+  );
 }
 
 .center-notice-glow {
@@ -1169,15 +1195,23 @@ dialog.modal[open]::backdrop {
 }
 
 .center-notice-text {
-  position: absolute;
-  inset: 0;
-  display: flex;
+  display: inline-flex;
   align-items: center;
+  min-width: 100%;
+  width: max-content;
+  height: 28px;
   font-size: 0.735rem;
   line-height: 28px;
   white-space: nowrap;
+}
+
+.center-notice-text[data-exiting="true"] {
+  position: absolute;
+  left: 3px;
+  top: 0;
+  max-width: calc(100% - 6px);
   overflow: hidden;
-  text-overflow: ellipsis;
+  pointer-events: none;
 }
 
 .center-notice-pill.is-notifying {
