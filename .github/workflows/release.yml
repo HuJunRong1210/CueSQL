@@ -47,14 +47,11 @@ jobs:
           tagName: v__VERSION__
           releaseName: CueSQL v__VERSION__
           releaseBody: |
-            ### CueSQL v3.3.0 更新亮点（Windows & Linux）
-            - **标签页拖动排序**：基于 Pointer Events 的顺滑拖拽重排（覆盖查询 / 视图 / 设计器 / ER 图 / 数据库概览 / `SQL CMD` 全类型），`5px` 阈值、GPU `translate3d` 位移与插入指示线，零冲突 `.sql` 文件拖入。
-            - **CodeMirror 6 补全弹窗方案 A 根治**：通过原生 `tooltipConfig`（`position: 'fixed'` + `parent: document.body` + `tooltipSpace` 收敛编辑区）彻底消除圆角裁切、结果栏遮挡与首帧上下闪烁，全 7 套主题与自定义壁纸无缝继承。
-            - **取消链路解耦与毒化连接自愈**：无锁 `active_conn_id` + `oneshot` `2s` 宽限 + `4s` 限时独立短连接 `KILL QUERY` + `force_disconnect_and_reset`；遇到 `LOCAL INFILE NoHandler` / IO / 超时错误立即驱逐毒化连接，彻底根治后续 `SHOW VARIABLES` 卡死；中断按钮 `3s` 自动升级为「强制断开并重置」。
-            - **本地文件导入双端打通与报错医生动作槽位**：`sqlparser::tokenizer` 精准识别 `LOAD DATA [LOCAL] INFILE` 并挂载单次单路径白名单 `set_infile_handler`；扩展 `3948`/`1148`/`1290`/`NoHandler`/`10061`/`1044`/`1142`/`1227` 诊断与快捷按钮（「临时开启服务端 `local_infile`」、检测并启动本机 MySQL 服务、打开服务管理器、复制启动命令）。
-            - **数据库信息概览与图形化操作**：新增 `db-overview` 概览标签页、双模式建库/编辑字符集弹窗（复用 `#dlg-create-db`）、系统库双重禁删保护与手输库名确认弹窗（`#dlg-db-danger`）。
-            - **命令手册大幅扩容**：从 9 大类 55 条扩容至 **16 大业务分类、82 条** MySQL 8.x 实战条目，支持按中文、SQL 关键字与错误码快速检索。
-            - **跨平台完整交付**：同步提供 Windows NSIS 安装包（含 `.sig` 与 `latest.json` 自动更新源）与 Linux `.AppImage` / `.deb` / `.tar.gz` 便携包。
+            ### CueSQL v3.3.1 更新亮点（Windows & Linux）
+            - **修复 Linux 底部 Dock 图标不可见**：将底部 `.cuesql-dock` 非对称 `overflow-x: clip; overflow-y: visible;` 改为 `overflow: visible;` 并显式隔离层叠上下文（内容层 `z-index: 1`、流光伪元素 `z-index: 0`）；`.dock-btn-visual` 仅在放大/悬停/聚焦态启用 `translate3d`，并为 `.dock-btn-visual .toolbar-svg` 指定显式 `17px × 17px` 尺寸，兼容 WebKitGTK 合成与 GTK 主题字号。
+            - **表/库修改后自动刷新左侧对象栏**：增强 `analyzer::detect_ddl_invalidation`（`sqlparser` AST + `Tokenizer` 兜底，完整覆盖 `ALTER DATABASE`、`RENAME TABLE` 及 MySQL 特有 DDL 语法）；`execute_sql`、数据库创建/修改字符集/清空/删除及 `.sql` 流式导入后均自动触发 `db://metadata-ready`；`SQL CMD` 终端执行库/表 DDL 后防抖静默刷新。
+            - **保留树状态与状态栏结果**：自动刷新保留已展开库/表、选中项与滚动位置，不覆盖刚执行完的 SQL 结果状态栏，并在默认库被删除时自动复位 `#db-select` 与补全 Schema。
+            - **跨平台完整交付**：同步提供 Windows NSIS 安装包（含 `.sig` 与 `latest.json` 自动更新源）与 Linux `.AppImage` / `.deb` / `.tar.gz` 及 `SHA256SUMS-linux.txt`。
           releaseDraft: false
           prerelease: false
           includeUpdaterJson: true
