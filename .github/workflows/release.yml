@@ -5,9 +5,16 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      only_linux:
+        description: '仅构建并上传 Linux 发行包（跳过 Windows）'
+        type: boolean
+        required: false
+        default: false
 
 jobs:
   publish-tauri:
+    if: ${{ github.event_name != 'workflow_dispatch' || !inputs.only_linux }}
     permissions:
       contents: write
     strategy:
@@ -64,7 +71,6 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             libwebkit2gtk-4.1-dev \
-            libappindicator3-dev \
             libayatana-appindicator3-dev \
             librsvg2-dev \
             patchelf \
@@ -122,6 +128,7 @@ jobs:
 
   attach-linux-release:
     needs: [publish-tauri, build-linux]
+    if: ${{ always() && needs.build-linux.result == 'success' && (needs.publish-tauri.result == 'success' || needs.publish-tauri.result == 'skipped') }}
     permissions:
       contents: write
     runs-on: ubuntu-22.04
