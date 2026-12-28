@@ -767,36 +767,121 @@ pub async fn export_learning_markdown(
     Ok(None)
 }
 
-/// 基于 sqlparser AST 检测语句是否包含 DDL（用于增量失效内存元数据缓存）
+/// 基于 sqlparser AST + Tokenizer 兜底检测语句是否包含 DDL（用于增量失效内存元数据缓存并通知前端自动刷新）
 pub fn detect_ddl_invalidation(sql: &str) -> (bool, bool) {
     let dialect = MySqlDialect {};
-    let Ok(stmts) = Parser::parse_sql(&dialect, sql) else {
+    let mut has_ddl = false;
+    let mut is_db_level = false;
+    if let Ok(stmts) = Parser::parse_sql(&dialect, sql) {
+        for stmt in stmts {
+            match stmt {
+                Statement::CreateDatabase { .. } => {
+                    has_ddl = true;
+                    is_db_level = true;
+                }
+                Statement::Drop { object_type, .. } => {
+                    has_ddl = true;
+                    if matches!(object_type, sqlparser::ast::ObjectType::Schema) {
+                        is_db_level = true;
+                    }
+                }
+                Statement::CreateTable(_)
+                | Statement::CreateIndex(_)
+                | Statement::CreateView { .. }
+                | Statement::AlterTable { .. }
+                | Statement::AlterView { .. }
+                | Statement::Truncate { .. }
+                | Statement::CreateProcedure { .. }
+                | Statement::CreateFunction { .. } => {
+                    has_ddl = true;
+                }
+                _ => {}
+            }
+        }
+        if has_ddl && is_db_level {
+            return (true, true);
+        }
+    }
+    let (tok_ddl, tok_db) = detect_ddl_via_tokenizer(sql);
+    (has_ddl || tok_ddl, is_db_level || tok_db)
+}
+
+fn detect_ddl_via_tokenizer(sql: &str) -> (bool, bool) {
+    use sqlparser::tokenizer::{Token, Tokenizer};
+    let dialect = MySqlDialect {};
+    let Ok(tokens) = Tokenizer::new(&dialect, sql).tokenize() else {
         return (false, false);
     };
     let mut has_ddl = false;
     let mut is_db_level = false;
-    for stmt in stmts {
-        match stmt {
-            Statement::CreateDatabase { .. } => {
-                has_ddl = true;
-                is_db_level = true;
+    let mut words: Vec<String> = Vec::new();
+    let check_stmt = |words: &[String], has_ddl: &mut bool, is_db_level: &mut bool| {
+        if words.len() < 2 {
+            return;
+        }
+        let first = words[0].as_str();
+        if !matches!(first, "CREATE" | "DROP" | "ALTER" | "RENAME" | "TRUNCATE") {
+            return;
+        }
+        let mut idx = 1usize;
+        while idx < words.len()
+            && matches!(
+                words[idx].as_str(),
+                "OR" | "REPLACE"
+                    | "ALGORITHM"
+                    | "DEFINER"
+                    | "SQL"
+                    | "SECURITY"
+                    | "TEMPORARY"
+                    | "UNIQUE"
+                    | "FULLTEXT"
+                    | "SPATIAL"
+                    | "EXTERNAL"
+                    | "IF"
+                    | "NOT"
+                    | "EXISTS"
+            )
+        {
+            idx += 1;
+        }
+        let second = if idx < words.len() {
+            words[idx].as_str()
+        } else {
+            words[1].as_str()
+        };
+        if matches!(second, "DATABASE" | "SCHEMA")
+            && matches!(first, "CREATE" | "DROP" | "ALTER")
+        {
+            *has_ddl = true;
+            *is_db_level = true;
+        } else if matches!(
+            second,
+            "TABLE" | "TABLES" | "VIEW" | "INDEX" | "TRIGGER" | "EVENT" | "PROCEDURE" | "FUNCTION"
+        ) {
+            *has_ddl = true;
+        }
+    };
+    for tok in tokens {
+        match tok {
+            Token::Whitespace(_) => {}
+            Token::SemiColon => {
+                check_stmt(&words, &mut has_ddl, &mut is_db_level);
+                words.clear();
             }
-            Statement::Drop { object_type, .. } => {
-                has_ddl = true;
-                if matches!(object_type, sqlparser::ast::ObjectType::Schema) {
-                    is_db_level = true;
+            Token::Word(w) => {
+                if words.len() < 6 {
+                    words.push(w.value.to_ascii_uppercase());
                 }
             }
-            Statement::CreateTable(_)
-            | Statement::CreateIndex(_)
-            | Statement::CreateView { .. }
-            | Statement::AlterTable { .. }
-            | Statement::Truncate { .. } => {
-                has_ddl = true;
+            _ => {
+                // 非关键字起始时避免被后续字符串/符号干扰
+                if words.is_empty() {
+                    continue;
+                }
             }
-            _ => {}
         }
     }
+    check_stmt(&words, &mut has_ddl, &mut is_db_level);
     (has_ddl, is_db_level)
 }
 
@@ -1415,5 +1500,23 @@ mod tests {
 
         assert!(extract_load_data_info("SELECT 'LOAD DATA LOCAL INFILE \"x\"'").is_none());
         assert!(extract_load_data_info("UPDATE t SET a = 1").is_none());
+    }
+
+    #[test]
+    fn test_detect_ddl_invalidation_covers_db_and_table_ddl() {
+        assert_eq!(detect_ddl_invalidation("CREATE DATABASE shop_db"), (true, true));
+        assert_eq!(detect_ddl_invalidation("DROP DATABASE IF EXISTS shop_db"), (true, true));
+        assert_eq!(
+            detect_ddl_invalidation("ALTER DATABASE shop_db CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci"),
+            (true, true)
+        );
+        assert_eq!(detect_ddl_invalidation("CREATE TABLE users (id INT PRIMARY KEY)"), (true, false));
+        assert_eq!(detect_ddl_invalidation("ALTER TABLE users ADD COLUMN nick VARCHAR(32)"), (true, false));
+        assert_eq!(detect_ddl_invalidation("RENAME TABLE users TO members"), (true, false));
+        assert_eq!(detect_ddl_invalidation("DROP TABLE IF EXISTS users"), (true, false));
+        assert_eq!(detect_ddl_invalidation("TRUNCATE TABLE users"), (true, false));
+        assert_eq!(detect_ddl_invalidation("/* c */ CREATE VIEW v_users AS SELECT 1"), (true, false));
+        assert_eq!(detect_ddl_invalidation("SELECT 'DROP TABLE users' AS txt"), (false, false));
+        assert_eq!(detect_ddl_invalidation("UPDATE users SET a = 1 WHERE id = 2"), (false, false));
     }
 }

@@ -480,6 +480,7 @@ pub async fn show_create_table(
 
 #[tauri::command]
 pub async fn create_database(
+    app: AppHandle,
     state: State<'_, DbManagerState>,
     database: String,
     charset: String,
@@ -512,6 +513,15 @@ pub async fn create_database(
     let (_, _, err_opt) = run_plan_internal(&state, &plan, 10).await?;
     if let Some((_, exec_err)) = err_opt {
         return Err(exec_err.raw_error);
+    }
+    if let Some((opts, active_db)) = state
+        .runtime_meta
+        .read()
+        .await
+        .as_ref()
+        .map(|m| (m.opts.clone(), m.info.database.clone()))
+    {
+        spawn_metadata_fetch(app, opts, active_db, state.schema_cache.clone());
     }
     Ok(db.to_string())
 }
@@ -738,6 +748,7 @@ pub async fn get_database_overview(
 
 #[tauri::command]
 pub async fn alter_database_charset(
+    app: AppHandle,
     state: State<'_, DbManagerState>,
     database: String,
     charset: String,
@@ -773,6 +784,15 @@ pub async fn alter_database_charset(
     if let Some((_, exec_err)) = err_opt {
         return Err(exec_err.raw_error);
     }
+    if let Some((opts, active_db)) = state
+        .runtime_meta
+        .read()
+        .await
+        .as_ref()
+        .map(|m| (m.opts.clone(), m.info.database.clone()))
+    {
+        spawn_metadata_fetch(app, opts, active_db, state.schema_cache.clone());
+    }
     Ok(db.to_string())
 }
 
@@ -789,6 +809,7 @@ pub(crate) fn validate_dangerous_db_op(db: &str, op_label: &str) -> Result<(), S
 
 #[tauri::command]
 pub async fn clear_database(
+    app: AppHandle,
     state: State<'_, DbManagerState>,
     database: String,
     mode: String,
@@ -851,6 +872,15 @@ pub async fn clear_database(
         cache.indexes.retain(|k, _| !k.starts_with(&prefix));
         cache.foreign_keys.retain(|k, _| !k.starts_with(&prefix));
     }
+    if let Some((opts, active_db)) = state
+        .runtime_meta
+        .read()
+        .await
+        .as_ref()
+        .map(|m| (m.opts.clone(), m.info.database.clone()))
+    {
+        spawn_metadata_fetch(app, opts, active_db, state.schema_cache.clone());
+    }
 
     Ok(DatabaseDangerOpResult {
         database: db,
@@ -862,6 +892,7 @@ pub async fn clear_database(
 
 #[tauri::command]
 pub async fn drop_database(
+    app: AppHandle,
     state: State<'_, DbManagerState>,
     database: String,
 ) -> Result<String, String> {
@@ -891,6 +922,15 @@ pub async fn drop_database(
         if meta.info.database.as_deref() == Some(db.as_str()) {
             meta.info.database = None;
         }
+    }
+    if let Some((opts, active_db)) = state
+        .runtime_meta
+        .read()
+        .await
+        .as_ref()
+        .map(|m| (m.opts.clone(), m.info.database.clone()))
+    {
+        spawn_metadata_fetch(app, opts, active_db, state.schema_cache.clone());
     }
     Ok(db)
 }

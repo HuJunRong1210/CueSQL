@@ -2410,10 +2410,25 @@ async function bootstrap() {
 
   await api.onMetadataReady(async (meta) => {
     finishMetadataLoading();
-    const snap = consumePendingTreeSnapshot();
+    const explicitSnap = consumePendingTreeSnapshot();
+    const hadPrevMeta = Boolean(appState.metadata?.databases?.length);
+    const treeElNow = $("schema-tree");
+    const snap =
+      explicitSnap ||
+      (hadPrevMeta
+        ? {
+            expandedDbs: new Set(expandedDbs),
+            expandedTables: new Set(expandedTables),
+            selectedKey: selectedTreeKey,
+            scrollTop: treeElNow ? treeElNow.scrollTop : 0,
+          }
+        : null);
     appState.metadata = meta;
+    const validDbs = new Set(meta.databases || []);
+    if (appState.activeConnection?.database && !validDbs.has(appState.activeConnection.database)) {
+      appState.activeConnection.database = null;
+    }
     if (snap) {
-      const validDbs = new Set(meta.databases || []);
       expandedDbs = new Set([...snap.expandedDbs].filter((db) => validDbs.has(db)));
       for (const db of expandedDbs) {
         if (!appState.metadata.tables?.[db]) {
@@ -2442,7 +2457,9 @@ async function bootstrap() {
       });
     }
     updateEditorSchema(appState.metadata, appState.activeConnection?.database);
-    setStatus(`数据库列表加载完成（${meta.databases.length} 个库，展开时按需懒加载表与字段）`);
+    if (!hadPrevMeta || explicitSnap) {
+      setStatus(`数据库列表加载完成（${meta.databases.length} 个库，展开时按需懒加载表与字段）`);
+    }
   });
 
   await api.onConfirmDirtyExit(() => {
@@ -3209,6 +3226,17 @@ async function bootstrap() {
     syncDockActiveIndicators();
   });
   window.addEventListener("cuesql:dock-sync", syncDockActiveIndicators);
+  let schemaAutoRefreshTimer = null;
+  window.addEventListener("cuesql:schema-maybe-changed", () => {
+    if (!appState.activeConnection) return;
+    if (schemaAutoRefreshTimer) clearTimeout(schemaAutoRefreshTimer);
+    schemaAutoRefreshTimer = setTimeout(() => {
+      schemaAutoRefreshTimer = null;
+      if (appState.activeConnection) {
+        api.refreshMetadata().catch(() => {});
+      }
+    }, 450);
+  });
 
   $("cm-host").addEventListener("contextmenu", (ev) => {
     ev.preventDefault();

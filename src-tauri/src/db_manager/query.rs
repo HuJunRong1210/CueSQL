@@ -496,6 +496,7 @@ fn compute_statement_lines(full_sql: &str, statements: &[String], base_line: Opt
 /// 5. 失败时交由 diagnose_mysql_error_with_code 生成中文诊断与 fixed_sql
 #[tauri::command]
 pub async fn execute_sql(
+    app: AppHandle,
     state: State<'_, DbManagerState>,
     settings_state: State<'_, SettingsState>,
     learning_state: State<'_, LearningState>,
@@ -827,16 +828,32 @@ pub async fn execute_sql(
     }
 
     if ddl_hit {
-        let mut cache = state.schema_cache.write().await;
-        if db_level_ddl {
-            *cache = SchemaMetadata::default();
-        } else if let Some(ref db) = active_db_for_habits {
-            cache.tables.remove(db);
-            cache.table_infos.remove(db);
-            let prefix = format!("{}.", db);
-            cache.columns.retain(|k, _| !k.starts_with(&prefix));
-            cache.indexes.retain(|k, _| !k.starts_with(&prefix));
-            cache.foreign_keys.retain(|k, _| !k.starts_with(&prefix));
+        {
+            let mut cache = state.schema_cache.write().await;
+            if db_level_ddl {
+                *cache = SchemaMetadata::default();
+            } else if let Some(ref db) = active_db_for_habits {
+                cache.tables.remove(db);
+                cache.table_infos.remove(db);
+                let prefix = format!("{}.", db);
+                cache.columns.retain(|k, _| !k.starts_with(&prefix));
+                cache.indexes.retain(|k, _| !k.starts_with(&prefix));
+                cache.foreign_keys.retain(|k, _| !k.starts_with(&prefix));
+            }
+        }
+        if let Some(opts) = state
+            .runtime_meta
+            .read()
+            .await
+            .as_ref()
+            .map(|m| m.opts.clone())
+        {
+            spawn_metadata_fetch(
+                app,
+                opts,
+                active_db_for_habits.clone(),
+                state.schema_cache.clone(),
+            );
         }
     }
 

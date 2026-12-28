@@ -1354,6 +1354,7 @@ dialog.modal[open]::backdrop {
   box-shadow: var(--shadow-flyout);
   transition: background-color var(--dur-mid) ease, border-color var(--dur-fast) ease;
   overflow: visible;
+  isolation: isolate;
 }
 
 :root[data-perf-tier="liquid"] .cuesql-dock {
@@ -1391,8 +1392,7 @@ dialog.modal[open]::backdrop {
   max-width: 100%;
   padding: 0 10px;
   border-radius: var(--radius-pill);
-  overflow-x: clip;
-  overflow-y: visible;
+  overflow: visible;
   scrollbar-width: none;
 }
 
@@ -1428,6 +1428,8 @@ dialog.modal[open]::backdrop {
 }
 
 .dock-top-cluster {
+  position: relative;
+  z-index: 1;
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -1467,6 +1469,8 @@ dialog.modal[open]::backdrop {
 }
 
 .dock-group {
+  position: relative;
+  z-index: 1;
   display: inline-flex;
   align-items: center;
   gap: 3px;
@@ -1478,6 +1482,8 @@ dialog.modal[open]::backdrop {
 }
 
 .dock-divider {
+  position: relative;
+  z-index: 1;
   width: 1px;
   height: 20px;
   margin: 0 4px;
@@ -1515,12 +1521,20 @@ dialog.modal[open]::backdrop {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  transform: translate3d(var(--dock-tx, 0px), var(--dock-ty, 0px), 0) scale(var(--dock-scale, 1));
   transition:
     transform var(--dur-spring) var(--ease-spring),
     background-color var(--dur-fast) ease,
     color var(--dur-fast) ease;
   pointer-events: none;
+}
+
+.dock-btn-visual .toolbar-svg {
+  width: 17px;
+  height: 17px;
+}
+
+.cuesql-dock.is-magnifying .dock-btn-visual {
+  transform: translate3d(var(--dock-tx, 0px), var(--dock-ty, 0px), 0) scale(var(--dock-scale, 1));
 }
 
 .dock-btn:hover .dock-btn-visual,
@@ -1597,6 +1611,7 @@ dialog.modal[open]::backdrop {
   content: "";
   position: absolute;
   inset: 0;
+  z-index: 0;
   border-radius: inherit;
   pointer-events: none;
   opacity: 0;

@@ -354,6 +354,13 @@ export async function executeSqlInSqlCmdTab(tab, rawSql, { onToast = null } = {}
 
   try {
     await api.sendSqlcmdInput(vs.sessionId, cmdText);
+    if (
+      /\b(CREATE|DROP|ALTER|RENAME|TRUNCATE)\s+(TEMPORARY\s+|UNIQUE\s+|FULLTEXT\s+|SPATIAL\s+)?(DATABASE|SCHEMA|TABLE|VIEW|INDEX|TRIGGER|EVENT|PROCEDURE|FUNCTION)\b/i.test(
+        cmdText
+      )
+    ) {
+      window.dispatchEvent(new CustomEvent("cuesql:schema-maybe-changed"));
+    }
   } catch (e) {
     pushTabEntry(tab, "error", `发送命令失败：${String(e)}`);
     onToast?.(String(e), "warn");

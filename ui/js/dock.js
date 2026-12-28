@@ -141,6 +141,7 @@ function renderDockMarkup(dockEl) {
 
 function resetDockMagnification(dockEl) {
   if (!dockEl) return;
+  dockEl.classList.remove("is-magnifying");
   dockEl.querySelectorAll(".dock-btn-visual").forEach((el) => {
     el.style.removeProperty("--dock-scale");
     el.style.removeProperty("--dock-tx");
@@ -186,6 +187,7 @@ function showDockTooltipFor(btn) {
 function updateLiquidMagnification(dockEl, clientX, clientY) {
   if (shouldSkipMotion()) return;
 
+  dockEl.classList.add("is-magnifying");
   const isVertical = currentState.dockPosition === "left";
   const pointerCoord = isVertical ? clientY : clientX;
   const sigma = 46;

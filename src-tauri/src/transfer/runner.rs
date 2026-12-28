@@ -816,6 +816,23 @@ pub async fn execute_sql_import(
         let _ = c.disconnect().await;
     }
 
+    if executed_count > 0 {
+        if let Some((opts, active_db)) = state
+            .runtime_meta
+            .read()
+            .await
+            .as_ref()
+            .map(|m| (m.opts.clone(), m.info.database.clone()))
+        {
+            crate::db_manager::metadata::spawn_metadata_fetch(
+                app.clone(),
+                opts,
+                active_db,
+                state.schema_cache.clone(),
+            );
+        }
+    }
+
     let _ = app.emit(
         "sql-import://progress",
         SqlImportProgress {

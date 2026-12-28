@@ -7,7 +7,7 @@ const $ = (id) => document.getElementById(id);
 export const RELEASES_PAGE_URL = "https://github.com/HuJunRong1210/CueSQL/releases";
 
 let initialized = false;
-let currentVersion = "3.3.0";
+let currentVersion = "3.3.1";
 let latestUpdateInfo = null;
 let downloadPhase = "idle"; // idle | downloading | ready | error
 let progressUnlisten = null;

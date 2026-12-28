@@ -2,6 +2,22 @@
 
 本文件记录 CueSQL 的重要版本演进与核心能力变更。版本号遵循语义化版本规范。
 
+## [3.3.1] - 2026-12-28
+
+### 问题修复
+- **修复 Linux 底部 Dock 栏按钮图标不可见问题**：
+  - 将底部 `.cuesql-dock` 的非对称 `overflow-x: clip; overflow-y: visible;` 调整为 `overflow: visible;`，增加 `isolation: isolate;` 与显式层级（内容层 `z-index: 1`、流光伪元素 `::after` `z-index: 0`）；
+  - `.dock-btn-visual` 仅在放大/悬停/聚焦态启用 `transform: translate3d(...)`（静止态不常驻创建 9 个独立合成层），并为 `.dock-btn-visual .toolbar-svg` 指定显式 `17px × 17px` 尺寸，兼容 WebKitGTK 合成与 GTK 主题字号。
+
+### 新增功能
+- **表/库修改后自动刷新左侧对象栏**：
+  - 增强 `analyzer::detect_ddl_invalidation`：在 `sqlparser` AST 之外补充 `Tokenizer` 兜底检测（覆盖 `ALTER DATABASE`、`RENAME TABLE` 及带注释/MySQL 特有语法的 `CREATE/DROP/ALTER/TRUNCATE`）；
+  - `execute_sql`、`create_database`、`alter_database_charset`、`clear_database`、`drop_database` 与 `execute_sql_import` 成功后自动触发 `spawn_metadata_fetch` 推送 `"db://metadata-ready"`；
+  - `SQL CMD` 终端执行库/表 DDL 后通过 `cuesql:schema-maybe-changed` 防抖静默刷新元数据；
+  - 前端 `api.onMetadataReady` 自动保留已展开库/表、选中项与滚动位置，不覆盖刚执行完 SQL 的状态栏消息，并在当前默认库被删除时自动复位 `#db-select` 与补全 Schema。
+
+---
+
 ## [3.3.0] - 2026-12-28
 
 ### 新增功能
