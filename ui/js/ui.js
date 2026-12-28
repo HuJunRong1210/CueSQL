@@ -16,6 +16,7 @@ import {
   focusEditor,
   requestEditorMeasure,
   updateCompletionHabits,
+  dismissCompletion,
 } from "./editor.js";
 import {
   initSettingsCenter,
@@ -455,7 +456,7 @@ function syncRunMenuState() {
   });
 }
 
-function updateRunButtonUI(executing) {
+function updateRunButtonUI(executing, stopPhase = "idle") {
   appState.isExecuting = executing;
   const btn = $("btn-run-stop");
   const icon = $("run-stop-icon");
@@ -466,9 +467,21 @@ function updateRunButtonUI(executing) {
     btn.classList.remove("btn-primary");
     btn.classList.add("btn-danger");
     icon.innerHTML = SVG_STOP;
-    label.textContent = "停止";
-    btn.title = "立即强停正在执行的查询 (KILL QUERY)";
+    if (stopPhase === "force") {
+      btn.disabled = false;
+      label.textContent = "强制断开并重置";
+      btn.title = "中断超时，点击强制断开卡死连接并重置本地状态";
+    } else if (stopPhase === "stopping") {
+      btn.disabled = true;
+      label.textContent = "中断中…";
+      btn.title = "正在发送 KILL QUERY 中断信号（3s 未响应将切换为强制重置）";
+    } else {
+      btn.disabled = false;
+      label.textContent = "停止";
+      btn.title = "立即强停正在执行的查询 (KILL QUERY)";
+    }
   } else {
+    btn.disabled = false;
     btn.classList.remove("btn-danger");
     btn.classList.add("btn-primary");
     icon.innerHTML = SVG_PLAY;
@@ -875,6 +888,7 @@ async function handleRefreshApp() {
 
 
 function openEditorContextMenu(x, y) {
+  dismissCompletion();
   hideAllContextMenus();
   const menu = $("editor-context-menu");
   const hasSel = hasEditorSelection();
@@ -1150,9 +1164,16 @@ function renderHelpCards(force = false) {
 
     const head = document.createElement("div");
     head.className = "help-card-head";
+    const metaBadges = [
+      item.version ? `<span class="help-card-meta">${escapeHtml(item.version)}</span>` : "",
+      item.risk ? `<span class="help-card-meta is-${item.risk === "高危" ? "danger" : item.risk === "慎用" ? "warn" : "safe"}">${escapeHtml(item.risk)}</span>` : "",
+    ].join("");
     head.innerHTML = `
       <h4>${highlightMatches(item.title, query)}</h4>
-      <span class="help-card-cat">${escapeHtml(catMap[item.cat] || item.cat)}</span>
+      <div class="help-card-badges">
+        ${metaBadges}
+        <span class="help-card-cat">${escapeHtml(catMap[item.cat] || item.cat)}</span>
+      </div>
     `;
 
     const desc = document.createElement("p");
@@ -1722,6 +1743,7 @@ function resetConnectionForm() {
     $("cf-database").value = "";
     $("cf-env").value = "neutral";
     if ($("cf-auto-readonly")) $("cf-auto-readonly").checked = true;
+    if ($("cf-allow-local-infile")) $("cf-allow-local-infile").checked = false;
     syncConnAutoReadOnlyVisibility();
     syncCustomSelectsIn($("dlg-connections"));
     $("btn-conn-delete").classList.add("hidden");
@@ -1740,6 +1762,7 @@ function fillConnectionForm(conn) {
   $("cf-database").value = conn.database || "";
   $("cf-env").value = conn.envTag || "neutral";
   if ($("cf-auto-readonly")) $("cf-auto-readonly").checked = conn.autoReadOnly !== false;
+  if ($("cf-allow-local-infile")) $("cf-allow-local-infile").checked = Boolean(conn.allowLocalInfile);
   syncConnAutoReadOnlyVisibility();
   syncCustomSelectsIn($("dlg-connections"));
   $("btn-conn-delete").classList.remove("hidden");
@@ -1760,6 +1783,7 @@ function readConnectionFormInput(forcePasswordIfEmpty = false) {
     database: $("cf-database").value.trim() || null,
     envTag: $("cf-env").value,
     autoReadOnly: $("cf-auto-readonly") ? Boolean($("cf-auto-readonly").checked) : true,
+    allowLocalInfile: $("cf-allow-local-infile") ? Boolean($("cf-allow-local-infile").checked) : false,
   };
 }
 
@@ -2160,6 +2184,7 @@ function initSplitResizers() {
   let draggingH = false;
 
   resizerH.addEventListener("mousedown", () => {
+    dismissCompletion();
     draggingH = true;
     document.body.style.cursor = "row-resize";
   });
@@ -3159,8 +3184,12 @@ async function bootstrap() {
     },
     { capture: true, passive: true }
   );
-  window.addEventListener("blur", hideAllContextMenus);
+  window.addEventListener("blur", () => {
+    dismissCompletion();
+    hideAllContextMenus();
+  });
   const onWindowResize = createRafThrottled(() => {
+    dismissCompletion();
     hideAllContextMenus();
     clampWorkspaceSplitters();
     syncModeSegmentedThumb();
@@ -3371,24 +3400,30 @@ async function bootstrap() {
       await handleEnvCheck();
     } else if (ev.ctrlKey && ev.key === ",") {
       ev.preventDefault();
+      dismissCompletion();
       await openSettingsDialog();
     } else if (ev.ctrlKey && !ev.shiftKey && ev.key.toLowerCase() === "k") {
       ev.preventDefault();
+      dismissCompletion();
       openCommandPalette();
     } else if (ev.ctrlKey && !ev.shiftKey && ev.key.toLowerCase() === "l") {
       ev.preventDefault();
+      dismissCompletion();
       await openLearningSummaryDialog(false);
     } else if (ev.ctrlKey && !ev.shiftKey && ev.key.toLowerCase() === "e") {
       ev.preventDefault();
+      dismissCompletion();
       await handleExplainSql();
     } else if (ev.ctrlKey && ev.shiftKey && ev.key.toLowerCase() === "f") {
       ev.preventDefault();
       await handleFormatSql();
     } else if (ev.ctrlKey && !ev.shiftKey && ev.key.toLowerCase() === "n") {
       ev.preventDefault();
+      dismissCompletion();
       addNewTab();
     } else if (ev.ctrlKey && !ev.shiftKey && ev.key.toLowerCase() === "o") {
       ev.preventDefault();
+      dismissCompletion();
       await openHistoryDialog();
     } else if (ev.ctrlKey && !ev.shiftKey && ev.key.toLowerCase() === "b") {
       ev.preventDefault();

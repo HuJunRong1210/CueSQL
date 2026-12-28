@@ -30,8 +30,10 @@ use tauri::{
     WebviewWindowBuilder,
 };
 
+#[cfg(target_os = "windows")]
+use windows_taskbar::init_taskbar_jump_list;
 use windows_taskbar::{
-    acquire_single_instance_or_forward, init_taskbar_jump_list, parse_taskbar_action_from_args,
+    acquire_single_instance_or_forward, parse_taskbar_action_from_args,
     restore_main_window, spawn_single_instance_listener, take_pending_startup_action,
     toggle_main_window_visibility, PendingStartupAction, TaskbarAction,
 };
@@ -483,9 +485,18 @@ fn main() {
             db_manager::metadata::fetch_table_columns,
             db_manager::query::execute_sql,
             db_manager::query::stop_active_query,
+            db_manager::query::force_disconnect_and_reset,
+            db_manager::query::enable_server_local_infile,
+            db_manager::query::detect_local_mysql_services,
+            db_manager::query::start_local_mysql_service,
+            db_manager::query::open_service_manager,
             db_manager::metadata::preview_table,
             db_manager::metadata::show_create_table,
             db_manager::metadata::create_database,
+            db_manager::metadata::get_database_overview,
+            db_manager::metadata::alter_database_charset,
+            db_manager::metadata::clear_database,
+            db_manager::metadata::drop_database,
             db_manager::explain::explain_sql,
             db_manager::query::preview_csv_import,
             db_manager::query::execute_csv_import,

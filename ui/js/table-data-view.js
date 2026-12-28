@@ -134,8 +134,8 @@ export class TableDataView {
             await this.loadRows();
           } else if (act === "stop") {
             try {
-              const msg = await api.stopActiveQuery();
-              this.hooks.onStatus?.(msg);
+              const res = await api.stopActiveQuery();
+              this.hooks.onStatus?.(typeof res === "string" ? res : res?.message || "已发送中断信号");
             } catch (e) {
               this.hooks.onToast?.(String(e), "warn");
             }

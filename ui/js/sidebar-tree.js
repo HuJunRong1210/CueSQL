@@ -62,7 +62,18 @@ import { TableDataView } from "./table-data-view.js";
 import { TableDesignView } from "./table-design-view.js";
 import { ErDiagramView } from "./er-diagram-view.js";
 import { formatRowsAs, escapeMysqlIdent } from "./export-utils.js";
-import { openSqlImportDialog, openMockDataDialog, openExportDataDialog } from "./modals-v3.js";
+import {
+  openSqlImportDialog,
+  openMockDataDialog,
+  openExportDataDialog,
+  openEditDatabaseCharsetDialog,
+  openDatabaseDangerDialog,
+} from "./modals-v3.js";
+
+const SYSTEM_DBS = new Set(["mysql", "information_schema", "performance_schema", "sys"]);
+function isSystemDbName(name) {
+  return SYSTEM_DBS.has(String(name || "").trim().toLowerCase());
+}
 
 const $ = (id) => document.getElementById(id);
 
@@ -197,7 +208,51 @@ export function createSidebarTreeModule(ctx) {
       onOpenTableDesign: (database, table, isNew = false) =>
         openTableDesignTab(database, table, isNew),
       onOpenExport: (payload) => openExportDataDialog(payload),
+      onNewQueryInDb: (database) => ctx.addNewTab(`查询 · ${database}`, `USE ${escapeMysqlIdent(database)};\n`),
+      onNewQueryWithSql: (title, sql) => ctx.addNewTab(title, sql),
+      onOpenSqlCmd: (database) => ctx.openSqlCmdTab(database),
+      onEditDatabaseCharset: ({ database, charset, collation, onDone }) =>
+        openEditDatabaseCharsetDialog({ database, charset, collation, onDone }),
+      onClearDatabase: (database, tableCount, onDone) =>
+        openDatabaseDangerDialog({
+          database,
+          mode: "clear",
+          tableCount,
+          onDone: async () => {
+            await refreshSchemaMetadata();
+            onDone?.();
+          },
+        }),
+      onDropDatabase: (database, tableCount) =>
+        openDatabaseDangerDialog({
+          database,
+          mode: "drop",
+          tableCount,
+          onDone: async () => {
+            const tabIdx = appState.tabs.findIndex(
+              (t) => t.kind === "db-overview" && t.meta?.database === database
+            );
+            if (tabIdx >= 0) ctx.closeTab(appState.tabs[tabIdx].id);
+            await refreshSchemaMetadata();
+          },
+        }),
     };
+  }
+
+  function openDbOverviewTab(database) {
+    const existing = appState.tabs.find(
+      (t) => t.kind === "db-overview" && t.meta?.database === database
+    );
+    if (existing) {
+      ctx.switchTab(existing.id);
+      return;
+    }
+    const tab = createTab(`概览 · ${database}`, "", null, {
+      kind: "db-overview",
+      meta: { database },
+    });
+    appState.tabs.push(tab);
+    ctx.switchTab(tab.id);
   }
 
   function openTableDataTab(database, table) {
@@ -347,17 +402,37 @@ export function createSidebarTreeModule(ctx) {
 
     let items = [];
     if (target.kind === "db") {
+      const isSysDb = isSystemDbName(target.database);
+      const ddlBlocked = isSysDb || isReadOnly || isSandbox;
       items = [
+        { label: "数据库信息 / 概览", action: "db-overview" },
         { label: "设为默认数据库", action: "set-default-db", shortcut: "USE" },
         { label: "新建查询标签页", action: "new-query-db" },
         { label: "在此库打开 SQL CMD", action: "open-sqlcmd-db" },
         { label: "新建数据表…", action: "new-table", disabled: isReadOnly },
         { label: "查看 ER 关系图", action: "open-er" },
         { type: "divider" },
+        { label: "编辑字符集 / 排序规则…", action: "edit-db-charset", disabled: ddlBlocked },
+        { label: "查看建库 SQL", action: "show-create-db" },
         { label: "导出整个数据库 (SQL / Excel)…", action: "export-db" },
         { label: "流式导入 .sql 脚本…", action: "import-sql-db" },
         { label: "刷新该库表清单", action: "refresh-db" },
         { label: "复制数据库名称", action: "copy-db-name" },
+        { type: "divider" },
+        {
+          label: "清空数据库…",
+          action: "clear-db",
+          danger: true,
+          disabled: ddlBlocked,
+          title: isSysDb ? "系统核心库禁止清空" : isReadOnly || isSandbox ? "仅正常模式允许执行 DDL" : "",
+        },
+        {
+          label: "删除数据库…",
+          action: "drop-db",
+          danger: true,
+          disabled: ddlBlocked,
+          title: isSysDb ? "系统核心库禁止删除" : isReadOnly || isSandbox ? "仅正常模式允许执行 DDL" : "",
+        },
       ];
     } else if (target.kind === "table") {
       const isView = String(target.tableType || "").toUpperCase().includes("VIEW");
@@ -414,7 +489,53 @@ export function createSidebarTreeModule(ctx) {
       restoreFocusEl,
       onSelect: async (item) => {
         const act = item.action;
-        if (act === "set-default-db") {
+        if (act === "db-overview") {
+          openDbOverviewTab(target.database);
+        } else if (act === "edit-db-charset") {
+          let charset = "utf8mb4";
+          let collation = "utf8mb4_unicode_ci";
+          try {
+            const ov = await api.getDatabaseOverview(target.database);
+            charset = ov.charset || charset;
+            collation = ov.collation || collation;
+          } catch {}
+          openEditDatabaseCharsetDialog({
+            database: target.database,
+            charset,
+            collation,
+            onDone: () => refreshSchemaMetadata(),
+          });
+        } else if (act === "show-create-db") {
+          try {
+            const ov = await api.getDatabaseOverview(target.database);
+            const sql = ov.createSql ? `${ov.createSql};` : `SHOW CREATE DATABASE ${escapeMysqlIdent(target.database)};`;
+            ctx.addNewTab(`建库 · ${target.database}`, sql);
+          } catch (e) {
+            ctx.showMessageDialog("查看建库 SQL 失败", String(e));
+          }
+        } else if (act === "clear-db") {
+          const tableCount = (appState.metadata?.tables?.[target.database] || []).length;
+          openDatabaseDangerDialog({
+            database: target.database,
+            mode: "clear",
+            tableCount,
+            onDone: () => refreshSchemaMetadata(),
+          });
+        } else if (act === "drop-db") {
+          const tableCount = (appState.metadata?.tables?.[target.database] || []).length;
+          openDatabaseDangerDialog({
+            database: target.database,
+            mode: "drop",
+            tableCount,
+            onDone: async () => {
+              const tabIdx = appState.tabs.findIndex(
+                (t) => t.kind === "db-overview" && t.meta?.database === target.database
+              );
+              if (tabIdx >= 0) ctx.closeTab(appState.tabs[tabIdx].id);
+              await refreshSchemaMetadata();
+            },
+          });
+        } else if (act === "set-default-db") {
           await ctx.switchDatabase(target.database);
         } else if (act === "new-query-db") {
           ctx.addNewTab(`查询 · ${target.database}`, `USE ${escapeMysqlIdent(target.database)};\n`);

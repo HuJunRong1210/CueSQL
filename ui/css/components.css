@@ -1652,31 +1652,39 @@ dialog.modal[open]::backdrop {
   display: none !important;
 }
 
-/* CodeMirror 6 联想弹窗 */
-:root[data-theme] body .cm-editor .cm-tooltip {
+/* CodeMirror 6 联想弹窗（经 tooltipConfig 挂载于 document.body，纯 opacity 淡入防首帧位移闪烁） */
+@keyframes cm-tooltip-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+:root[data-theme] body .cm-tooltip {
+  z-index: 65;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-lg);
   background: var(--surface-l3);
   color: var(--text);
   box-shadow: var(--shadow-flyout), inset 0 1px 0 var(--overlay-highlight);
   overflow: hidden;
-  animation: fluent-flyout-in 120ms var(--ease-fluent);
+  animation: cm-tooltip-fade-in 90ms ease-out;
 }
 
-:root[data-theme] body .cm-editor .cm-tooltip.cm-tooltip-autocomplete > ul {
+:root[data-theme] body .cm-tooltip.cm-tooltip-autocomplete > ul {
   font-family: var(--mono);
   font-size: 12.5px;
   padding: 5px;
   margin: 0;
   min-width: 260px;
   max-width: min(560px, 88vw);
-  max-height: 248px;
+  max-height: min(248px, calc(100vh - 120px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
   gap: 2px;
 }
 
-:root[data-theme] body .cm-editor .cm-tooltip.cm-tooltip-autocomplete > ul > li {
+:root[data-theme] body .cm-tooltip.cm-tooltip-autocomplete > ul > li {
   position: relative;
   padding: 5px 10px 5px 13px;
   border-radius: var(--radius-sm);
@@ -1688,17 +1696,17 @@ dialog.modal[open]::backdrop {
   transition: background-color 90ms ease, color 90ms ease;
 }
 
-:root[data-theme] body .cm-editor .cm-tooltip.cm-tooltip-autocomplete > ul > li:hover {
+:root[data-theme] body .cm-tooltip.cm-tooltip-autocomplete > ul > li:hover {
   background: var(--surface-muted);
 }
 
-:root[data-theme] body .cm-editor .cm-tooltip.cm-tooltip-autocomplete > ul > li[aria-selected] {
+:root[data-theme] body .cm-tooltip.cm-tooltip-autocomplete > ul > li[aria-selected] {
   background: var(--accent-tint);
   color: var(--text);
   font-weight: 500;
 }
 
-:root[data-theme] body .cm-editor .cm-tooltip.cm-tooltip-autocomplete > ul > li[aria-selected]::before {
+:root[data-theme] body .cm-tooltip.cm-tooltip-autocomplete > ul > li[aria-selected]::before {
   content: "";
   position: absolute;
   left: 3px;
@@ -1709,12 +1717,12 @@ dialog.modal[open]::backdrop {
   background: var(--accent);
 }
 
-:root[data-theme] body .cm-editor .cm-tooltip-autocomplete-disabled > ul > li[aria-selected] {
+:root[data-theme] body .cm-tooltip-autocomplete-disabled > ul > li[aria-selected] {
   background: var(--surface-muted);
   color: var(--text-muted);
 }
 
-:root[data-theme] body .cm-editor .cm-tooltip.cm-tooltip-autocomplete > ul > completion-section {
+:root[data-theme] body .cm-tooltip.cm-tooltip-autocomplete > ul > completion-section {
   font-family: var(--sans);
   font-size: 11px;
   font-weight: 600;
@@ -1724,7 +1732,7 @@ dialog.modal[open]::backdrop {
   opacity: 1;
 }
 
-:root[data-theme] body .cm-editor .cm-habit-badge {
+:root[data-theme] body .cm-habit-badge {
   margin-left: auto;
   padding: 1px 6px;
   border-radius: var(--radius-sm);
@@ -1738,7 +1746,7 @@ dialog.modal[open]::backdrop {
   flex-shrink: 0;
 }
 
-:root[data-theme] body .cm-editor .cm-completionIcon {
+:root[data-theme] body .cm-completionIcon {
   box-sizing: border-box;
   width: 20px;
   height: 20px;
@@ -1753,24 +1761,24 @@ dialog.modal[open]::backdrop {
   flex-shrink: 0;
 }
 
-:root[data-theme] body .cm-editor .cm-completionIcon-keyword {
+:root[data-theme] body .cm-completionIcon-keyword {
   color: var(--text-muted);
 }
 
-:root[data-theme] body .cm-editor .cm-completionLabel {
+:root[data-theme] body .cm-completionLabel {
   flex: 1;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-:root[data-theme] body .cm-editor .cm-completionMatchedText {
+:root[data-theme] body .cm-completionMatchedText {
   text-decoration: none;
   color: var(--accent);
   font-weight: 700;
 }
 
-:root[data-theme] body .cm-editor .cm-completionDetail {
+:root[data-theme] body .cm-completionDetail {
   margin-left: auto;
   padding-left: 12px;
   font-family: var(--sans);
@@ -1778,7 +1786,7 @@ dialog.modal[open]::backdrop {
   color: var(--text-muted);
 }
 
-:root[data-theme] body .cm-editor .cm-tooltip.cm-completionInfo {
+:root[data-theme] body .cm-tooltip.cm-completionInfo {
   padding: 10px 12px;
   font-family: var(--sans);
   font-size: 12px;
@@ -1786,8 +1794,8 @@ dialog.modal[open]::backdrop {
   color: var(--text);
 }
 
-:root[data-theme] body .cm-editor .cm-completionListIncompleteTop::before,
-:root[data-theme] body .cm-editor .cm-completionListIncompleteBottom::after {
+:root[data-theme] body .cm-completionListIncompleteTop::before,
+:root[data-theme] body .cm-completionListIncompleteBottom::after {
   color: var(--text-muted);
   font-size: 11px;
   padding: 2px 0;

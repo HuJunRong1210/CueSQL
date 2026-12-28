@@ -239,7 +239,11 @@ export function createSettingsPanels(ctx) {
       el.textContent = `已检测到：${res.path}（${res.version}）`;
       el.className = "setting-micro-tip is-ok";
     } else {
-      el.textContent = res.message || "未找到 mysql.exe，请手动指定安装目录 bin\\mysql.exe";
+      el.textContent =
+        res.message ||
+        (navigator.userAgent.includes("Windows")
+          ? "未找到 mysql.exe，请手动指定安装目录 bin\\mysql.exe"
+          : "未找到 mysql / mariadb 客户端，请安装或手动指定路径");
       el.className = "setting-micro-tip is-warn";
     }
   }
@@ -284,6 +288,9 @@ export function createSettingsPanels(ctx) {
     $("set-confirm-danger").checked = Boolean(s.safety.confirm_dangerous_sql);
     $("set-static-precheck").checked = Boolean(s.safety.enable_static_precheck);
     $("set-auto-reconnect").checked = s.connection?.auto_reconnect_last !== false;
+    if ($("set-allow-local-infile")) {
+      $("set-allow-local-infile").checked = Boolean(s.connection?.allow_local_infile);
+    }
     if ($("set-mysql-cli-path")) {
       $("set-mysql-cli-path").value = s.connection?.mysql_cli_path || "";
       updateMysqlCliStatusUi(null);
@@ -1028,7 +1035,9 @@ export function createSettingsPanels(ctx) {
     const runMysqlCliDetection = async (customPath = null) => {
       const statusEl = $("set-mysql-cli-status");
       if (statusEl) {
-        statusEl.textContent = "正在检测 mysql.exe 路径与版本…";
+        statusEl.textContent = navigator.userAgent.includes("Windows")
+          ? "正在检测 mysql.exe 路径与版本…"
+          : "正在检测 mysql 客户端路径与版本…";
         statusEl.className = "setting-micro-tip";
       }
       try {
@@ -1055,9 +1064,14 @@ export function createSettingsPanels(ctx) {
     });
 
     $("btn-browse-mysql-cli")?.addEventListener("click", async () => {
-      const exts = navigator.userAgent.includes("Windows") ? ["exe"] : [];
+      const isWin = navigator.userAgent.includes("Windows");
+      const exts = isWin ? ["exe"] : [];
       const picked = await api
-        .pickLocalFile("选择 MySQL 命令行客户端 (mysql.exe)", "可执行文件", exts)
+        .pickLocalFile(
+          isWin ? "选择 MySQL 命令行客户端 (mysql.exe)" : "选择 MySQL 命令行客户端 (mysql / mariadb)",
+          "可执行文件",
+          exts
+        )
         .catch(() => null);
       if (!picked) return;
       if ($("set-mysql-cli-path")) $("set-mysql-cli-path").value = picked;
@@ -1071,6 +1085,11 @@ export function createSettingsPanels(ctx) {
         await persistMysqlCliPathImmediate(val);
       }
       await runMysqlCliDetection(val || null);
+    });
+    $("set-allow-local-infile")?.addEventListener("change", (ev) => {
+      if (!ctx.draftSettings) return;
+      ctx.draftSettings.connection = ctx.draftSettings.connection || {};
+      ctx.draftSettings.connection.allow_local_infile = ev.target.checked;
     });
 
     $("set-summary-exit").addEventListener("change", (ev) => {

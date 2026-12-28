@@ -1,6 +1,6 @@
 # CueSQL 开发进度交接单
 
-- 当前阶段：**`v3.2.0`（`master`）— 原生 SQL CMD 交互终端、更新多源容灾、文档与版本号同步发版就绪**（Windows / WebView2 唯一优先路线）
+- 当前阶段：**`v3.3.0`（`master`）— 标签页拖拽排序、补全弹窗方案 A、`LOCAL INFILE` 双端安全打通、取消自愈、数据库概览管理与 16 类命令手册发版就绪**（Windows / Linux 双平台交付）
 
 ## 历史里程碑归档（V1.0 ~ V2.1.1）
 - **V1.0 ~ V1.2（核心骨架与安全闭环）**：落地 `paths.rs` 根集中 `data/` 存储与 `dunce` 路径规范、三态执行模式（正常/只读/沙盒、`sqlparser` AST、`KILL QUERY` 无锁强停）、18+ MySQL 错误码中文报错医生、离线 CodeMirror 6 + 速查/教程/反馈/存储管理/在线更新与中文 NSIS 零残留卸载钩子。
@@ -39,4 +39,4 @@
     - 重写 `src-tauri/src/updater.rs`（`reqwest` `5s` 连接超时、继承系统代理、自定义镜像 → 官方直连 → `ghfast.top` / `gh-proxy.com` / `mirror.ghproxy.com` → 官方 API 多源顺序回退、`data/updates/` 落盘与 `> 1 MB` 校验），设置中心新增 `github_mirror_url` 配置并创建 `CHANGELOG.md`。
 
 ## 当前待办
-- 完成 `v3.2.0` CLI 校验、提交更新标签、`cargo tauri build` 打包 `CueSQL_3.2.0_x64-setup.exe` 并发布 GitHub Release。
+- 完成 `v3.3.0` 打包发布（Windows NSIS CI 构建 + Linux `.AppImage` / `.deb` / `.tar.gz` 资产上传至 GitHub Release）。

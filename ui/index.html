@@ -4,12 +4,12 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>CueSQL</title>
-  <link rel="icon" type="image/png" href="./assets/icon.png?v=3.2.0" />
-  <link rel="stylesheet" href="./css/tokens.css?v=3.2.0" />
-  <link rel="stylesheet" href="./css/base.css?v=3.2.0" />
-  <link rel="stylesheet" href="./css/layout.css?v=3.2.0" />
-  <link rel="stylesheet" href="./css/components.css?v=3.2.0" />
-  <link rel="stylesheet" href="./css/views.css?v=3.2.0" />
+  <link rel="icon" type="image/png" href="./assets/icon.png?v=3.3.0" />
+  <link rel="stylesheet" href="./css/tokens.css?v=3.3.0" />
+  <link rel="stylesheet" href="./css/base.css?v=3.3.0" />
+  <link rel="stylesheet" href="./css/layout.css?v=3.3.0" />
+  <link rel="stylesheet" href="./css/components.css?v=3.3.0" />
+  <link rel="stylesheet" href="./css/views.css?v=3.3.0" />
 </head>
 <body>
   <!-- 公共矢量图标精灵表（高频图标复用，降低首屏重复 SVG 节点） -->
@@ -781,8 +781,12 @@
             <input id="set-auto-reconnect" type="checkbox" />
             <span>启动时自动重连上次数据库（仍沿用红/绿环境色标默认安全模式）</span>
           </label>
+          <label class="setting-check">
+            <input id="set-allow-local-infile" type="checkbox" />
+            <span>允许 SQL CMD 命令行传递 <code>--local-infile=1</code>（仅限可信服务器，与 <code>--load-data-local-dir</code> 互斥；大文件推荐内置流式导入向导）</span>
+          </label>
           <div class="setting-item mt-2">
-            <label for="set-mysql-cli-path">MySQL 命令行客户端 (<code>mysql.exe</code>) 路径</label>
+            <label for="set-mysql-cli-path">MySQL 命令行客户端 (<code>mysql</code> / <code>mysql.exe</code>) 路径</label>
             <div class="storage-path-row">
               <input id="set-mysql-cli-path" type="text" placeholder="留空则自动探测系统 PATH 与常见 MySQL 安装目录" autocomplete="off" />
               <button id="btn-browse-mysql-cli" type="button" class="btn btn-sm btn-ghost">浏览...</button>
@@ -865,7 +869,7 @@
             <div class="about-title-row">
               <img src="./assets/icon.png" alt="CueSQL Logo" class="about-logo" />
               <strong>CueSQL</strong>
-              <span id="about-version-label" class="help-count-badge">v3.2.0</span>
+              <span id="about-version-label" class="help-count-badge">v3.3.0</span>
             </div>
             <p class="about-desc">极致轻量、高颜值、全中文学习型 MySQL 桌面客户端（原生桌面体验，全数据集中隔离且零残留卸载）。</p>
             <div class="about-actions">
@@ -1159,6 +1163,12 @@
             <span>连接后自动进入只读模式（可手动切换）</span>
           </label>
         </div>
+        <div class="form-row">
+          <label class="setting-check">
+            <input id="cf-allow-local-infile" type="checkbox" />
+            <span>允许此连接在 SQL CMD 中使用本地文件导入（<code>--local-infile=1</code>，仅限可信服务器）</span>
+          </label>
+        </div>
         <div id="cf-feedback" class="form-feedback hidden"></div>
         <div class="modal-footer">
           <button id="btn-conn-test" type="button" class="btn btn-ghost">测试连接</button>
@@ -1197,6 +1207,8 @@
         <div class="fix-label">建议局部修复 SQL：</div>
         <pre id="ed-fix-pre" class="msg-pre info"></pre>
       </div>
+      <div id="ed-actions-wrap" class="ed-actions-wrap hidden"></div>
+      <div id="ed-action-feedback" class="form-feedback hidden mt-2"></div>
     </div>
     <div class="modal-footer">
       <button type="button" class="btn btn-ghost" data-close="dlg-error-doctor">关闭 (Esc)</button>
@@ -1406,9 +1418,9 @@
     <div class="modal-body update-dialog-body">
       <div class="update-version-banner">
         <div class="update-version-pair">
-          <span id="update-ver-current" class="update-ver-pill">v3.2.0</span>
+          <span id="update-ver-current" class="update-ver-pill">v3.3.0</span>
           <span class="update-ver-arrow" aria-hidden="true">→</span>
-          <span id="update-ver-latest" class="update-ver-pill update-ver-new">v3.2.0</span>
+          <span id="update-ver-latest" class="update-ver-pill update-ver-new">v3.3.0</span>
         </div>
         <span id="update-pub-date" class="update-pub-date"></span>
       </div>
@@ -1675,7 +1687,7 @@
     </div>
   </template></dialog>
 
-  <script type="module" src="./js/ui.js?v=3.2.0"></script>
+  <script type="module" src="./js/ui.js?v=3.3.0"></script>
   <!-- 设置中心未保存更改三选一提醒弹窗 -->
   <dialog id="dlg-settings-unsaved" class="modal modal-sm">
     <div class="modal-header">
@@ -1691,11 +1703,11 @@
     </div>
   </dialog>
 
-  <!-- 原生 <dialog>：创建数据库（惰性模板） -->
+  <!-- 原生 <dialog>：创建 / 编辑数据库字符集（惰性模板） -->
   <dialog id="dlg-create-db" class="modal modal-md"><template>
     <div class="modal-header">
-      <h3>创建数据库</h3>
-      <button type="button" class="btn-icon" data-close="dlg-create-db" aria-label="关闭创建数据库弹窗"><span aria-hidden="true">✕</span></button>
+      <h3 id="createdb-title">创建数据库</h3>
+      <button type="button" class="btn-icon" data-close="dlg-create-db" aria-label="关闭数据库弹窗"><span aria-hidden="true">✕</span></button>
     </div>
     <div class="modal-body">
       <div class="form-row mb-2">
@@ -1717,7 +1729,7 @@
           <select id="createdb-collation"></select>
         </div>
       </div>
-      <label class="checkbox-line mb-2">
+      <label id="createdb-switch-wrap" class="checkbox-line mb-2">
         <input id="createdb-switch" type="checkbox" checked />
         <span>创建后立即切换到该数据库</span>
       </label>
@@ -1725,7 +1737,7 @@
       <pre id="createdb-preview" class="msg-pre info"></pre>
       <div id="createdb-safety-box" class="form-feedback warn hidden mt-2">
         <span id="createdb-safety-msg"></span>
-        <button id="btn-createdb-switch-normal" type="button" class="btn btn-sm btn-primary ml-2">切换至正常模式并创建</button>
+        <button id="btn-createdb-switch-normal" type="button" class="btn btn-sm btn-primary ml-2">切换至正常模式并继续</button>
       </div>
       <div id="createdb-feedback" class="form-feedback hidden mt-2"></div>
     </div>
@@ -1733,6 +1745,34 @@
       <button type="button" class="btn btn-ghost" data-close="dlg-create-db">取消 (Esc)</button>
       <span class="spacer"></span>
       <button id="btn-createdb-submit" type="button" class="btn btn-primary">创建数据库</button>
+    </div>
+  </template></dialog>
+
+  <!-- 原生 <dialog>：清空 / 删除数据库高危二次确认（惰性模板，需手输完整库名） -->
+  <dialog id="dlg-db-danger" class="modal modal-md"><template>
+    <div class="modal-header">
+      <h3 id="dbdanger-title">危险数据库操作</h3>
+      <button type="button" class="btn-icon" data-close="dlg-db-danger" aria-label="关闭确认弹窗"><span aria-hidden="true">✕</span></button>
+    </div>
+    <div class="modal-body">
+      <pre id="dbdanger-desc" class="msg-pre"></pre>
+      <div id="dbdanger-mode-row" class="form-row mt-2 hidden">
+        <label for="dbdanger-mode">清空方式</label>
+        <select id="dbdanger-mode">
+          <option value="truncate_all">仅清空全部基表数据（保留表结构与视图）</option>
+          <option value="drop_all_tables">删除库内全部表与视图（保留空数据库）</option>
+        </select>
+      </div>
+      <div class="form-row mt-2">
+        <label for="dbdanger-confirm-input">请输入完整数据库名称以解锁确认：<strong id="dbdanger-target-name"></strong></label>
+        <input id="dbdanger-confirm-input" type="text" placeholder="完整输入上述库名" autocomplete="off" />
+      </div>
+      <div id="dbdanger-feedback" class="form-feedback hidden mt-2"></div>
+    </div>
+    <div class="modal-footer">
+      <button type="button" class="btn btn-ghost" data-close="dlg-db-danger">取消 (Esc)</button>
+      <span class="spacer"></span>
+      <button id="btn-dbdanger-submit" type="button" class="btn btn-danger" disabled>确认执行</button>
     </div>
   </template></dialog>
 

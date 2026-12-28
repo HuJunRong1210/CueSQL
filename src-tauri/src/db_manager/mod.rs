@@ -91,6 +91,8 @@ pub struct StoredConnection {
     pub env_tag: String,
     #[serde(default = "default_true", alias = "autoReadOnly")]
     pub auto_read_only: bool,
+    #[serde(default, alias = "allowLocalInfile")]
+    pub allow_local_infile: bool,
 }
 
 impl Default for StoredConnection {
@@ -105,6 +107,7 @@ impl Default for StoredConnection {
             database: None,
             env_tag: default_env_tag(),
             auto_read_only: true,
+            allow_local_infile: false,
         }
     }
 }
@@ -121,6 +124,7 @@ pub struct ConnectionSummary {
     pub database: Option<String>,
     pub env_tag: String,
     pub auto_read_only: bool,
+    pub allow_local_infile: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -137,6 +141,8 @@ pub struct ConnectionInput {
     pub env_tag: String,
     #[serde(default = "default_true")]
     pub auto_read_only: bool,
+    #[serde(default)]
+    pub allow_local_infile: bool,
 }
 
 impl Default for ConnectionInput {
@@ -152,6 +158,7 @@ impl Default for ConnectionInput {
             database: None,
             env_tag: default_env_tag(),
             auto_read_only: true,
+            allow_local_infile: false,
         }
     }
 }
@@ -169,6 +176,7 @@ pub struct ActiveConnectionInfo {
     pub connection_id: u64,
     pub server_version: String,
     pub safety_state: SessionSafetyState,
+    pub allow_local_infile: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -385,9 +393,18 @@ pub struct HistoryEntry {
     pub preview: String,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StopQueryOutcome {
+    pub status: String, // "killed" | "forced" | "reset" | "timeout" | "noop"
+    pub message: String,
+    pub killed_ids: Vec<u64>,
+    pub force_reset: bool,
+}
+
 /// 全局数据库管理状态：
 /// - query_conn 仅在执行 SQL / 切模式发 SET autocommit / 提交回滚时持有
-/// - runtime_meta 与 safety_state 独立抽离，绝不与 query_conn 共用同一把锁，防止强停与状态读取死锁
+/// - active_conn_id、exec_generation、cancel_tx 与 runtime_meta 独立于 query_conn，彻底杜绝强停死锁
 pub struct DbManagerState {
     pub paths: AppPaths,
     pub crypto: LocalCrypto,
@@ -397,7 +414,10 @@ pub struct DbManagerState {
     pub is_executing: Arc<AtomicBool>,
     pub schema_cache: Arc<RwLock<SchemaMetadata>>,
     pub in_flight_table_fetches: Arc<InFlightFetchCoordinator>,
+    pub active_conn_id: Arc<AtomicU64>,
     pub active_browse_conn_id: Arc<AtomicU64>,
+    pub exec_generation: Arc<AtomicU64>,
+    pub cancel_tx: Arc<std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>>,
     pub long_task_cancel: Arc<AtomicBool>,
     pub sandbox_changes: Arc<RwLock<Vec<SandboxChange>>>,
 }

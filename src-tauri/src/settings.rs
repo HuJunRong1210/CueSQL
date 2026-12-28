@@ -339,6 +339,8 @@ pub struct ConnectionSettings {
     pub was_connected: bool,
     #[serde(default, alias = "mysqlCliPath")]
     pub mysql_cli_path: String,
+    #[serde(default, alias = "allowLocalInfile")]
+    pub allow_local_infile: bool,
 }
 
 impl Default for ConnectionSettings {
@@ -349,6 +351,7 @@ impl Default for ConnectionSettings {
             last_database: None,
             was_connected: false,
             mysql_cli_path: String::new(),
+            allow_local_infile: false,
         }
     }
 }
@@ -593,6 +596,7 @@ pub fn apply_theme_to_window(window: &WebviewWindow, theme: &str) {
 }
 
 /// 解析 #RRGGBB 或 RRGGBB 为 Windows COLORREF (0x00BBGGRR)
+#[cfg(any(target_os = "windows", test))]
 pub fn parse_hex_to_colorref(hex: &str) -> Result<u32, String> {
     let cleaned = hex.trim().trim_start_matches('#');
     if cleaned.len() != 6 || !cleaned.chars().all(|c| c.is_ascii_hexdigit()) {
@@ -608,6 +612,7 @@ pub fn parse_hex_to_colorref(hex: &str) -> Result<u32, String> {
 }
 
 /// 返回多套 Win11 主题对应的原生标题栏底色与文字色
+#[cfg(target_os = "windows")]
 pub fn theme_caption_colors(theme: &str) -> (&'static str, &'static str) {
     match theme.trim().to_ascii_lowercase().as_str() {
         "dark" => ("#181a1f", "#e6edf3"),

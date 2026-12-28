@@ -215,9 +215,13 @@ fn collect_temp_targets(paths: &AppPaths) -> Vec<PathBuf> {
     targets
 }
 
-fn detect_install_mode() -> String {
+fn detect_install_mode(paths: &AppPaths) -> String {
     if std::env::var_os("APPIMAGE").is_some_and(|v| !v.is_empty()) {
         "便携版 (AppImage · CueSQL_data/)".to_string()
+    } else if cfg!(target_os = "linux")
+        && paths.data_dir.file_name().and_then(|n| n.to_str()) == Some("cuesql")
+    {
+        "Linux 用户目录 (XDG_DATA_HOME/cuesql/)".to_string()
     } else {
         "本地集中存储 (data/)".to_string()
     }
@@ -322,7 +326,7 @@ pub fn build_storage_overview(paths: &AppPaths) -> StorageOverview {
 
     StorageOverview {
         data_dir: paths.data_dir.to_string_lossy().into_owned(),
-        install_mode: detect_install_mode(),
+        install_mode: detect_install_mode(paths),
         total_bytes,
         total_files,
         pending_cache_clean,
@@ -422,6 +426,7 @@ pub fn sync_ui_asset_cache(paths: &AppPaths, current_stamp: &str) {
         paths.wv_dir.join("EBWebView").join("Default").join("Service Worker"),
         paths.wv_dir.join("Default").join("Cache"),
         paths.wv_dir.join("Default").join("Code Cache"),
+        paths.wv_dir.join("WebKitCache"),
     ];
 
     for dir in &cache_subdirs {

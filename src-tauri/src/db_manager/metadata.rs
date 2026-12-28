@@ -516,3 +516,399 @@ pub async fn create_database(
     Ok(db.to_string())
 }
 
+pub const SYSTEM_DATABASES: &[&str] = &[
+    "mysql",
+    "information_schema",
+    "performance_schema",
+    "sys",
+];
+
+pub fn is_system_database(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    SYSTEM_DATABASES.iter().any(|sys| *sys == lower)
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct DatabaseTableOverview {
+    pub name: String,
+    pub table_type: String,
+    pub engine: String,
+    pub estimated_rows: String,
+    pub data_bytes: String,
+    pub index_bytes: String,
+    pub total_bytes: String,
+    pub collation: String,
+    pub comment: String,
+    pub create_time: String,
+    pub update_time: String,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct DatabaseOverview {
+    pub database: String,
+    pub is_system: bool,
+    pub charset: String,
+    pub collation: String,
+    pub table_count: u64,
+    pub view_count: u64,
+    pub routine_count: u64,
+    pub trigger_count: u64,
+    pub event_count: u64,
+    pub total_estimated_rows: String,
+    pub total_data_bytes: String,
+    pub total_index_bytes: String,
+    pub total_bytes: String,
+    pub tables: Vec<DatabaseTableOverview>,
+    pub create_sql: String,
+    pub grants: Vec<String>,
+    pub grants_note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct DatabaseDangerOpItemError {
+    pub name: String,
+    pub error: String,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct DatabaseDangerOpResult {
+    pub database: String,
+    pub mode: String,
+    pub succeeded: Vec<String>,
+    pub failed: Vec<DatabaseDangerOpItemError>,
+}
+
+#[tauri::command]
+pub async fn get_database_overview(
+    state: State<'_, DbManagerState>,
+    database: String,
+) -> Result<DatabaseOverview, String> {
+    let db = database.trim().to_string();
+    if db.is_empty() {
+        return Err("数据库名称不能为空".to_string());
+    }
+    let meta = state
+        .runtime_meta
+        .read()
+        .await
+        .clone()
+        .ok_or_else(|| "当前未连接数据库".to_string())?;
+
+    let opts = meta.opts.clone();
+    let db_clone = db.clone();
+    tokio::time::timeout(std::time::Duration::from_secs(10), async move {
+        let mut conn = Conn::new(opts).await.map_err(|e| {
+            translate_connection_error(
+                &e,
+                &meta.info.host,
+                meta.info.port,
+                &meta.info.user,
+                Some(&db_clone),
+            )
+        })?;
+
+        let schema_row: Option<(String, String)> = conn
+            .exec_first(
+                "SELECT DEFAULT_CHARACTER_SET_NAME, DEFAULT_COLLATION_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = ? LIMIT 1",
+                (&db_clone,),
+            )
+            .await
+            .map_err(|e| format!("读取数据库字符集信息失败：{}", e))?;
+        let (charset, collation) = schema_row.unwrap_or_else(|| ("未知".to_string(), "未知".to_string()));
+
+        let mut tbl_res = conn
+            .exec_iter(
+                "SELECT TABLE_NAME, TABLE_TYPE, COALESCE(ENGINE, ''), COALESCE(TABLE_ROWS, 0), \
+                        COALESCE(DATA_LENGTH, 0), COALESCE(INDEX_LENGTH, 0), COALESCE(TABLE_COLLATION, ''), \
+                        COALESCE(TABLE_COMMENT, ''), COALESCE(DATE_FORMAT(CREATE_TIME, '%Y-%m-%d %H:%i:%s'), ''), \
+                        COALESCE(DATE_FORMAT(UPDATE_TIME, '%Y-%m-%d %H:%i:%s'), '') \
+                 FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? ORDER BY TABLE_NAME",
+                (&db_clone,),
+            )
+            .await
+            .map_err(|e| format!("读取表清单失败：{}", e))?;
+
+        let mut tables = Vec::new();
+        let mut table_count: u64 = 0;
+        let mut view_count: u64 = 0;
+        let mut total_rows: u128 = 0;
+        let mut total_data: u128 = 0;
+        let mut total_idx: u128 = 0;
+
+        while let Some(mut row) = tbl_res.next().await.map_err(|e| format!("解析表清单失败：{}", e))? {
+            let name = row.take::<Value, usize>(0).map(|v| value_to_string(&v)).unwrap_or_default();
+            let table_type = row.take::<Value, usize>(1).map(|v| value_to_string(&v)).unwrap_or_else(|| "BASE TABLE".to_string());
+            let engine = row.take::<Value, usize>(2).map(|v| value_to_string(&v)).unwrap_or_default();
+            let est_rows = row.take::<Value, usize>(3).and_then(|v| value_to_u64(&v)).unwrap_or(0);
+            let data_len = row.take::<Value, usize>(4).and_then(|v| value_to_u64(&v)).unwrap_or(0);
+            let idx_len = row.take::<Value, usize>(5).and_then(|v| value_to_u64(&v)).unwrap_or(0);
+            let t_coll = row.take::<Value, usize>(6).map(|v| value_to_string(&v)).unwrap_or_default();
+            let comment = row.take::<Value, usize>(7).map(|v| value_to_string(&v)).unwrap_or_default();
+            let create_time = row.take::<Value, usize>(8).map(|v| value_to_string(&v)).unwrap_or_default();
+            let update_time = row.take::<Value, usize>(9).map(|v| value_to_string(&v)).unwrap_or_default();
+
+            if table_type.to_ascii_uppercase().contains("VIEW") {
+                view_count += 1;
+            } else {
+                table_count += 1;
+            }
+            total_rows += u128::from(est_rows);
+            total_data += u128::from(data_len);
+            total_idx += u128::from(idx_len);
+
+            if !name.is_empty() {
+                tables.push(DatabaseTableOverview {
+                    name,
+                    table_type,
+                    engine,
+                    estimated_rows: est_rows.to_string(),
+                    data_bytes: data_len.to_string(),
+                    index_bytes: idx_len.to_string(),
+                    total_bytes: u128::from(data_len).saturating_add(u128::from(idx_len)).to_string(),
+                    collation: t_coll,
+                    comment,
+                    create_time,
+                    update_time,
+                });
+            }
+        }
+        let _ = tbl_res.drop_result().await;
+
+        let routine_count: u64 = conn
+            .exec_first("SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = ?", (&db_clone,))
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or(0);
+        let trigger_count: u64 = conn
+            .exec_first("SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = ?", (&db_clone,))
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or(0);
+        let event_count: u64 = conn
+            .exec_first("SELECT COUNT(*) FROM information_schema.EVENTS WHERE EVENT_SCHEMA = ?", (&db_clone,))
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or(0);
+
+        let create_sql = match conn
+            .query_first::<mysql_async::Row, _>(format!("SHOW CREATE DATABASE {}", escape_mysql_ident(&db_clone)))
+            .await
+        {
+            Ok(Some(mut r)) => r.take::<Value, usize>(1).map(|v| value_to_string(&v)).unwrap_or_default(),
+            _ => String::new(),
+        };
+
+        let (grants, grants_note) = match conn.query::<String, _>("SHOW GRANTS").await {
+            Ok(list) => (list, None),
+            Err(e) => (Vec::new(), Some(format!("当前账号无权限查看授权详情或查询失败：{}", e))),
+        };
+
+        let _ = conn.disconnect().await;
+
+        Ok(DatabaseOverview {
+            database: db_clone.clone(),
+            is_system: is_system_database(&db_clone),
+            charset,
+            collation,
+            table_count,
+            view_count,
+            routine_count,
+            trigger_count,
+            event_count,
+            total_estimated_rows: total_rows.to_string(),
+            total_data_bytes: total_data.to_string(),
+            total_index_bytes: total_idx.to_string(),
+            total_bytes: (total_data + total_idx).to_string(),
+            tables,
+            create_sql,
+            grants,
+            grants_note,
+        })
+    })
+    .await
+    .map_err(|_| "读取数据库概览超时（10s）".to_string())?
+}
+
+#[tauri::command]
+pub async fn alter_database_charset(
+    state: State<'_, DbManagerState>,
+    database: String,
+    charset: String,
+    collation: String,
+) -> Result<String, String> {
+    let db = database.trim();
+    if db.is_empty() || db.chars().count() > 64 || db.chars().any(|c| c.is_control()) {
+        return Err("数据库名称不合法".to_string());
+    }
+    if is_system_database(db) {
+        return Err(format!("系统库 `{}` 禁止通过界面修改默认字符集。", db));
+    }
+    let cs = charset.trim();
+    let col = collation.trim();
+    if cs.is_empty() || !cs.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return Err("字符集参数不合法".to_string());
+    }
+    if col.is_empty() || !col.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return Err("排序规则参数不合法".to_string());
+    }
+    {
+        let safety = state.safety_state.read().await;
+        check_ddl_operation_allowed(&safety, "修改数据库字符集")?;
+    }
+    let sql = format!(
+        "ALTER DATABASE {} CHARACTER SET {} COLLATE {}",
+        escape_mysql_ident(db),
+        cs,
+        col
+    );
+    let plan = vec![(sql, PolicyEffect::None, None)];
+    let (_, _, err_opt) = run_plan_internal(&state, &plan, 10).await?;
+    if let Some((_, exec_err)) = err_opt {
+        return Err(exec_err.raw_error);
+    }
+    Ok(db.to_string())
+}
+
+pub(crate) fn validate_dangerous_db_op(db: &str, op_label: &str) -> Result<(), String> {
+    let trimmed = db.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > 64 || trimmed.chars().any(|c| c.is_control()) {
+        return Err("数据库名称不合法".to_string());
+    }
+    if is_system_database(trimmed) {
+        return Err(format!("系统核心库 `{}` 严禁{}！", trimmed, op_label));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn clear_database(
+    state: State<'_, DbManagerState>,
+    database: String,
+    mode: String,
+) -> Result<DatabaseDangerOpResult, String> {
+    let db = database.trim().to_string();
+    validate_dangerous_db_op(&db, "清空")?;
+    let is_drop_all = match mode.trim() {
+        "truncate_all" => false,
+        "drop_all_tables" => true,
+        _ => return Err("无效的清空模式，仅支持 truncate_all 或 drop_all_tables".to_string()),
+    };
+    {
+        let safety = state.safety_state.read().await;
+        check_ddl_operation_allowed(&safety, "清空数据库")?;
+    }
+    let meta = state
+        .runtime_meta
+        .read()
+        .await
+        .clone()
+        .ok_or_else(|| "当前未连接数据库".to_string())?;
+    let mut conn = Conn::new(meta.opts).await.map_err(|e| {
+        translate_connection_error(&e, &meta.info.host, meta.info.port, &meta.info.user, Some(&db))
+    })?;
+    let list = fetch_database_tables_on_conn(&mut conn, &db).await?;
+    let mut succeeded = Vec::new();
+    let mut failed = Vec::new();
+    let db_ident = escape_mysql_ident(&db);
+
+    for obj in list {
+        let is_view = obj.table_type.to_ascii_uppercase().contains("VIEW");
+        if !is_drop_all && is_view {
+            continue;
+        }
+        let sql = if is_drop_all {
+            if is_view {
+                format!("DROP VIEW {}.{}", db_ident, escape_mysql_ident(&obj.name))
+            } else {
+                format!("DROP TABLE {}.{}", db_ident, escape_mysql_ident(&obj.name))
+            }
+        } else {
+            format!("TRUNCATE TABLE {}.{}", db_ident, escape_mysql_ident(&obj.name))
+        };
+        match conn.query_drop(sql).await {
+            Ok(_) => succeeded.push(obj.name),
+            Err(e) => failed.push(DatabaseDangerOpItemError {
+                name: obj.name,
+                error: e.to_string(),
+            }),
+        }
+    }
+    let _ = conn.disconnect().await;
+
+    {
+        let mut cache = state.schema_cache.write().await;
+        cache.tables.remove(&db);
+        cache.table_infos.remove(&db);
+        let prefix = format!("{}.", db);
+        cache.columns.retain(|k, _| !k.starts_with(&prefix));
+        cache.indexes.retain(|k, _| !k.starts_with(&prefix));
+        cache.foreign_keys.retain(|k, _| !k.starts_with(&prefix));
+    }
+
+    Ok(DatabaseDangerOpResult {
+        database: db,
+        mode,
+        succeeded,
+        failed,
+    })
+}
+
+#[tauri::command]
+pub async fn drop_database(
+    state: State<'_, DbManagerState>,
+    database: String,
+) -> Result<String, String> {
+    let db = database.trim().to_string();
+    validate_dangerous_db_op(&db, "删除")?;
+    {
+        let safety = state.safety_state.read().await;
+        check_ddl_operation_allowed(&safety, "删除数据库")?;
+    }
+    let sql = format!("DROP DATABASE {}", escape_mysql_ident(&db));
+    let plan = vec![(sql, PolicyEffect::None, None)];
+    let (_, _, err_opt) = run_plan_internal(&state, &plan, 10).await?;
+    if let Some((_, exec_err)) = err_opt {
+        return Err(exec_err.raw_error);
+    }
+    {
+        let mut cache = state.schema_cache.write().await;
+        cache.databases.retain(|d| d != &db);
+        cache.tables.remove(&db);
+        cache.table_infos.remove(&db);
+        let prefix = format!("{}.", db);
+        cache.columns.retain(|k, _| !k.starts_with(&prefix));
+        cache.indexes.retain(|k, _| !k.starts_with(&prefix));
+        cache.foreign_keys.retain(|k, _| !k.starts_with(&prefix));
+    }
+    if let Some(meta) = state.runtime_meta.write().await.as_mut() {
+        if meta.info.database.as_deref() == Some(db.as_str()) {
+            meta.info.database = None;
+        }
+    }
+    Ok(db)
+}
+
+#[cfg(test)]
+mod db_ops_tests {
+    use super::*;
+
+    #[test]
+    fn test_system_database_protection() {
+        for sys in ["mysql", "MYSQL", "information_schema", "performance_schema", "sys"] {
+            assert!(is_system_database(sys), "{} 必须被识别为系统库", sys);
+            assert!(validate_dangerous_db_op(sys, "删除").is_err());
+            assert!(validate_dangerous_db_op(sys, "清空").is_err());
+        }
+        assert!(!is_system_database("shop_prod"));
+        assert!(validate_dangerous_db_op("shop_prod", "删除").is_ok());
+        assert!(validate_dangerous_db_op("", "删除").is_err());
+    }
+}
+

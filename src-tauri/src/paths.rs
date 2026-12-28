@@ -58,21 +58,37 @@ impl AppPaths {
             &self.backgrounds_dir,
         ] {
             fs::create_dir_all(dir).map_err(|e| {
-                format!(
-                    "无法创建数据目录（{}）：{}。\n请将 CueSQL 文件夹移动到具有读写权限的目录（如桌面或 D:\\Tools\\CueSQL）后重试。",
-                    dir.display(),
-                    e
-                )
+                if cfg!(target_os = "windows") {
+                    format!(
+                        "无法创建数据目录（{}）：{}。\n请将 CueSQL 文件夹移动到具有读写权限的目录（如桌面或 D:\\Tools\\CueSQL）后重试。",
+                        dir.display(),
+                        e
+                    )
+                } else {
+                    format!(
+                        "无法创建数据目录（{}）：{}。\n请检查当前用户对该目录或 XDG_DATA_HOME（默认 ~/.local/share/cuesql）的读写权限后重试。",
+                        dir.display(),
+                        e
+                    )
+                }
             })?;
         }
 
         let probe_file = self.data_dir.join(".perm_check");
         fs::write(&probe_file, b"cuesql_perm_check").map_err(|e| {
-            format!(
-                "当前目录没有写入权限（{}）：{}。\n请勿将 CueSQL 放在只读位置或 C:\\Program Files 下，请移动至可写目录后再启动。",
-                self.data_dir.display(),
-                e
-            )
+            if cfg!(target_os = "windows") {
+                format!(
+                    "当前目录没有写入权限（{}）：{}。\n请勿将 CueSQL 放在只读位置或 C:\\Program Files 下，请移动至可写目录后再启动。",
+                    self.data_dir.display(),
+                    e
+                )
+            } else {
+                format!(
+                    "当前目录没有写入权限（{}）：{}。\n请确认该目录可写，或通过 XDG_DATA_HOME 指定可写的数据目录后再启动。",
+                    self.data_dir.display(),
+                    e
+                )
+            }
         })?;
         let _ = fs::remove_file(&probe_file);
         Ok(())
@@ -144,6 +160,31 @@ pub fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
+fn is_dir_writable(dir: &Path) -> bool {
+    let probe = dir.join(format!(".cuesql_write_probe_{}", std::process::id()));
+    if fs::write(&probe, b"ok").is_ok() {
+        let _ = fs::remove_file(&probe);
+        true
+    } else {
+        false
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn resolve_linux_xdg_from_env(
+    xdg_data_home: Option<&std::ffi::OsStr>,
+    home: Option<&std::ffi::OsStr>,
+) -> Option<(PathBuf, &'static str)> {
+    if let Some(xdg) = xdg_data_home.filter(|v| !v.is_empty()) {
+        return Some((PathBuf::from(xdg), "cuesql"));
+    }
+    if let Some(h) = home.filter(|v| !v.is_empty()) {
+        return Some((PathBuf::from(h).join(".local").join("share"), "cuesql"));
+    }
+    None
+}
+
 fn resolve_root_and_data_name() -> Result<(PathBuf, &'static str), String> {
     // Linux AppImage 优先：取 .AppImage 文件所在目录并创建 CueSQL_data/，避开 /tmp/.mount_* 只读挂载点
     if let Some(appimage_val) = std::env::var_os("APPIMAGE") {
@@ -169,6 +210,20 @@ fn resolve_root_and_data_name() -> Result<(PathBuf, &'static str), String> {
     let exe_dir = exe_path
         .parent()
         .ok_or_else(|| "无法解析主程序所在父目录".to_string())?;
+
+    // Linux 系统级安装（如 .deb -> /usr/bin）时程序目录只读，自动回退到 XDG 数据目录
+    #[cfg(target_os = "linux")]
+    {
+        if !is_dir_writable(exe_dir) {
+            if let Some(xdg) = resolve_linux_xdg_from_env(
+                std::env::var_os("XDG_DATA_HOME").as_deref(),
+                std::env::var_os("HOME").as_deref(),
+            ) {
+                return Ok(xdg);
+            }
+        }
+    }
+
     Ok((exe_dir.to_path_buf(), "data"))
 }
 
@@ -214,6 +269,21 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn test_resolve_linux_xdg_from_env() {
+        use std::ffi::OsStr;
+        assert_eq!(
+            resolve_linux_xdg_from_env(Some(OsStr::new("/tmp/xdg")), Some(OsStr::new("/home/u"))),
+            Some((PathBuf::from("/tmp/xdg"), "cuesql"))
+        );
+        assert_eq!(
+            resolve_linux_xdg_from_env(Some(OsStr::new("")), Some(OsStr::new("/home/u"))),
+            Some((PathBuf::from("/home/u/.local/share"), "cuesql"))
+        );
+        assert_eq!(resolve_linux_xdg_from_env(None, None), None);
     }
 
     impl AppPaths {

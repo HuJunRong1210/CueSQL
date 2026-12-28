@@ -1,5 +1,5 @@
 use crate::analyzer::{
-    analyze_statement, split_statements, DangerousOp, LearningState,
+    analyze_statement, extract_load_data_info, split_statements, DangerousOp, LearningState,
 };
 use crate::error_doctor::{
     diagnose_mysql_error_with_code, precheck_sql, print_terminal_diagnosis,
@@ -22,54 +22,346 @@ use tauri::{AppHandle, State};
 
 use super::*;
 
-/// 强停当前慢查询：
-/// 慢查询运行期间 `query_conn` 的异步互斥锁会持续被执行任务占用；若此处尝试加锁会导致「停止」按钮死锁。
-/// 因此故意与 `query_conn` 解耦，改为从轻量 `runtime_meta` 读取服务端 `connection_id`，并独立新建短连接发送 `KILL QUERY`。
+/// 强停当前慢查询（彻底解耦 `query_conn` 锁，并配合本地 `oneshot` 取消 + 独立短连接 `KILL QUERY` 限时 4s）
 #[tauri::command]
-pub async fn stop_active_query(state: State<'_, DbManagerState>) -> Result<String, String> {
+pub async fn stop_active_query(state: State<'_, DbManagerState>) -> Result<StopQueryOutcome, String> {
     state.long_task_cancel.store(true, Ordering::SeqCst);
 
+    if let Ok(mut tx_guard) = state.cancel_tx.lock() {
+        if let Some(tx) = tx_guard.take() {
+            let _ = tx.send(());
+        }
+    }
+
+    let meta_opt = state.runtime_meta.read().await.clone();
+    let Some(meta) = meta_opt else {
+        state.is_executing.store(false, Ordering::SeqCst);
+        return Ok(StopQueryOutcome {
+            status: "reset".to_string(),
+            message: "连接已失效，已重置本地状态".to_string(),
+            killed_ids: Vec::new(),
+            force_reset: true,
+        });
+    };
+
+    let main_id = state.active_conn_id.load(Ordering::SeqCst);
+    let fallback_id = meta.info.connection_id;
+    let browse_id = state.active_browse_conn_id.load(Ordering::SeqCst);
+    let mut target_ids = Vec::new();
+    let primary_id = if main_id != 0 { main_id } else { fallback_id };
+    if primary_id != 0 {
+        target_ids.push(primary_id);
+    }
+    if browse_id != 0 && browse_id != primary_id {
+        target_ids.push(browse_id);
+    }
+
+    if target_ids.is_empty() {
+        return Ok(StopQueryOutcome {
+            status: "reset".to_string(),
+            message: "连接已失效，已触发本地取消并重置状态".to_string(),
+            killed_ids: Vec::new(),
+            force_reset: true,
+        });
+    }
+
+    let kill_opts = meta.opts.clone();
+    let ids_clone = target_ids.clone();
+    let kill_res = tokio::time::timeout(std::time::Duration::from_secs(4), async move {
+        let mut killer = Conn::new(kill_opts).await?;
+        let mut killed = Vec::new();
+        for tid in ids_clone {
+            if killer.query_drop(format!("KILL QUERY {}", tid)).await.is_ok() {
+                killed.push(tid);
+            }
+        }
+        let _ = killer.disconnect().await;
+        Ok::<Vec<u64>, mysql_async::Error>(killed)
+    })
+    .await;
+
+    match kill_res {
+        Ok(Ok(killed)) if !killed.is_empty() => {
+            let text = killed.iter().map(|id| id.to_string()).collect::<Vec<_>>().join(", ");
+            Ok(StopQueryOutcome {
+                status: "killed".to_string(),
+                message: format!("已中断查询（KILL QUERY {}）", text),
+                killed_ids: killed,
+                force_reset: false,
+            })
+        }
+        Ok(Ok(_)) => Ok(StopQueryOutcome {
+            status: "noop".to_string(),
+            message: "已触发本地取消（服务端查询可能已结束）".to_string(),
+            killed_ids: Vec::new(),
+            force_reset: false,
+        }),
+        Ok(Err(e)) => Ok(StopQueryOutcome {
+            status: "reset".to_string(),
+            message: format!(
+                "发送中断信号失败（{}），已触发本地取消；如仍卡住请点击强制断开并重置",
+                translate_connection_error(
+                    &e,
+                    &meta.info.host,
+                    meta.info.port,
+                    &meta.info.user,
+                    meta.info.database.as_deref(),
+                )
+            ),
+            killed_ids: Vec::new(),
+            force_reset: false,
+        }),
+        Err(_) => Ok(StopQueryOutcome {
+            status: "timeout".to_string(),
+            message: "KILL QUERY 发送超时（4s），已触发本地取消；点击「强制断开并重置」可立即释放工作台".to_string(),
+            killed_ids: Vec::new(),
+            force_reset: false,
+        }),
+    }
+}
+
+/// 强制断开并重置本地卡死连接（绝不阻塞等待旧连接锁或 TCP 断开）
+#[tauri::command]
+pub async fn force_disconnect_and_reset(
+    state: State<'_, DbManagerState>,
+) -> Result<StopQueryOutcome, String> {
+    state.long_task_cancel.store(true, Ordering::SeqCst);
+    state.exec_generation.fetch_add(1, Ordering::SeqCst);
+    state.active_conn_id.store(0, Ordering::SeqCst);
+    state.active_browse_conn_id.store(0, Ordering::SeqCst);
+    if let Ok(mut tx_guard) = state.cancel_tx.lock() {
+        if let Some(tx) = tx_guard.take() {
+            let _ = tx.send(());
+        }
+    }
+    if let Ok(mut conn_guard) = state.query_conn.try_lock() {
+        if let Some(stale) = conn_guard.take() {
+            tokio::spawn(async move {
+                let _ = tokio::time::timeout(std::time::Duration::from_secs(2), stale.disconnect()).await;
+            });
+        }
+    }
+    state.is_executing.store(false, Ordering::SeqCst);
+    if let Ok(mut ws) = state.safety_state.try_write() {
+        ws.is_executing = false;
+        if ws.mode == ExecutionMode::Sandbox {
+            clear_uncommitted_fields(&mut ws);
+        }
+    }
+    state.sandbox_changes.write().await.clear();
+    Ok(StopQueryOutcome {
+        status: "forced".to_string(),
+        message: "已强制断开卡死连接并重置本地状态，下次查询将自动重建干净连接".to_string(),
+        killed_ids: Vec::new(),
+        force_reset: true,
+    })
+}
+
+pub(crate) fn should_evict_error_message(raw: &str) -> bool {
+    let lower = raw.to_ascii_lowercase();
+    lower.contains("local infile")
+        || lower.contains("nohandler")
+        || lower.contains("handler is not specified")
+        || lower.contains("broken pipe")
+        || lower.contains("connection reset")
+        || lower.contains("unexpected eof")
+        || lower.contains("connection aborted")
+        || lower.contains("connection closed")
+        || lower.contains("lost connection")
+        || lower.contains("packet out of order")
+        || lower.contains("io error")
+        || lower.contains("timed out")
+        || lower.contains("timeout")
+}
+
+pub(crate) fn should_evict_conn_err(err: &mysql_async::Error) -> bool {
+    match err {
+        mysql_async::Error::Server(_) => false,
+        mysql_async::Error::Io(_) | mysql_async::Error::Driver(_) => true,
+        _ => should_evict_error_message(&err.to_string()),
+    }
+}
+
+pub(crate) async fn run_with_cancel_and_grace<T, F>(
+    query_fut: F,
+    mut cancel_rx: tokio::sync::oneshot::Receiver<()>,
+    grace: std::time::Duration,
+) -> Result<T, ()>
+where
+    F: std::future::Future<Output = T>,
+{
+    tokio::pin!(query_fut);
+    tokio::select! {
+        res = &mut query_fut => Ok(res),
+        _ = &mut cancel_rx => {
+            match tokio::time::timeout(grace, &mut query_fut).await {
+                Ok(res) => Ok(res),
+                Err(_) => Err(()),
+            }
+        }
+    }
+}
+
+/// 在独立短连接上临时开启服务端 `local_infile = ON`（仅允许 Normal 模式）
+#[tauri::command]
+pub async fn enable_server_local_infile(
+    state: State<'_, DbManagerState>,
+) -> Result<String, String> {
+    {
+        let safety = state.safety_state.read().await;
+        if safety.mode != ExecutionMode::Normal {
+            return Err("仅允许在「正常模式」下执行 SET GLOBAL local_infile = ON;，请先切换执行模式。".to_string());
+        }
+    }
     let meta = state
         .runtime_meta
         .read()
         .await
         .clone()
-        .ok_or_else(|| "当前没有活跃连接".to_string())?;
+        .ok_or_else(|| "当前未连接 MySQL 数据库".to_string())?;
 
-    let browse_id = state.active_browse_conn_id.load(Ordering::SeqCst);
-    let mut target_ids = Vec::new();
-    if meta.info.connection_id != 0 {
-        target_ids.push(meta.info.connection_id);
-    }
-    if browse_id != 0 && browse_id != meta.info.connection_id {
-        target_ids.push(browse_id);
-    }
+    let opts = meta.opts.clone();
+    let res = tokio::time::timeout(std::time::Duration::from_secs(6), async move {
+        let mut conn = Conn::new(opts).await?;
+        conn.query_drop("SET GLOBAL local_infile = ON").await?;
+        let row: Option<(String, String)> = conn.query_first("SHOW VARIABLES LIKE 'local_infile'").await?;
+        let _ = conn.disconnect().await;
+        Ok::<Option<(String, String)>, mysql_async::Error>(row)
+    })
+    .await
+    .map_err(|_| "执行 SET GLOBAL local_infile = ON 超时（6s）".to_string())?;
 
-    if target_ids.is_empty() {
-        return Err("未能获取有效的服务端 CONNECTION_ID".to_string());
-    }
-
-    let mut killer = Conn::new(meta.opts).await.map_err(|e| {
-        translate_connection_error(
-            &e,
-            &meta.info.host,
-            meta.info.port,
-            &meta.info.user,
-            meta.info.database.as_deref(),
-        )
-    })?;
-    let mut killed = Vec::new();
-    for tid in target_ids {
-        if killer.query_drop(format!("KILL QUERY {}", tid)).await.is_ok() {
-            killed.push(tid.to_string());
+    match res {
+        Ok(val) => {
+            let cur = val.map(|(_, v)| v).unwrap_or_else(|| "ON".to_string());
+            Ok(format!(
+                "已临时开启服务端 local_infile（当前值：{}）。注意：MySQL 重启后会恢复默认；如需永久生效请在 my.ini / my.cnf 的 [mysqld] 段配置 local_infile=1 并重启服务。",
+                cur
+            ))
+        }
+        Err(e) => {
+            let raw = e.to_string();
+            let lower = raw.to_ascii_lowercase();
+            if lower.contains("1227") || lower.contains("access denied") || lower.contains("privilege") {
+                Err("权限不足（需要 SUPER 或 SYSTEM_VARIABLES_ADMIN 权限），无法执行 SET GLOBAL local_infile = ON。请联系管理员或改用 CueSQL 内置流式 .sql / CSV 导入向导。".to_string())
+            } else {
+                Err(format!("开启服务端 local_infile 失败：{}", raw))
+            }
         }
     }
-    let _ = killer.disconnect().await;
+}
 
-    if killed.is_empty() {
-        return Err("发送 KILL QUERY 中断信号失败（查询可能已结束）".to_string());
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalMysqlService {
+    pub name: String,
+    pub display_name: String,
+    pub status: String,
+}
+
+#[tauri::command]
+pub async fn detect_local_mysql_services() -> Result<Vec<LocalMysqlService>, String> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        let out = tokio::task::spawn_blocking(|| {
+            std::process::Command::new("powershell")
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Command",
+                    "Get-Service | Where-Object { $_.Name -match '^(MySQL|MariaDB)' -or $_.DisplayName -match '(MySQL|MariaDB)' } | Select-Object Name,DisplayName,Status | ConvertTo-Json -Compress",
+                ])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+        })
+        .await
+        .map_err(|e| format!("检测本机 MySQL 服务失败：{}", e))?
+        .map_err(|e| format!("调用系统服务检测失败：{}", e))?;
+
+        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if stdout.is_empty() {
+            return Ok(Vec::new());
+        }
+        let val: serde_json::Value = serde_json::from_str(&stdout).unwrap_or(serde_json::Value::Array(vec![]));
+        let items = match val {
+            serde_json::Value::Array(arr) => arr,
+            obj @ serde_json::Value::Object(_) => vec![obj],
+            _ => Vec::new(),
+        };
+        let list = items
+            .into_iter()
+            .filter_map(|v| {
+                let name = v.get("Name")?.as_str()?.to_string();
+                let display_name = v.get("DisplayName").and_then(|x| x.as_str()).unwrap_or(&name).to_string();
+                let status_raw = v.get("Status");
+                let status = match status_raw {
+                    Some(serde_json::Value::Number(n)) if n.as_u64() == Some(4) => "Running".to_string(),
+                    Some(serde_json::Value::Number(n)) if n.as_u64() == Some(1) => "Stopped".to_string(),
+                    Some(serde_json::Value::String(s)) => s.clone(),
+                    _ => "Unknown".to_string(),
+                };
+                Some(LocalMysqlService { name, display_name, status })
+            })
+            .collect();
+        return Ok(list);
     }
-    Ok(format!("已发送中断信号 KILL QUERY {}", killed.join(", ")))
+    #[cfg(not(target_os = "windows"))]
+    {
+        Ok(Vec::new())
+    }
+}
+
+#[tauri::command]
+pub async fn start_local_mysql_service(service_name: String) -> Result<String, String> {
+    let trimmed = service_name.trim();
+    if trimmed.is_empty() || !trimmed.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.') {
+        return Err("服务名包含非法字符".to_string());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        let name = trimmed.to_string();
+        let status = tokio::task::spawn_blocking(move || {
+            let script = format!(
+                "Start-Process -FilePath 'powershell' -Verb RunAs -Wait -ArgumentList '-NoProfile','-Command','Start-Service -Name \"{}\"'",
+                name
+            );
+            std::process::Command::new("powershell")
+                .args(["-NoProfile", "-Command", &script])
+                .creation_flags(CREATE_NO_WINDOW)
+                .status()
+        })
+        .await
+        .map_err(|e| format!("启动服务线程异常：{}", e))?
+        .map_err(|e| format!("发起提权启动失败：{}", e))?;
+        if status.success() {
+            return Ok(format!("已尝试启动服务 {}，请稍候重新连接。", trimmed));
+        }
+        return Err(format!("启动服务 {} 未成功（可能取消了管理员授权），请手动启动。", trimmed));
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Err(format!("当前平台不支持图形化一键启动服务，请在终端执行：sudo systemctl start {}", if trimmed.is_empty() { "mysql" } else { trimmed }))
+    }
+}
+
+#[tauri::command]
+pub async fn open_service_manager() -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", "services.msc"])
+            .spawn()
+            .map_err(|e| format!("打开服务管理器失败：{}", e))?;
+        return Ok(());
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Err("当前系统为非 Windows 平台，请在终端运行：sudo systemctl start mysql".to_string())
+    }
 }
 
 fn first_keyword_upper(sql: &str) -> String {
@@ -84,18 +376,22 @@ fn first_keyword_upper(sql: &str) -> String {
 pub(crate) struct MysqlExecError {
     pub code: Option<u16>,
     pub raw_error: String,
+    pub evict_conn: bool,
 }
 
 pub(crate) fn map_mysql_error(err: mysql_async::Error) -> MysqlExecError {
     let raw_error = err.to_string();
+    let evict_conn = should_evict_conn_err(&err);
     match err {
         mysql_async::Error::Server(server_err) => MysqlExecError {
             code: Some(server_err.code),
             raw_error,
+            evict_conn: false,
         },
         _ => MysqlExecError {
             code: None,
             raw_error,
+            evict_conn,
         },
     }
 }
@@ -238,6 +534,7 @@ pub async fn execute_sql(
                 suggestion: "请检查 SQL 中的引号或注释是否完整。".to_string(),
                 fixed_sql: None,
                 raw_error: err,
+                actions: Vec::new(),
             };
             print_terminal_diagnosis(&diag);
             return Ok(ExecuteOutcome {
@@ -263,6 +560,49 @@ pub async fn execute_sql(
     let confirmed_danger = confirm_dangerous.unwrap_or(false);
 
     for (stmt_sql, stmt_line) in statements.iter().zip(stmt_lines.into_iter()) {
+        // 先检查是否为 LOAD DATA [LOCAL] INFILE（sqlparser 0.52 MySQL 方言 AST 不解析该语句，使用 Tokenizer 精准识别）
+        if let Some(load_info) = extract_load_data_info(stmt_sql) {
+            if current_safety.mode == ExecutionMode::ReadOnly {
+                let reason = "只读模式已拦截 `LOAD DATA` 批量导入语句。".to_string();
+                let diag = ErrorDiagnosis {
+                    source: "policy".to_string(),
+                    code: None,
+                    title: "执行模式安全拦截（只读模式）".to_string(),
+                    explanation: reason.clone(),
+                    suggestion: "请切换至正常模式后再执行本地文件导入，或先核对目标表结构。".to_string(),
+                    fixed_sql: None,
+                    raw_error: reason,
+                    actions: Vec::new(),
+                };
+                print_terminal_diagnosis(&diag);
+                return Ok(ExecuteOutcome {
+                    status: "diagnosis".to_string(),
+                    result: None,
+                    diagnosis: Some(diag),
+                    dangerous_warnings: Vec::new(),
+                    safety_state: current_safety,
+                    sandbox_reconnected: false,
+                    current_database: None,
+                });
+            }
+            if load_info.is_local && current_safety.mode == ExecutionMode::Sandbox && !confirmed_danger {
+                all_dangerous.push(DangerousOp {
+                    kind: "LOAD_DATA_LOCAL".to_string(),
+                    message: format!(
+                        "沙盒模式提醒：即将通过 LOAD DATA LOCAL INFILE 导入本地文件「{}」，大批量写入可能产生巨大回滚日志；若确认继续请在上方点击确认（推荐大文件改用 CueSQL 内置流式导入向导）。",
+                        load_info.raw_path
+                    ),
+                });
+            }
+            let eff = if current_safety.mode == ExecutionMode::Sandbox {
+                PolicyEffect::MarkDirty
+            } else {
+                PolicyEffect::None
+            };
+            plan.push((stmt_sql.clone(), eff, stmt_line));
+            continue;
+        }
+
         match analyze_statement(stmt_sql) {
             Ok(analyzed) => {
                 match evaluate_statement_policy(
@@ -285,6 +625,7 @@ pub async fn execute_sql(
                             suggestion: "请根据顶部环境色标确认需要执行的操作，再切换至合适的执行模式。".to_string(),
                             fixed_sql: None,
                             raw_error: reason,
+                            actions: Vec::new(),
                         };
                         print_terminal_diagnosis(&diag);
                         return Ok(ExecuteOutcome {
@@ -329,6 +670,7 @@ pub async fn execute_sql(
                         suggestion: "如需修改数据，请切换至正常或沙盒模式。".to_string(),
                         fixed_sql: None,
                         raw_error: reason,
+                        actions: Vec::new(),
                     };
                     print_terminal_diagnosis(&diag);
                     return Ok(ExecuteOutcome {
@@ -359,6 +701,7 @@ pub async fn execute_sql(
                         suggestion: "请退出沙盒模式后再执行 DDL 或手动开启事务。".to_string(),
                         fixed_sql: None,
                         raw_error: reason,
+                        actions: Vec::new(),
                     };
                     print_terminal_diagnosis(&diag);
                     return Ok(ExecuteOutcome {
@@ -1025,77 +1368,93 @@ pub(crate) async fn run_plan_internal(
     let _exec_guard = ExecFlagGuard(state.is_executing.clone(), state.safety_state.clone());
 
     let mut conn_guard = state.query_conn.lock().await;
-    if conn_guard.is_none() {
-        return Err("尚未连接 MySQL 数据库".to_string());
-    }
-
-    // 断连保护与静默重连状态全同步：
-    // 1. 重新获取 SELECT CONNECTION_ID() 更新 runtime_meta（确保 KILL QUERY 有效）
-    // 2. 恢复当前选中数据库 (USE <db>)
-    // 3. 若当前处于沙盒模式，重置 has_uncommitted = false、重发 SET autocommit = 0 并标记 sandbox_reconnected = true
     let mut sandbox_reconnected = false;
-    if let Some(conn) = conn_guard.as_mut() {
-        if conn.ping().await.is_err() {
-            if let Some(meta) = state.runtime_meta.read().await.clone() {
-                let mut new_conn = Conn::new(meta.opts).await.map_err(|e| {
-                    format!(
-                        "数据库连接已断开，{}",
-                        translate_connection_error(
-                            &e,
-                            &meta.info.host,
-                            meta.info.port,
-                            &meta.info.user,
-                            meta.info.database.as_deref(),
-                        )
-                    )
-                })?;
 
-                if let Some(db) = meta.info.database.as_deref().filter(|s| !s.is_empty()) {
-                    let escaped = db.replace('`', "``");
-                    let _ = new_conn.query_drop(format!("USE `{}`", escaped)).await;
-                }
-
-                let new_id: u64 = new_conn
-                    .query_first("SELECT CONNECTION_ID()")
-                    .await
-                    .ok()
-                    .flatten()
-                    .unwrap_or(0);
-                if let Some(wmeta) = state.runtime_meta.write().await.as_mut() {
-                    wmeta.info.connection_id = new_id;
-                }
-
-                let cur_mode = state.safety_state.read().await.mode;
-                if cur_mode == ExecutionMode::Sandbox {
-                    new_conn.query_drop("SET autocommit = 0").await.map_err(|e| {
-                        format!(
-                            "重连后恢复沙盒事务失败：{}",
-                            translate_connection_error(
-                                &e,
-                                &meta.info.host,
-                                meta.info.port,
-                                &meta.info.user,
-                                meta.info.database.as_deref(),
-                            )
-                        )
-                    })?;
-                    let mut ws = state.safety_state.write().await;
-                    clear_uncommitted_fields(&mut ws);
-                    drop(ws);
-                    state.sandbox_changes.write().await.clear();
-                    sandbox_reconnected = true;
-                } else {
-                    let _ = new_conn.query_drop("SET autocommit = 1").await;
-                }
-
-                *conn_guard = Some(new_conn);
-            }
+    // 若连接不存在（例如上次遇到 LOCAL INFILE 协议失步/取消被驱逐）或 ping 异常，自动重建干净连接
+    let need_reconnect = match conn_guard.as_mut() {
+        None => true,
+        Some(conn) => {
+            matches!(
+                tokio::time::timeout(std::time::Duration::from_secs(3), conn.ping()).await,
+                Ok(Err(_)) | Err(_)
+            )
         }
+    };
+    if need_reconnect {
+        if let Some(stale) = conn_guard.take() {
+            tokio::spawn(async move {
+                let _ = tokio::time::timeout(std::time::Duration::from_secs(2), stale.disconnect()).await;
+            });
+        }
+        let meta = state
+            .runtime_meta
+            .read()
+            .await
+            .clone()
+            .ok_or_else(|| "尚未连接 MySQL 数据库".to_string())?;
+        let mut new_conn = tokio::time::timeout(std::time::Duration::from_secs(6), Conn::new(meta.opts))
+            .await
+            .map_err(|_| "重建数据库连接超时（6s），请检查 MySQL 服务状态。".to_string())?
+            .map_err(|e| {
+                format!(
+                    "数据库连接已断开，{}",
+                    translate_connection_error(
+                        &e,
+                        &meta.info.host,
+                        meta.info.port,
+                        &meta.info.user,
+                        meta.info.database.as_deref(),
+                    )
+                )
+            })?;
+
+        if let Some(db) = meta.info.database.as_deref().filter(|s| !s.is_empty()) {
+            let escaped = db.replace('`', "``");
+            let _ = new_conn.query_drop(format!("USE `{}`", escaped)).await;
+        }
+
+        let new_id: u64 = new_conn
+            .query_first("SELECT CONNECTION_ID()")
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or(0);
+        state.active_conn_id.store(new_id, Ordering::SeqCst);
+        if let Some(wmeta) = state.runtime_meta.write().await.as_mut() {
+            wmeta.info.connection_id = new_id;
+        }
+
+        let cur_mode = state.safety_state.read().await.mode;
+        if cur_mode == ExecutionMode::Sandbox {
+            new_conn.query_drop("SET autocommit = 0").await.map_err(|e| {
+                format!(
+                    "重连后恢复沙盒事务失败：{}",
+                    translate_connection_error(
+                        &e,
+                        &meta.info.host,
+                        meta.info.port,
+                        &meta.info.user,
+                        meta.info.database.as_deref(),
+                    )
+                )
+            })?;
+            let mut ws = state.safety_state.write().await;
+            clear_uncommitted_fields(&mut ws);
+            drop(ws);
+            state.sandbox_changes.write().await.clear();
+            sandbox_reconnected = true;
+        } else {
+            let _ = new_conn.query_drop("SET autocommit = 1").await;
+        }
+
+        *conn_guard = Some(new_conn);
     }
 
     let conn = conn_guard.as_mut().unwrap();
     let mut last_result: Option<QueryExecutionResult> = None;
     let sandbox_mode = state.safety_state.read().await.mode == ExecutionMode::Sandbox;
+    let _gen = state.exec_generation.fetch_add(1, Ordering::SeqCst);
+    state.long_task_cancel.store(false, Ordering::SeqCst);
 
     for (idx, (stmt_sql, effect, stmt_line)) in plan.iter().enumerate() {
         let capture = if sandbox_mode && *effect == PolicyEffect::MarkDirty {
@@ -1103,8 +1462,95 @@ pub(crate) async fn run_plan_internal(
         } else {
             None
         };
-        match execute_single_streaming(conn, stmt_sql, max_rows).await {
-            Ok(res) => {
+
+        // 针对 LOAD DATA LOCAL INFILE '<path>' 安装单次、精确单路径白名单处理器，防止服务端读取任意磁盘文件
+        let mut installed_local_infile = false;
+        if let Some(load_info) = extract_load_data_info(stmt_sql) {
+            if load_info.is_local {
+                let raw_path_obj = Path::new(&load_info.raw_path);
+                let canon = match dunce::canonicalize(raw_path_obj) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        return Ok((
+                            None,
+                            sandbox_reconnected,
+                            Some((
+                                idx,
+                                MysqlExecError {
+                                    code: None,
+                                    raw_error: format!(
+                                        "本地文件不可访问或不存在（{}）：{}",
+                                        load_info.raw_path, e
+                                    ),
+                                    evict_conn: false,
+                                },
+                            )),
+                        ));
+                    }
+                };
+                if !canon.is_file() {
+                    return Ok((
+                        None,
+                        sandbox_reconnected,
+                        Some((
+                            idx,
+                            MysqlExecError {
+                                code: None,
+                                raw_error: format!(
+                                    "目标路径不是普通文件：{}",
+                                    canon.display()
+                                ),
+                                evict_conn: false,
+                            },
+                        )),
+                    ));
+                }
+                let allowed = canon.clone();
+                let allowed_bytes = canon.to_string_lossy().into_owned().into_bytes();
+                conn.set_infile_handler(async move {
+                    let join = tokio::spawn(async move {
+                        use mysql_async::prelude::GlobalHandler;
+                        let handler = mysql_async::WhiteListFsHandler::new([allowed]);
+                        handler.handle(&allowed_bytes).await
+                    });
+                    match join.await {
+                        Ok(res) => res.map_err(Into::into),
+                        Err(e) => Err(mysql_async::Error::Io(mysql_async::IoError::Io(
+                            std::io::Error::new(std::io::ErrorKind::Other, e.to_string()),
+                        ))),
+                    }
+                });
+                installed_local_infile = true;
+            }
+        }
+
+        let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel();
+        if let Ok(mut tx_slot) = state.cancel_tx.lock() {
+            *tx_slot = Some(cancel_tx);
+        }
+
+        let run_res = run_with_cancel_and_grace(
+            execute_single_streaming(conn, stmt_sql, max_rows),
+            cancel_rx,
+            std::time::Duration::from_secs(2),
+        )
+        .await;
+
+        if let Ok(mut tx_slot) = state.cancel_tx.lock() {
+            *tx_slot = None;
+        }
+
+        // 无论成败，立即覆盖单次 infile 处理器，防止残留句柄被后续恶意服务端请求触发
+        if installed_local_infile {
+            conn.set_infile_handler(async {
+                Err::<mysql_async::InfileData, mysql_async::Error>(
+                    mysql_async::LocalInfileError::NoHandler.into(),
+                )
+            });
+        }
+
+        match run_res {
+            Ok(Ok(res)) => {
                 if let Some(cap) = capture {
                     if let Some(change) =
                         finish_sandbox_capture(conn, cap, res.affected_rows).await
@@ -1130,8 +1576,46 @@ pub(crate) async fn run_plan_internal(
                 }
                 last_result = Some(res);
             }
-            Err(exec_err) => {
+            Ok(Err(exec_err)) => {
+                // 关键自愈：遇到 LOCAL INFILE (NoHandler 导致协议失步) / IO / 超时错误，立即丢弃并销毁该脏连接！
+                if exec_err.evict_conn {
+                    state.active_conn_id.store(0, Ordering::SeqCst);
+                    if let Some(stale) = conn_guard.take() {
+                        tokio::spawn(async move {
+                            let _ = tokio::time::timeout(
+                                std::time::Duration::from_secs(2),
+                                stale.disconnect(),
+                            )
+                            .await;
+                        });
+                    }
+                }
                 return Ok((None, sandbox_reconnected, Some((idx, exec_err))));
+            }
+            Err(()) => {
+                // 超过 2s 宽限期仍未返回的挂起查询：立即强制驱逐断开该卡死连接，绝不阻塞工作台！
+                state.active_conn_id.store(0, Ordering::SeqCst);
+                if let Some(stale) = conn_guard.take() {
+                    tokio::spawn(async move {
+                        let _ = tokio::time::timeout(
+                            std::time::Duration::from_secs(2),
+                            stale.disconnect(),
+                        )
+                        .await;
+                    });
+                }
+                return Ok((
+                    None,
+                    sandbox_reconnected,
+                    Some((
+                        idx,
+                        MysqlExecError {
+                            code: Some(1317),
+                            raw_error: "ERROR 1317 (70100): Query execution was interrupted（已强制断开挂起连接并重置）".to_string(),
+                            evict_conn: true,
+                        },
+                    )),
+                ));
             }
         }
     }
@@ -1472,5 +1956,51 @@ pub async fn read_history_file(
     }
     let path = state.paths.history_dir.join(&filename);
     fs::read_to_string(&path).map_err(|e| format!("读取历史 SQL 失败：{}", e))
+}
+
+#[cfg(test)]
+mod cancel_and_evict_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_cancel_exits_hung_query_after_grace() {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            let _ = tx.send(());
+        });
+        let started = Instant::now();
+        let res = run_with_cancel_and_grace(
+            std::future::pending::<()>(),
+            rx,
+            std::time::Duration::from_millis(60),
+        )
+        .await;
+        assert!(res.is_err(), "永久挂起的查询必须在取消宽限期后退出");
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+    }
+
+    #[test]
+    fn test_should_evict_conn_rules() {
+        assert!(should_evict_error_message(
+            "Driver error: 'LOCAL INFILE error: Can't handle local infile request. Handler is not specified.'"
+        ));
+        assert!(should_evict_error_message("Io error: Broken pipe"));
+        assert!(should_evict_error_message("Connection reset by peer"));
+        assert!(should_evict_error_message("request timed out"));
+        assert!(!should_evict_error_message("ERROR 1064 (42000): You have an error in your SQL syntax"));
+        assert!(!should_evict_error_message("ERROR 3948 (42000): Loading local data is disabled"));
+    }
+
+    #[test]
+    fn test_show_variables_null_and_empty_string_conversion() {
+        let null_cell = convert_mysql_value_typed(Value::NULL, ColumnType::MYSQL_TYPE_VAR_STRING, 45);
+        assert_eq!(null_cell.kind, "null");
+        assert_eq!(null_cell.value, "NULL");
+
+        let empty_cell = convert_mysql_value_typed(Value::Bytes(vec![]), ColumnType::MYSQL_TYPE_VAR_STRING, 45);
+        assert_eq!(empty_cell.kind, "text");
+        assert_eq!(empty_cell.value, "");
+    }
 }
 

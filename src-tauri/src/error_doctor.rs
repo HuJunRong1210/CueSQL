@@ -3,7 +3,18 @@ use crate::db_manager::SchemaMetadata;
 use serde::Serialize;
 use std::collections::HashSet;
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct DiagnosisAction {
+    pub id: String,
+    pub label: String,
+    #[serde(default)]
+    pub primary: bool,
+    #[serde(default)]
+    pub payload: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct ErrorDiagnosis {
     pub source: String, // "precheck" | "mysql" | "policy"
@@ -13,6 +24,8 @@ pub struct ErrorDiagnosis {
     pub suggestion: String,
     pub fixed_sql: Option<String>,
     pub raw_error: String,
+    #[serde(default)]
+    pub actions: Vec<DiagnosisAction>,
 }
 
 /// 同步打印极速纯文本诊断信息至后台终端
@@ -224,6 +237,7 @@ fn check_chinese_punctuation(sql: &str) -> Option<ErrorDiagnosis> {
         ),
         fixed_sql: Some(fixed),
         raw_error: format!("Precheck failed: Chinese punctuation at {}:{}", first.0, first.1),
+        actions: Vec::new(),
     })
 }
 
@@ -313,6 +327,7 @@ fn check_unclosed_delimiters(sql: &str) -> Option<ErrorDiagnosis> {
                     suggestion: "请检查函数调用、条件分组或子查询括号是否配对。".to_string(),
                     fixed_sql: None,
                     raw_error: format!("Precheck failed: unmatched ')' at {}:{}", line, col),
+                    actions: Vec::new(),
                 });
             }
             _ => {}
@@ -333,6 +348,7 @@ fn check_unclosed_delimiters(sql: &str) -> Option<ErrorDiagnosis> {
             suggestion: format!("请补全配对的 `{}` 引号，或按 Enter 在末尾自动补齐并重跑。", q),
             fixed_sql: Some(fixed),
             raw_error: format!("Precheck failed: unclosed quote '{}' at {}:{}", q, ql, qc),
+            actions: Vec::new(),
         });
     }
 
@@ -345,6 +361,7 @@ fn check_unclosed_delimiters(sql: &str) -> Option<ErrorDiagnosis> {
             suggestion: "请在注释末尾补全 `*/`。".to_string(),
             fixed_sql: None,
             raw_error: format!("Precheck failed: unclosed block comment at {}:{}", cl, cc),
+            actions: Vec::new(),
         });
     }
 
@@ -357,6 +374,7 @@ fn check_unclosed_delimiters(sql: &str) -> Option<ErrorDiagnosis> {
             suggestion: "请检查子查询、INSERT 字段列表或条件表达式并补全 `)`。".to_string(),
             fixed_sql: None,
             raw_error: format!("Precheck failed: unclosed '(' at {}:{}", pl, pc),
+            actions: Vec::new(),
         });
     }
 
@@ -511,6 +529,7 @@ fn check_keyword_typos(sql: &str) -> Option<ErrorDiagnosis> {
         suggestion: "已自动生成纠正后的 SQL，可直接按 Enter 一键修复并重跑。".to_string(),
         fixed_sql: Some(fixed),
         raw_error: format!("Precheck failed: keyword typo {}", desc.join(", ")),
+        actions: Vec::new(),
     })
 }
 
@@ -532,12 +551,97 @@ pub fn diagnose_mysql_error_with_code(
     metadata: &SchemaMetadata,
     active_db: Option<&str>,
 ) -> ErrorDiagnosis {
+    let lower = raw_error.to_ascii_lowercase();
+    if lower.contains("handler is not specified")
+        || lower.contains("local infile error")
+        || lower.contains("nohandler")
+    {
+        return ErrorDiagnosis {
+            source: "mysql".to_string(),
+            code: None,
+            title: "客户端未启用 LOCAL INFILE 本地文件读取处理器".to_string(),
+            explanation: "当前语句触发了 MySQL LOCAL INFILE 请求，但驱动未注册可放行的本地文件读取处理器（已出于安全原因阻止服务端任意读取本机文件）。".to_string(),
+            suggestion: "请确认 SQL 为显式 `LOAD DATA LOCAL INFILE '<完整绝对路径>'` 且文件真实存在、可读；如需通过 SQL CMD 命令行导入，可在连接/设置中开启「允许本地文件导入」；大文件建议优先使用 CueSQL 内置流式导入向导。".to_string(),
+            fixed_sql: None,
+            raw_error: raw_error.to_string(),
+            actions: Vec::new(),
+        };
+    }
+
     let code = explicit_code.or_else(|| extract_mysql_error_code(raw_error));
 
     match code {
         Some(1054) => diagnose_1054_unknown_column(raw_error, sql, metadata, active_db),
         Some(1146) => diagnose_1146_missing_table(raw_error, sql, metadata, active_db),
         Some(1049) => diagnose_1049_unknown_db(raw_error, sql, metadata),
+        Some(3948) | Some(1148) => ErrorDiagnosis {
+            source: "mysql".to_string(),
+            code,
+            title: format!("MySQL {}：服务端已禁用本地文件导入 (local_infile)", code.unwrap()),
+            explanation: "LOAD DATA LOCAL INFILE 需要客户端与 MySQL 服务端同时开启 `local_infile` 才能生效，当前服务端拒绝了本次本地文件加载请求。".to_string(),
+            suggestion: "可点击下方按钮尝试临时执行 `SET GLOBAL local_infile = ON;`（需要 SUPER / SYSTEM_VARIABLES_ADMIN 权限，重启 MySQL 后会失效）；永久生效请在 my.ini / my.cnf 的 [mysqld] 段添加 `local_infile=1` 并重启服务。可用 `SHOW VARIABLES LIKE 'local_infile';` 自检。若无管理员权限，请改用 CueSQL 内置流式 .sql / CSV 导入向导。".to_string(),
+            fixed_sql: None,
+            raw_error: raw_error.to_string(),
+            actions: vec![
+                DiagnosisAction {
+                    id: "enable_local_infile".to_string(),
+                    label: "临时开启服务端 local_infile".to_string(),
+                    primary: true,
+                    payload: None,
+                },
+                DiagnosisAction {
+                    id: "copy_check_local_infile".to_string(),
+                    label: "复制检测 SQL".to_string(),
+                    primary: false,
+                    payload: Some("SHOW VARIABLES LIKE 'local_infile';".to_string()),
+                },
+            ],
+        },
+        Some(1290) => ErrorDiagnosis {
+            source: "mysql".to_string(),
+            code: Some(1290),
+            title: "MySQL 1290：受 secure_file_priv 目录或只读限制拦截".to_string(),
+            explanation: "当前语句（如不带 LOCAL 的 LOAD DATA INFILE 或 SELECT ... INTO OUTFILE）被 MySQL 服务端安全目录变量 `secure_file_priv`（或只读模式）拒绝。".to_string(),
+            suggestion: "先运行 `SHOW VARIABLES LIKE 'secure_file_priv';` 查看允许的服务端目录；若导入客户端本机文件，请改用 `LOAD DATA LOCAL INFILE`（需双端开启 local_infile）或 CueSQL 内置流式导入向导。".to_string(),
+            fixed_sql: None,
+            raw_error: raw_error.to_string(),
+            actions: vec![DiagnosisAction {
+                id: "copy_check_secure_priv".to_string(),
+                label: "复制查看 secure_file_priv".to_string(),
+                primary: false,
+                payload: Some("SHOW VARIABLES LIKE 'secure_file_priv';".to_string()),
+            }],
+        },
+        Some(1044) => ErrorDiagnosis {
+            source: "mysql".to_string(),
+            code: Some(1044),
+            title: "MySQL 1044：当前账号无权访问目标数据库".to_string(),
+            explanation: "连接成功，但当前账号未被授予访问目标数据库的权限。".to_string(),
+            suggestion: "请运行 `SHOW GRANTS;` 核对账号主机匹配（`%` / `localhost`）与库级授权，或联系管理员执行 `GRANT ALL PRIVILEGES ON db.* TO 'user'@'host';`。".to_string(),
+            fixed_sql: None,
+            raw_error: raw_error.to_string(),
+            actions: Vec::new(),
+        },
+        Some(1142) => ErrorDiagnosis {
+            source: "mysql".to_string(),
+            code: Some(1142),
+            title: "MySQL 1142：缺少执行该语句的表/库操作权限".to_string(),
+            explanation: "当前 MySQL 账号缺乏本次 SQL 所需的具体命令权限（如 SELECT / INSERT / UPDATE / CREATE / DROP）。".to_string(),
+            suggestion: "请运行 `SHOW GRANTS;` 核对权限清单，确认账号的主机来源匹配（`localhost` 与 `%` 在 MySQL 中视为不同账号）。".to_string(),
+            fixed_sql: None,
+            raw_error: raw_error.to_string(),
+            actions: Vec::new(),
+        },
+        Some(1227) => ErrorDiagnosis {
+            source: "mysql".to_string(),
+            code: Some(1227),
+            title: "MySQL 1227：权限不足（需要管理员/系统权限）".to_string(),
+            explanation: "当前操作需要更高权限（如 SUPER、SYSTEM_VARIABLES_ADMIN 或 RELOAD），普通账号无法执行。".to_string(),
+            suggestion: "请使用具有管理员权限的账号连接，或联系 DBA 授权 / 代为执行；可通过 `SHOW GRANTS;` 查看当前账号权限。".to_string(),
+            fixed_sql: None,
+            raw_error: raw_error.to_string(),
+            actions: Vec::new(),
+        },
         Some(1064) => {
             let near_hint = extract_near_and_line(raw_error);
             ErrorDiagnosis {
@@ -552,6 +656,7 @@ pub fn diagnose_mysql_error_with_code(
                 suggestion: "请重点检查报错附近是否遗漏逗号、引号、关键字顺序有误，或使用了 MySQL 保留字未加反引号 `` ` ``。".to_string(),
                 fixed_sql: None,
                 raw_error: raw_error.to_string(),
+                actions: Vec::new(),
             }
         }
         Some(1045) => {
@@ -567,6 +672,7 @@ pub fn diagnose_mysql_error_with_code(
                 suggestion: "请在连接管理中核对用户名和密码（注意大小写），并确认 MySQL 用户 host 权限是否包含当前 IP/localhost。".to_string(),
                 fixed_sql: None,
                 raw_error: raw_error.to_string(),
+                actions: Vec::new(),
             }
         }
         Some(1062) => {
@@ -584,6 +690,7 @@ pub fn diagnose_mysql_error_with_code(
                 suggestion: "请更换唯一的键值，或改用 `INSERT IGNORE` / `ON DUPLICATE KEY UPDATE` 处理冲突记录。".to_string(),
                 fixed_sql: None,
                 raw_error: raw_error.to_string(),
+                actions: Vec::new(),
             }
         }
         Some(1451) => {
@@ -599,6 +706,7 @@ pub fn diagnose_mysql_error_with_code(
                 suggestion: "请先删除或更新子表中关联的引用记录，再操作父表。".to_string(),
                 fixed_sql: None,
                 raw_error: raw_error.to_string(),
+                actions: Vec::new(),
             }
         }
         Some(1452) => {
@@ -614,6 +722,7 @@ pub fn diagnose_mysql_error_with_code(
                 suggestion: "请先在父表中插入对应主键值，或检查外键列的值是否填写有误。".to_string(),
                 fixed_sql: None,
                 raw_error: raw_error.to_string(),
+                actions: Vec::new(),
             }
         }
         Some(1364) => {
@@ -629,6 +738,7 @@ pub fn diagnose_mysql_error_with_code(
                 suggestion: "请在 INSERT 字段列表及 VALUES 中补充该字段的值，或修改表结构为其添加 DEFAULT。".to_string(),
                 fixed_sql: None,
                 raw_error: raw_error.to_string(),
+                actions: Vec::new(),
             }
         }
         Some(1366) => {
@@ -645,6 +755,7 @@ pub fn diagnose_mysql_error_with_code(
                 suggestion: "请检查字段值类型是否与建表定义一致；若含 Emoji，请确认列字符集为 `utf8mb4`。".to_string(),
                 fixed_sql: None,
                 raw_error: raw_error.to_string(),
+                actions: Vec::new(),
             }
         }
         Some(1406) => {
@@ -660,6 +771,7 @@ pub fn diagnose_mysql_error_with_code(
                 suggestion: "请缩短输入文本，或使用 `ALTER TABLE ... MODIFY` 扩大字段长度。".to_string(),
                 fixed_sql: None,
                 raw_error: raw_error.to_string(),
+                actions: Vec::new(),
             }
         }
         Some(1048) => {
@@ -675,6 +787,7 @@ pub fn diagnose_mysql_error_with_code(
                 suggestion: "请为该列提供非空有效值，或检查表达式结果是否为 NULL。".to_string(),
                 fixed_sql: None,
                 raw_error: raw_error.to_string(),
+                actions: Vec::new(),
             }
         }
         Some(1242) => ErrorDiagnosis {
@@ -685,6 +798,7 @@ pub fn diagnose_mysql_error_with_code(
             suggestion: "请将比较符 `=` 改为 `IN`，或在子查询中添加更精确的 `WHERE` / `LIMIT 1` 条件。".to_string(),
             fixed_sql: None,
             raw_error: raw_error.to_string(),
+            actions: Vec::new(),
         },
         Some(1052) => {
             let col = extract_single_quoted_subject(raw_error, "Column ");
@@ -703,6 +817,7 @@ pub fn diagnose_mysql_error_with_code(
                 suggestion: "请为该字段加上表名或表别名限定前缀，例如 `s.id`。".to_string(),
                 fixed_sql: None,
                 raw_error: raw_error.to_string(),
+                actions: Vec::new(),
             }
         }
         Some(1205) => ErrorDiagnosis {
@@ -713,6 +828,7 @@ pub fn diagnose_mysql_error_with_code(
             suggestion: "请检查是否有未提交的沙盒/外部事务挂起，提交或回滚后重试。".to_string(),
             fixed_sql: None,
             raw_error: raw_error.to_string(),
+            actions: Vec::new(),
         },
         Some(1213) => ErrorDiagnosis {
             source: "mysql".to_string(),
@@ -722,6 +838,7 @@ pub fn diagnose_mysql_error_with_code(
             suggestion: "请重试当前事务，并尽量确保多表更新按固定顺序访问记录。".to_string(),
             fixed_sql: None,
             raw_error: raw_error.to_string(),
+            actions: Vec::new(),
         },
         Some(1317) => ErrorDiagnosis {
             source: "mysql".to_string(),
@@ -731,16 +848,45 @@ pub fn diagnose_mysql_error_with_code(
             suggestion: "可优化查询条件或添加 `LIMIT` 后再重新运行。".to_string(),
             fixed_sql: None,
             raw_error: raw_error.to_string(),
+            actions: Vec::new(),
         },
-        Some(2002 | 2003 | 2013) => ErrorDiagnosis {
-            source: "mysql".to_string(),
-            code,
-            title: format!("MySQL {}：网络连接异常或超时中断", code.unwrap()),
-            explanation: "无法连接到 MySQL 服务端，或查询过程中 TCP 连接被服务端超时关闭。".to_string(),
-            suggestion: "请按 F5 自检本地 3306 端口状态，或检查网络与防火墙配置。".to_string(),
-            fixed_sql: None,
-            raw_error: raw_error.to_string(),
-        },
+        Some(2002 | 2003 | 2013) => {
+            let is_refused = lower.contains("10061") || lower.contains("connection refused") || lower.contains("can't connect");
+            let actions = if is_refused {
+                vec![
+                    DiagnosisAction {
+                        id: "detect_start_mysql".to_string(),
+                        label: "检测并启动本机 MySQL 服务".to_string(),
+                        primary: true,
+                        payload: None,
+                    },
+                    DiagnosisAction {
+                        id: "open_service_manager".to_string(),
+                        label: "打开服务管理器".to_string(),
+                        primary: false,
+                        payload: None,
+                    },
+                    DiagnosisAction {
+                        id: "copy_start_cmd".to_string(),
+                        label: "复制启动命令".to_string(),
+                        primary: false,
+                        payload: None,
+                    },
+                ]
+            } else {
+                Vec::new()
+            };
+            ErrorDiagnosis {
+                source: "mysql".to_string(),
+                code,
+                title: format!("MySQL {}：网络连接异常或本机服务未启动", code.unwrap()),
+                explanation: "无法连接到 MySQL 服务端（或连接过程中被中断）。若连接的是 127.0.0.1 / localhost，通常是本机 MySQL 服务未启动。".to_string(),
+                suggestion: "请点击下方按钮检测并启动本机 MySQL 服务、打开服务管理器，或复制启动命令手动执行；如连接远端请按 F5 自检端口与防火墙。".to_string(),
+                fixed_sql: None,
+                raw_error: raw_error.to_string(),
+                actions,
+            }
+        }
         _ => ErrorDiagnosis {
             source: "mysql".to_string(),
             code,
@@ -752,6 +898,7 @@ pub fn diagnose_mysql_error_with_code(
             suggestion: "请根据上方 MySQL 原始提示核对语句、表名或权限。".to_string(),
             fixed_sql: None,
             raw_error: raw_error.to_string(),
+            actions: Vec::new(),
         },
     }
 }
@@ -835,6 +982,7 @@ fn diagnose_1054_unknown_column(
         suggestion,
         fixed_sql,
         raw_error: raw_error.to_string(),
+        actions: Vec::new(),
     }
 }
 
@@ -903,6 +1051,7 @@ fn diagnose_1146_missing_table(
         suggestion,
         fixed_sql,
         raw_error: raw_error.to_string(),
+        actions: Vec::new(),
     }
 }
 
@@ -934,6 +1083,7 @@ fn diagnose_1049_unknown_db(
         },
         fixed_sql,
         raw_error: raw_error.to_string(),
+        actions: Vec::new(),
     }
 }
 
@@ -1698,5 +1848,79 @@ mod tests {
         );
         assert!(msg_fallback.starts_with("连接数据库失败："));
         assert!(msg_fallback.contains("原始信息：some strange driver failure"));
+    }
+
+    #[test]
+    fn test_local_infile_3948_1290_permissions_and_service_refused() {
+        let meta = mock_metadata();
+
+        let d_no_handler = diagnose_mysql_error(
+            "Driver error: 'LOCAL INFILE error: Can't handle local infile request. Handler is not specified.'",
+            "LOAD DATA LOCAL INFILE 'a.csv' INTO TABLE t",
+            &meta,
+            Some("school"),
+        );
+        assert!(d_no_handler.title.contains("LOCAL INFILE"));
+        assert!(d_no_handler.explanation.contains("处理器"));
+
+        let d_3948 = diagnose_mysql_error(
+            "Server error: 'ERROR 42000 (3948): Loading local data is disabled; this must be enabled on both the client and server sides'",
+            "LOAD DATA LOCAL INFILE 'a.csv' INTO TABLE t",
+            &meta,
+            Some("school"),
+        );
+        assert_eq!(d_3948.code, Some(3948));
+        assert!(d_3948.actions.iter().any(|a| a.id == "enable_local_infile"));
+
+        let d_1148 = diagnose_mysql_error(
+            "ERROR 1148 (42000): The used command is not allowed with this MySQL version",
+            "LOAD DATA LOCAL INFILE 'a.csv' INTO TABLE t",
+            &meta,
+            Some("school"),
+        );
+        assert_eq!(d_1148.code, Some(1148));
+        assert!(d_1148.actions.iter().any(|a| a.id == "enable_local_infile"));
+
+        let d_1290 = diagnose_mysql_error(
+            "ERROR 1290 (HY000): The MySQL server is running with the --secure-file-priv option",
+            "LOAD DATA INFILE '/tmp/a.csv' INTO TABLE t",
+            &meta,
+            Some("school"),
+        );
+        assert_eq!(d_1290.code, Some(1290));
+        assert!(d_1290.explanation.contains("secure_file_priv"));
+
+        let d_1044 = diagnose_mysql_error(
+            "ERROR 1044 (42000): Access denied for user 'u'@'%' to database 'prod'",
+            "USE prod",
+            &meta,
+            None,
+        );
+        assert_eq!(d_1044.code, Some(1044));
+
+        let d_1142 = diagnose_mysql_error(
+            "ERROR 1142 (42000): DELETE command denied to user 'u'@'%'",
+            "DELETE FROM t",
+            &meta,
+            Some("school"),
+        );
+        assert_eq!(d_1142.code, Some(1142));
+
+        let d_1227 = diagnose_mysql_error(
+            "ERROR 1227 (42000): Access denied; you need (at least one of) the SUPER privilege",
+            "SET GLOBAL local_infile = ON",
+            &meta,
+            Some("school"),
+        );
+        assert_eq!(d_1227.code, Some(1227));
+
+        let d_2003 = diagnose_mysql_error(
+            "ERROR 2003 (HY000): Can't connect to MySQL server on '127.0.0.1:3306' (10061)",
+            "SELECT 1",
+            &meta,
+            Some("school"),
+        );
+        assert_eq!(d_2003.code, Some(2003));
+        assert!(d_2003.actions.iter().any(|a| a.id == "detect_start_mysql"));
     }
 }

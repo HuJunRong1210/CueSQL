@@ -380,6 +380,10 @@ fn select_platform_key() -> &'static str {
     {
         "linux-x86_64"
     }
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    {
+        "linux-aarch64"
+    }
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     {
         "darwin-aarch64"
@@ -387,6 +391,17 @@ fn select_platform_key() -> &'static str {
     #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
     {
         "darwin-x86_64"
+    }
+    #[cfg(not(any(
+        all(target_os = "windows", target_arch = "x86_64"),
+        all(target_os = "windows", target_arch = "aarch64"),
+        all(target_os = "linux", target_arch = "x86_64"),
+        all(target_os = "linux", target_arch = "aarch64"),
+        all(target_os = "macos", target_arch = "aarch64"),
+        all(target_os = "macos", target_arch = "x86_64"),
+    )))]
+    {
+        "unknown"
     }
 }
 
@@ -427,12 +442,21 @@ fn parse_github_api_body(bytes: &[u8], channel_name: &str) -> Result<CheckedRele
         .iter()
         .find(|a| a.name.to_ascii_lowercase().ends_with("-setup.exe"))
         .or_else(|| rel.assets.iter().find(|a| a.name.to_ascii_lowercase().ends_with(".exe")));
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "linux")]
     let asset = rel
         .assets
         .iter()
-        .find(|a| a.name.ends_with(".AppImage") || a.name.ends_with(".deb") || a.name.ends_with(".dmg"))
+        .find(|a| a.name.ends_with(".AppImage"))
+        .or_else(|| rel.assets.iter().find(|a| a.name.ends_with(".deb")))
         .or_else(|| rel.assets.first());
+    #[cfg(target_os = "macos")]
+    let asset = rel
+        .assets
+        .iter()
+        .find(|a| a.name.ends_with(".dmg"))
+        .or_else(|| rel.assets.first());
+    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+    let asset = rel.assets.first();
 
     let download_url = asset
         .map(|a| canonicalize_github_download_url(&a.browser_download_url))
@@ -539,6 +563,8 @@ fn safe_installer_filename(url: &str, version: &str) -> String {
         .collect();
     if cleaned.len() >= 8 && (cleaned.ends_with(".exe") || cleaned.ends_with(".AppImage") || cleaned.ends_with(".deb")) {
         cleaned
+    } else if cfg!(target_os = "linux") {
+        format!("CueSQL_{}_amd64.AppImage", version)
     } else {
         format!("CueSQL_{}_x64-setup.exe", version)
     }
@@ -792,10 +818,26 @@ pub async fn restart_app(
 
         #[cfg(target_os = "linux")]
         {
-            std::process::Command::new("xdg-open")
-                .arg(&installer_path)
-                .spawn()
-                .map_err(|e| format!("打开安装包失败（{}）：{}", installer_path.display(), e))?;
+            let is_appimage = installer_path
+                .extension()
+                .and_then(|s| s.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("appimage"));
+            if is_appimage {
+                use std::os::unix::fs::PermissionsExt;
+                if let Ok(m) = fs::metadata(&installer_path) {
+                    let mut perms = m.permissions();
+                    perms.set_mode(perms.mode() | 0o755);
+                    let _ = fs::set_permissions(&installer_path, perms);
+                }
+                std::process::Command::new(&installer_path)
+                    .spawn()
+                    .map_err(|e| format!("启动新版本 AppImage 失败（{}）：{}", installer_path.display(), e))?;
+            } else {
+                std::process::Command::new("xdg-open")
+                    .arg(&installer_path)
+                    .spawn()
+                    .map_err(|e| format!("打开安装包失败（{}）：{}", installer_path.display(), e))?;
+            }
             app.exit(0);
             return Ok(());
         }

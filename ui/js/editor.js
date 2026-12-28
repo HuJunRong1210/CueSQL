@@ -12,6 +12,7 @@ import {
   sql,
   MySQL,
   oneDark,
+  tooltipConfig,
 } from "../vendor/codemirror-sql.bundle.mjs";
 
 const sqlCompartment = new Compartment();
@@ -30,6 +31,59 @@ let tabCompletionEnabled = true;
 let smartHabitsEnabled = true;
 let currentActiveDb = null;
 let completionHabits = { columns: {}, tables: {}, keywords: {} };
+let tooltipListenersBound = false;
+
+function resolveEditorTooltipSpace(view) {
+  const dockPos = document.documentElement.getAttribute("data-dock-position") || "bottom";
+  const dockReserve = dockPos === "bottom" ? 68 : 12;
+  const vw = document.documentElement.clientWidth || window.innerWidth;
+  const vh = document.documentElement.clientHeight || window.innerHeight;
+  const toolbarEl = document.querySelector("header.toolbar");
+  const toolbarBottom = toolbarEl ? Math.max(0, toolbarEl.getBoundingClientRect().bottom) : 0;
+  const safeTop = Math.max(8, toolbarBottom + 4);
+  const safeBottom = Math.max(safeTop + 120, vh - dockReserve);
+
+  const pane = document.getElementById("editor-pane") || view?.dom?.closest(".editor-pane");
+  const card = document.getElementById("editor-card") || view?.dom?.closest(".editor-card");
+  const rect = pane?.getBoundingClientRect() || card?.getBoundingClientRect() || view.scrollDOM.getBoundingClientRect();
+  const edTop = Math.max(safeTop, rect.top + 2);
+  const edBottom = Math.min(safeBottom, rect.bottom - 2);
+  const edHeight = edBottom - edTop;
+
+  // 仅当编辑区高度过小上下均放不下时回退整窗安全视口，避免列表被截成细条
+  if (edHeight < 220) {
+    return {
+      top: safeTop,
+      left: 8,
+      right: Math.max(240, vw - 8),
+      bottom: safeBottom,
+    };
+  }
+  return {
+    top: edTop,
+    left: Math.max(8, rect.left),
+    right: Math.max(rect.left + 200, Math.min(vw - 8, rect.right)),
+    bottom: edBottom,
+  };
+}
+
+export function dismissCompletion() {
+  if (!editorView) return;
+  const status = completionStatus(editorView.state);
+  if (!status) return;
+  try {
+    editorView.contentDOM.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "Escape",
+        code: "Escape",
+        keyCode: 27,
+        which: 27,
+        bubbles: false,
+        cancelable: true,
+      })
+    );
+  } catch {}
+}
 
 const SQL_NON_ALIAS_KEYWORDS = new Set([
   "WHERE",
@@ -410,6 +464,11 @@ export function initEditor(
       customKeys,
       tabKeyCompartment.of(buildTabCompletionKeymap(tabCompletionEnabled)),
       tabSizeCompartment.of(EditorState.tabSize.of(4)),
+      tooltipConfig.of({
+        position: "fixed",
+        parent: document.body,
+        tooltipSpace: resolveEditorTooltipSpace,
+      }),
       completionCompartment.of(buildAutocompletionExtension()),
       themeCompartment.of([]),
       keymap.of([indentWithTab]),
@@ -431,6 +490,16 @@ export function initEditor(
     parent: hostEl,
   });
   editorView.contentDOM.dataset.empty = initialDoc.length === 0 ? "true" : "false";
+
+  if (!tooltipListenersBound) {
+    tooltipListenersBound = true;
+    document.addEventListener("pointerdown", (ev) => {
+      if (!editorView) return;
+      if (ev.target instanceof Element && ev.target.closest(".cm-editor, .cm-tooltip")) return;
+      dismissCompletion();
+    }, true);
+    window.addEventListener("blur", dismissCompletion);
+  }
 
   return editorView;
 }

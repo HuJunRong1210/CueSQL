@@ -1,5 +1,7 @@
 use std::sync::Mutex;
-use tauri::{AppHandle, Emitter, Manager, State};
+#[cfg(target_os = "windows")]
+use tauri::Emitter;
+use tauri::{AppHandle, Manager, State};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaskbarAction {
@@ -19,6 +21,7 @@ impl TaskbarAction {
         }
     }
 
+    #[cfg(any(target_os = "windows", test))]
     pub fn from_wire_str(raw: &str) -> Self {
         match raw.trim() {
             "new_query" => TaskbarAction::NewQuery,
@@ -70,6 +73,7 @@ pub fn toggle_main_window_visibility(app: &AppHandle) {
     }
 }
 
+#[cfg(target_os = "windows")]
 pub fn dispatch_taskbar_action(app: &AppHandle, action: TaskbarAction) {
     match action {
         TaskbarAction::FocusWindow => {
@@ -342,11 +346,12 @@ mod win_impl {
         Some(SingleInstanceGuard)
     }
     pub fn spawn_single_instance_listener(_app: AppHandle) {}
-    pub fn init_taskbar_jump_list() {}
 }
 
+#[cfg(target_os = "windows")]
+pub use win_impl::init_taskbar_jump_list;
 pub use win_impl::{
-    acquire_single_instance_or_forward, init_taskbar_jump_list, spawn_single_instance_listener,
+    acquire_single_instance_or_forward, spawn_single_instance_listener,
 };
 
 #[cfg(test)]

@@ -28,8 +28,8 @@
     - 独立连接 + `REPEATABLE READ` + `START TRANSACTION WITH CONSISTENT SNAPSHOT` 整库/单表 `.sql` 转储；
     - 三态守卫 `.sql` 流式导入（`ReadOnly` 拦截、`Sandbox` 含 DDL 拦截/纯 DML 主连接受控 `autocommit = 0`、`Normal` 独立连接流式执行）与 `max_allowed_packet` 校验；
     - `rust_xlsxwriter`（`constant_memory`）三入口 `.xlsx` 导出（Sheet 名清洗/31 字符截断与去重、超 15 位数字与公式前缀防注入文本写入、`1,048,576` 行 / `32,767` 字符上限保护）。
-  - `analyzer.rs`、`completion_habits.rs`、`error_doctor.rs`、`crypto.rs`、`env_check.rs`、`feedback.rs`、`storage.rs`（含 `data/mistakes.json` 原子读写与 `250` 条上限裁剪保护）、`updater.rs`（`reqwest` `5s` 快速超时 + 系统代理继承、自定义镜像 → 官方直连 → `ghfast.top`/`gh-proxy.com`/`mirror.ghproxy.com` 多源容灾、`data/updates/` 落盘与 `> 1 MB` 校验）、`windows_taskbar.rs`。
-- `ui/js/`（前端模块化）：`ui.js` 协调器 + `tabs.js`、`sqlcmd-view.js`（纯原生 DOM 主工作区 SQL CMD 交互终端视图）、`sidebar-tree.js`、`query-runner.js`、`result-grid.js`、`notice-shortcuts.js`、`settings.js`、`settings-panels.js`、`dock.js`、`motion.js`、`overlay-manager.js`、`modals-v3.js` 等独立 ES Modules。
+  - `analyzer.rs`（含基于 `sqlparser::tokenizer::Tokenizer` 的 `extract_load_data_info`）、`completion_habits.rs`、`error_doctor.rs`（含 `DiagnosisAction` 快捷动作与 `3948`/`1148`/`1290`/`NoHandler`/`10061`/`1044`/`1142`/`1227` 诊断）、`crypto.rs`、`env_check.rs`、`feedback.rs`、`storage.rs`（含 `data/mistakes.json` 原子读写与 `250` 条上限裁剪保护）、`updater.rs`（`reqwest` `5s` 快速超时 + 系统代理继承、自定义镜像 → 官方直连 → `ghfast.top`/`gh-proxy.com`/`mirror.ghproxy.com` 多源容灾、`data/updates/` 落盘与 `> 1 MB` 校验）、`windows_taskbar.rs`。
+- `ui/js/`（前端模块化）：`ui.js` 协调器 + `tabs.js`（Pointer Events 拖动排序）、`db-overview-view.js`（数据库信息概览与图形化操作标签页）、`sqlcmd-view.js`（纯原生 DOM 主工作区 SQL CMD 交互终端视图）、`sidebar-tree.js`、`query-runner.js`（含 3s 升级强制重置的打断状态机与报错医生动作槽位）、`result-grid.js`、`notice-shortcuts.js`、`settings.js`、`settings-panels.js`、`dock.js`、`motion.js`、`overlay-manager.js`、`modals-v3.js`（含双模式建库/改字符集与库名手输危险确认弹窗）、`cheatsheet.js`（16 大分类 MySQL 8.x 参考手册）等独立 ES Modules。
 
 ## 4. UI 渲染、浮层与动效红线
 
@@ -49,6 +49,9 @@
    - **护眼模式联动「暖雾小猫」(`warm-paper`)**：移除旧 `[data-eye-care="on"]` 局部覆写与 `.eye-care-underlay`，开启护眼记录原主题并走 `runViewTransition` 切换至 `"warm-paper"`，关闭自动恢复原主题，与设置中心及「更多」菜单双向同步。
    - **双形态纯 GPU 进度条与长通知横向滚动**：工作区不渲染常驻三态模式横幅（规则收进顶栏三态胶囊 Tooltip）；顶部悬浮栏底缘嵌入 `2px` 流光条（连接/执行 SQL/拉取元数据/`EXPLAIN`），弹窗内 `.sql` 导入/导出、CSV 导入、Mock Data 与更新下载统一复用 `scaleX` 百分比进度组件（严禁动画 `width`）；顶栏中央通知栏支持隐藏原生滚动条的横向滚动、边缘 `mask-image` 渐变与鼠标滚轮横向查看完整消息。
    - **窄屏保护（`<= 960px`）**：即使开启图钉固定（`sidebar_pinned`），在 `<= 960px` 下自动临时以悬浮抽屉展开（无全局暗色遮罩），拉宽 `> 960px` 自动恢复左侧静态停靠。
+  - **双端本地导入与取消自愈**：`mysql_async 0.34.2` `LOAD DATA LOCAL INFILE` 严格采用单次单路径白名单 `Conn::set_infile_handler` 并在执行后立即覆盖清理；遇 `NoHandler`/IO/超时/超 2s 取消宽限立即驱逐毒化连接（防后续 `SHOW VARIABLES` 协议失步卡死）；`stop_active_query` 通过无锁 `active_conn_id` + `oneshot` 取消 + `4s` 限时短连接 `KILL QUERY`，并配套 `force_disconnect_and_reset`。
+  - **数据库信息与危险操作守卫**：`get_database_overview` / `alter_database_charset` / `clear_database` / `drop_database` 强制保护 `mysql`/`information_schema`/`performance_schema`/`sys` 系统库（前后端双重拦截）与三态 DDL 守卫；前端复用 `#dlg-create-db` 双模式与手输库名确认弹窗 `#dlg-db-danger`。
+  - **离线 CM6 补全浮层**：`ui/vendor/codemirror-sql.bundle.mjs` 仅追加导出 `Ur as tooltipConfig`，经原生 `tooltipConfig.of({ position: "fixed", parent: document.body, tooltipSpace })` 彻底根除圆角裁切与首帧上下闪烁。
 
 ## 5. 数据安全、存储与 NSIS 卸载红线
 

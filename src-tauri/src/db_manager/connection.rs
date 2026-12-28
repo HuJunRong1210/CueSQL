@@ -55,6 +55,7 @@ pub async fn save_connection(
             _ => "neutral".to_string(),
         },
         auto_read_only: input.auto_read_only,
+        allow_local_infile: input.allow_local_infile,
     };
 
     if let Some(pos) = list.iter().position(|c| c.id == target_id) {
@@ -238,8 +239,10 @@ pub async fn connect_db(
         connection_id,
         server_version,
         safety_state: safety_state.clone(),
+        allow_local_infile: profile.allow_local_infile,
     };
 
+    state.active_conn_id.store(connection_id, Ordering::SeqCst);
     *state.query_conn.lock().await = Some(conn);
     clear_sandbox_changes(&state).await;
     *state.runtime_meta.write().await = Some(ActiveSessionMeta {

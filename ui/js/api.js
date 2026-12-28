@@ -57,10 +57,20 @@ export const api = {
   executeSql: (sql, confirmDangerous = false, startLine = null) =>
     invoke("execute_sql", { sql, confirmDangerous, startLine }),
   stopActiveQuery: () => invoke("stop_active_query"),
+  forceDisconnectAndReset: () => invoke("force_disconnect_and_reset"),
+  enableServerLocalInfile: () => invoke("enable_server_local_infile"),
+  detectLocalMysqlServices: () => invoke("detect_local_mysql_services"),
+  startLocalMysqlService: (serviceName) => invoke("start_local_mysql_service", { serviceName }),
+  openServiceManager: () => invoke("open_service_manager"),
   previewTable: (database, table) => invoke("preview_table", { database, table }),
   showCreateTable: (database, table) => invoke("show_create_table", { database, table }),
   createDatabase: (database, charset, collation) =>
     invoke("create_database", { database, charset, collation }),
+  getDatabaseOverview: (database) => invoke("get_database_overview", { database }),
+  alterDatabaseCharset: (database, charset, collation) =>
+    invoke("alter_database_charset", { database, charset, collation }),
+  clearDatabase: (database, mode) => invoke("clear_database", { database, mode }),
+  dropDatabase: (database) => invoke("drop_database", { database }),
   explainSql: (sql) => invoke("explain_sql", { sql }),
   previewCsvImport: (filePath) => invoke("preview_csv_import", { filePath }),
   executeCsvImport: (payload) => invoke("execute_csv_import", payload),

@@ -118,6 +118,55 @@ pub fn split_statements(sql: &str) -> Result<Vec<String>, String> {
     Ok(statements)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoadDataInfo {
+    pub is_local: bool,
+    pub raw_path: String,
+}
+
+/// 基于 sqlparser Tokenizer（MySqlDialect）词法流提取 `LOAD DATA [LOW_PRIORITY|CONCURRENT] [LOCAL] INFILE '<path>'`
+/// 免疫注释、字符串字面量与转义引号，零脆弱正则。
+pub fn extract_load_data_info(sql: &str) -> Option<LoadDataInfo> {
+    let dialect = MySqlDialect {};
+    let tokens = Tokenizer::new(&dialect, sql).tokenize().ok()?;
+    let meaningful: Vec<&Token> = tokens
+        .iter()
+        .filter(|t| !matches!(t, Token::Whitespace(_) | Token::EOF))
+        .collect();
+    if meaningful.len() < 4 {
+        return None;
+    }
+    let is_word = |tok: &Token, target: &str| -> bool {
+        matches!(tok, Token::Word(w) if w.value.eq_ignore_ascii_case(target))
+    };
+    if !is_word(meaningful[0], "LOAD") || !is_word(meaningful[1], "DATA") {
+        return None;
+    }
+    let mut idx = 2;
+    while idx < meaningful.len()
+        && (is_word(meaningful[idx], "LOW_PRIORITY") || is_word(meaningful[idx], "CONCURRENT"))
+    {
+        idx += 1;
+    }
+    let mut is_local = false;
+    if idx < meaningful.len() && is_word(meaningful[idx], "LOCAL") {
+        is_local = true;
+        idx += 1;
+    }
+    if idx >= meaningful.len() || !is_word(meaningful[idx], "INFILE") {
+        return None;
+    }
+    idx += 1;
+    if idx >= meaningful.len() {
+        return None;
+    }
+    let raw_path = match meaningful[idx] {
+        Token::SingleQuotedString(s) | Token::DoubleQuotedString(s) => s.clone(),
+        _ => return None,
+    };
+    Some(LoadDataInfo { is_local, raw_path })
+}
+
 /// 解析单条 SQL 的 AST 语义（类型、高危操作、引用表、命令标签）
 pub fn analyze_statement(sql: &str) -> Result<AnalyzedStatement, String> {
     let dialect = MySqlDialect {};
@@ -1346,5 +1395,25 @@ mod tests {
         assert!(report.warnings.iter().any(|w| w.title.contains("GROUP BY")));
         assert!(analyze_sql_plain_sync("UPDATE students SET age = 1").is_err());
         assert!(analyze_sql_plain_sync("SELECT 1; SELECT 2").is_err());
+    }
+
+    #[test]
+    fn test_extract_load_data_info_with_comments_and_quotes() {
+        let d1 = extract_load_data_info(
+            "/* comment */ LOAD DATA LOCAL INFILE 'C:/测试 目录/data.csv' INTO TABLE users;",
+        )
+        .unwrap();
+        assert!(d1.is_local);
+        assert_eq!(d1.raw_path, "C:/测试 目录/data.csv");
+
+        let d2 = extract_load_data_info(
+            "-- line comment\nLOAD DATA LOW_PRIORITY INFILE '/var/lib/mysql-files/a.csv' INTO TABLE t",
+        )
+        .unwrap();
+        assert!(!d2.is_local);
+        assert_eq!(d2.raw_path, "/var/lib/mysql-files/a.csv");
+
+        assert!(extract_load_data_info("SELECT 'LOAD DATA LOCAL INFILE \"x\"'").is_none());
+        assert!(extract_load_data_info("UPDATE t SET a = 1").is_none());
     }
 }

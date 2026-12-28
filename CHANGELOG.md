@@ -2,6 +2,31 @@
 
 本文件记录 CueSQL 的重要版本演进与核心能力变更。版本号遵循语义化版本规范。
 
+## [3.3.0] - 2026-12-28
+
+### 新增功能
+- **工作区标签页 Pointer Events 拖动排序**：
+  - 覆盖查询、表数据、表设计、ER 图、数据库概览与 `SQL CMD` 全类型标签，零第三方库且与 `.sql` 文件拖入零冲突。
+  - 仅响应左键、`5px` 水平移动阈值、`setPointerCapture` 防丢失、GPU `translate3d` 平滑让位与插入指示线，支持 `pointercancel`/失焦自动复位。
+- **数据库信息概览与图形化管理**：
+  - 新增 `get_database_overview`、`alter_database_charset`、`clear_database`、`drop_database` 后端命令与原生 `db-overview` 概览标签页（字符集/对象统计/占用空间/估算行数、可排序表清单、可折叠建库 SQL 与权限摘要）。
+  - 复用 `#dlg-create-db` 支持新建/编辑字符集双模式；新增惰性危险操作弹窗 `#dlg-db-danger`（需手动输入完整库名解锁确认），前后端双重强制保护 `mysql`/`information_schema`/`performance_schema`/`sys` 系统库。
+- **`LOCAL INFILE` 双端安全打通与本机服务检测启动**：
+  - 基于 `sqlparser::tokenizer::Tokenizer` 精准识别 `LOAD DATA [LOCAL] INFILE '<path>'`，挂载 `mysql_async 0.34.2` 连接级单次单路径白名单 `Conn::set_infile_handler`，执行后立即覆盖清理；新增 `allow_local_infile`（默认关闭）控制 `SQL CMD` `--local-infile=1`。
+  - 扩展 `ErrorDiagnosis.actions` 与 `#dlg-error-doctor` 快捷动作槽位：覆盖 `3948`/`1148`（「临时开启服务端 `local_infile`」）、`1290`（`secure_file_priv`）、`NoHandler`/`LOCAL INFILE error`、`1044`/`1142`/`1227` 及 `10061`/`Connection refused`（Windows 检测并提权启动本机 MySQL 服务、打开服务管理器、复制启动命令）。
+- **离线命令手册扩容至 16 大分类（82 条）**：
+  - 完整覆盖服务与连接管理、库/表/索引/DML/DQL/JOIN/窗口函数/内置函数大全/JSON/视图过程触发器事件/事务锁隔离级别/导入导出与 `local_infile`/诊断元信息与性能/`SQL CMD` 元命令/常见错误码与 CueSQL 技巧，支持可选 `risk`/`version` 微标与错误码检索。
+
+### 问题修复与稳定性加固
+- **彻底根治补全菜单裁切与首帧上下闪烁（方案 A）**：
+  - 在 `ui/vendor/codemirror-sql.bundle.mjs` 仅追加导出 `Ur as tooltipConfig`，改用原生 `tooltipConfig.of({ position: "fixed", parent: document.body, tooltipSpace })`，移除冲突的 `MutationObserver`/`rAF` 位移补丁与 `translateY` 入场动画，首帧收敛编辑区空间并在底部自动向上展开，保留 `z-index: 65` 与全部 7 套主题/壁纸继承。
+- **根治 `LOCAL INFILE` 报错后 `SHOW VARIABLES` 卡死与停止按钮卡住**：
+  - 后端解耦无锁 `active_conn_id` + `oneshot` `2s` 宽限 + `4s` 限时独立短连接 `KILL QUERY` + `force_disconnect_and_reset`；遇到 `NoHandler`/IO/超时/取消超宽限立即驱逐毒化连接，杜绝协议失步连接继续复用。
+  - 前端中断状态机补全 `try/finally`、`7s` 超时兜底与等待 `3s` 自动升级「强制断开并重置」。
+- **Linux 便携与打包完善**：同步支持 Linux `CueSQL_data/`、`AppImage` / `.deb` / `.tar.gz` 发行包与 `SHA256SUMS-linux.txt` 校验文件。
+
+---
+
 ## [3.2.0] - 2026-12-15
 
 ### 新增功能

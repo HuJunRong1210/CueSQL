@@ -15,6 +15,7 @@ import {
   focusEditor,
   requestEditorMeasure,
   updateCompletionHabits,
+  dismissCompletion,
 } from "./editor.js";
 import {
   openSettingsDialog,
@@ -61,6 +62,7 @@ import { openCellPeekPopover, closeCellPeekPopover, isCellPeekOpen } from "./cel
 import { TableDataView } from "./table-data-view.js";
 import { TableDesignView } from "./table-design-view.js";
 import { ErDiagramView } from "./er-diagram-view.js";
+import { DbOverviewView } from "./db-overview-view.js";
 import { SqlCmdView, cleanupSqlCmdTab, createSqlCmdTabRecord } from "./sqlcmd-view.js";
 import { formatRowsAs, escapeMysqlIdent } from "./export-utils.js";
 import { openSqlImportDialog, openMockDataDialog, openExportDataDialog } from "./modals-v3.js";
@@ -141,10 +143,14 @@ export function createTabsModule(ctx) {
     if (kind === "sqlcmd") {
       return `<svg class="tab-type-svg icon-stroke" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M4.5 5L7 8L4.5 11M8.5 11H11.5" stroke="currentColor"/><rect x="2" y="2.5" width="12" height="11" rx="2" stroke="currentColor"/></svg>`;
     }
+    if (kind === "db-overview") {
+      return `<svg class="tab-type-svg icon-stroke" viewBox="0 0 16 16" fill="none" aria-hidden="true"><ellipse cx="8" cy="4" rx="5" ry="2" stroke="currentColor"/><path d="M3 4V12C3 13.1 5.24 14 8 14C10.76 14 13 13.1 13 12V4" stroke="currentColor"/></svg>`;
+    }
     return `<svg class="tab-type-svg icon-stroke" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M4 2.5H9.5L12.5 5.5V13.5H4V2.5Z" stroke="currentColor"/><path d="M9.2 2.5V5.8H12.5" stroke="currentColor"/></svg>`;
   }
 
   function startTabRename(tabId) {
+    cancelTabDrag();
     const target = appState.tabs.find((t) => t.id === tabId);
     if (!target) return;
     ctx.editingTabId = tabId;
@@ -153,6 +159,198 @@ export function createTabsModule(ctx) {
 
   let pendingNewTabId = null;
   let tabMotionSeq = 0;
+  let tabDrag = null;
+  let dropIndicatorEl = null;
+  let suppressNextTabClick = false;
+  let skipNextTabFlip = false;
+  const TAB_DRAG_THRESHOLD_PX = 5;
+  const TAB_GAP_PX = 4;
+
+  function removeDropIndicator() {
+    if (dropIndicatorEl) {
+      dropIndicatorEl.remove();
+      dropIndicatorEl = null;
+    }
+  }
+
+  function ensureDropIndicator() {
+    if (!dropIndicatorEl) {
+      dropIndicatorEl = document.createElement("div");
+      dropIndicatorEl.className = "tab-drop-indicator";
+      dropIndicatorEl.style.opacity = "0";
+      document.body.appendChild(dropIndicatorEl);
+    }
+    return dropIndicatorEl;
+  }
+
+  function cancelTabDrag(suppressClick = false) {
+    const drag = tabDrag;
+    if (!drag) {
+      removeDropIndicator();
+      return;
+    }
+    tabDrag = null;
+    if (suppressClick && drag.activated) {
+      suppressNextTabClick = true;
+      setTimeout(() => {
+        suppressNextTabClick = false;
+      }, 0);
+    }
+    window.removeEventListener("pointermove", onTabPointerMove);
+    window.removeEventListener("pointerup", onTabPointerUp);
+    window.removeEventListener("pointercancel", onTabPointerCancel);
+    window.removeEventListener("blur", onTabDragWindowBlur);
+    if (drag.barEl) {
+      drag.barEl.classList.remove("is-tab-dragging");
+      drag.barEl.querySelectorAll(".tab-item[data-tab-id]").forEach((el) => {
+        el.classList.remove("is-dragging", "is-drop-shifting");
+        el.style.removeProperty("transform");
+      });
+    }
+    if (drag.itemEl && typeof drag.itemEl.releasePointerCapture === "function") {
+      try {
+        if (drag.itemEl.hasPointerCapture?.(drag.pointerId)) {
+          drag.itemEl.releasePointerCapture(drag.pointerId);
+        }
+      } catch {}
+    }
+    removeDropIndicator();
+  }
+
+  function updateTabDragVisuals(drag, clientX) {
+    const dx = clientX - drag.startX;
+    drag.itemEl.style.transform = `translate3d(${dx.toFixed(1)}px, -1px, 0)`;
+
+    let insertBeforeIdx = 0;
+    for (let i = 0; i < drag.items.length; i++) {
+      if (i === drag.fromIndex) continue;
+      if (clientX > drag.items[i].midX) {
+        insertBeforeIdx = i + 1;
+      }
+    }
+    let targetIndex = insertBeforeIdx > drag.fromIndex ? insertBeforeIdx - 1 : insertBeforeIdx;
+    targetIndex = Math.max(0, Math.min(drag.items.length - 1, targetIndex));
+    drag.targetIndex = targetIndex;
+
+    const shiftPx = drag.draggedWidth + TAB_GAP_PX;
+    for (let i = 0; i < drag.items.length; i++) {
+      if (i === drag.fromIndex) continue;
+      const sibling = drag.items[i].el;
+      let offset = 0;
+      if (targetIndex > drag.fromIndex && i > drag.fromIndex && i <= targetIndex) {
+        offset = -shiftPx;
+      } else if (targetIndex < drag.fromIndex && i >= targetIndex && i < drag.fromIndex) {
+        offset = shiftPx;
+      }
+      sibling.style.transform = offset ? `translate3d(${offset.toFixed(1)}px, 0, 0)` : "translate3d(0, 0, 0)";
+    }
+
+    const indicator = ensureDropIndicator();
+    if (targetIndex === drag.fromIndex) {
+      indicator.style.opacity = "0";
+      return;
+    }
+    const wrapEl = drag.barEl.parentElement;
+    const wrapRect = wrapEl ? wrapEl.getBoundingClientRect() : drag.barEl.getBoundingClientRect();
+    const barRect = drag.barEl.getBoundingClientRect();
+    const refRect = drag.items[targetIndex].rect;
+    let rawX = targetIndex > drag.fromIndex
+      ? refRect.right + TAB_GAP_PX / 2 - 1
+      : refRect.left - TAB_GAP_PX / 2 - 1;
+    rawX = Math.max(wrapRect.left + 2, Math.min(wrapRect.right - 4, rawX));
+    indicator.style.left = `${Math.round(rawX)}px`;
+    indicator.style.top = `${Math.round(barRect.top + 6)}px`;
+    indicator.style.height = `${Math.max(12, Math.round(barRect.height - 12))}px`;
+    indicator.style.opacity = "1";
+  }
+
+  function onTabPointerMove(ev) {
+    const drag = tabDrag;
+    if (!drag || ev.pointerId !== drag.pointerId) return;
+    if (!drag.activated) {
+      if (Math.abs(ev.clientX - drag.startX) < TAB_DRAG_THRESHOLD_PX) return;
+      drag.activated = true;
+      dismissCompletion();
+      ctx.hideAllContextMenus();
+      const itemNodes = Array.from(drag.barEl.querySelectorAll(".tab-item[data-tab-id]"));
+      const fromIndex = itemNodes.findIndex((el) => el.dataset.tabId === drag.tabId);
+      if (fromIndex < 0 || itemNodes.length <= 1) {
+        cancelTabDrag(false);
+        return;
+      }
+      drag.fromIndex = fromIndex;
+      drag.targetIndex = fromIndex;
+      drag.items = itemNodes.map((el) => {
+        const rect = el.getBoundingClientRect();
+        return { el, rect, midX: rect.left + rect.width / 2 };
+      });
+      drag.draggedWidth = drag.items[fromIndex].rect.width;
+      drag.barEl.classList.add("is-tab-dragging");
+      drag.itemEl.classList.add("is-dragging");
+      for (let i = 0; i < drag.items.length; i++) {
+        if (i !== fromIndex) drag.items[i].el.classList.add("is-drop-shifting");
+      }
+      if (typeof drag.itemEl.setPointerCapture === "function") {
+        try {
+          drag.itemEl.setPointerCapture(drag.pointerId);
+        } catch {}
+      }
+    }
+    ev.preventDefault();
+    updateTabDragVisuals(drag, ev.clientX);
+  }
+
+  function onTabPointerUp(ev) {
+    const drag = tabDrag;
+    if (!drag || ev.pointerId !== drag.pointerId) return;
+    const wasActivated = drag.activated;
+    const fromIndex = drag.fromIndex;
+    const targetIndex = drag.targetIndex;
+    cancelTabDrag(wasActivated);
+    if (!wasActivated || fromIndex < 0 || targetIndex < 0 || fromIndex === targetIndex) return;
+    if (fromIndex >= appState.tabs.length || targetIndex >= appState.tabs.length) return;
+    const [moved] = appState.tabs.splice(fromIndex, 1);
+    appState.tabs.splice(targetIndex, 0, moved);
+    skipNextTabFlip = true;
+    renderTabs();
+  }
+
+  function onTabPointerCancel(ev) {
+    if (!tabDrag || (ev && ev.pointerId !== tabDrag.pointerId)) return;
+    cancelTabDrag(true);
+  }
+
+  function onTabDragWindowBlur() {
+    if (!tabDrag) return;
+    cancelTabDrag(true);
+  }
+
+  function handleTabPointerDown(ev, tab, item, bar) {
+    if (ev.button !== 0) return;
+    if (ctx.editingTabId) return;
+    if (appState.tabs.length <= 1) return;
+    if (ev.target instanceof Element && ev.target.closest(".tab-close, .tab-rename-input, #btn-tab-new-inline")) {
+      return;
+    }
+    cancelTabDrag(false);
+    tabDrag = {
+      pointerId: ev.pointerId,
+      tabId: tab.id,
+      itemEl: item,
+      barEl: bar,
+      startX: ev.clientX,
+      startY: ev.clientY,
+      activated: false,
+      fromIndex: -1,
+      targetIndex: -1,
+      items: [],
+      draggedWidth: 0,
+    };
+    window.addEventListener("pointermove", onTabPointerMove, { passive: false });
+    window.addEventListener("pointerup", onTabPointerUp);
+    window.addEventListener("pointercancel", onTabPointerCancel);
+    window.addEventListener("blur", onTabDragWindowBlur);
+  }
 
   function triggerTabEnterMotion(targets, { isNewTab = false } = {}) {
     const els = (targets || []).filter(Boolean);
@@ -185,14 +383,17 @@ export function createTabsModule(ctx) {
   }
 
   function renderTabs() {
+    cancelTabDrag(false);
     const bar = $("tabbar");
     if (!bar) return;
     const prevRects = new Map();
-    if (!ctx.editingTabId) {
+    if (!ctx.editingTabId && !skipNextTabFlip) {
       bar.querySelectorAll(".tab-item[data-tab-id]").forEach((node) => {
         prevRects.set(node.dataset.tabId, node.getBoundingClientRect());
       });
     }
+    const bypassFlip = skipNextTabFlip;
+    skipNextTabFlip = false;
     bar.innerHTML = "";
     let activeEl = null;
     let pendingRenameInput = null;
@@ -295,6 +496,9 @@ export function createTabsModule(ctx) {
         item.appendChild(closeBtn);
       }
 
+      item.addEventListener("pointerdown", (ev) => {
+        handleTabPointerDown(ev, tab, item, bar);
+      });
       item.addEventListener("mousedown", (ev) => {
         if (ev.button === 1) {
           ev.preventDefault();
@@ -305,7 +509,12 @@ export function createTabsModule(ctx) {
         ev.preventDefault();
         openTabContextMenu(ev.clientX, ev.clientY, tab.id);
       });
-      item.addEventListener("click", () => {
+      item.addEventListener("click", (ev) => {
+        if (suppressNextTabClick) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          return;
+        }
         if (ctx.editingTabId !== tab.id) switchTab(tab.id);
       });
       bar.appendChild(item);
@@ -337,7 +546,7 @@ export function createTabsModule(ctx) {
 
     const enterTabId = pendingNewTabId;
     pendingNewTabId = null;
-    if (prevRects.size > 0 && !shouldSkipMotion()) {
+    if (!bypassFlip && prevRects.size > 0 && !shouldSkipMotion()) {
       bar.querySelectorAll(".tab-item[data-tab-id]").forEach((node) => {
         const tabId = node.dataset.tabId;
         const before = prevRects.get(tabId);
@@ -383,6 +592,7 @@ export function createTabsModule(ctx) {
   }
 
   function switchTab(tabId) {
+    dismissCompletion();
     const prevTab = getActiveTab();
     const nextTab = appState.tabs.find((t) => t.id === tabId);
     const alreadyRendered =
@@ -455,6 +665,8 @@ export function createTabsModule(ctx) {
         ctx.activeWorkbenchView = new ErDiagramView();
       } else if (tab.kind === "sqlcmd") {
         ctx.activeWorkbenchView = new SqlCmdView();
+      } else if (tab.kind === "db-overview") {
+        ctx.activeWorkbenchView = new DbOverviewView();
       }
       ctx.activeWorkbenchView?.mount(host, { tab, hooks });
       triggerTabEnterMotion([host]);

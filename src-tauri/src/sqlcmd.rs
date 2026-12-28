@@ -171,28 +171,52 @@ fn find_in_system_path() -> Vec<PathBuf> {
     let mut seen = HashSet::new();
 
     #[cfg(target_os = "windows")]
-    let (tool, arg) = ("where", "mysql");
-    #[cfg(not(target_os = "windows"))]
-    let (tool, arg) = ("which", "mysql");
+    {
+        let mut cmd = Command::new("where");
+        cmd.arg("mysql")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        configure_hidden_command(&mut cmd);
 
-    let mut cmd = Command::new(tool);
-    cmd.arg(arg)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    configure_hidden_command(&mut cmd);
-
-    if let Ok(output) = cmd.output() {
-        if output.status.success() {
-            let text = String::from_utf8_lossy(&output.stdout);
-            for line in text.lines() {
-                let p = line.trim();
-                if p.is_empty() {
-                    continue;
+        if let Ok(output) = cmd.output() {
+            if output.status.success() {
+                let text = String::from_utf8_lossy(&output.stdout);
+                for line in text.lines() {
+                    let p = line.trim();
+                    if p.is_empty() {
+                        continue;
+                    }
+                    let cand = canonicalize_cli_path(Path::new(p));
+                    if cand.is_file() {
+                        let key = cand.to_string_lossy().to_ascii_lowercase();
+                        if seen.insert(key) {
+                            out.push(cand);
+                        }
+                    }
                 }
-                let cand = canonicalize_cli_path(Path::new(p));
-                if cand.is_file() {
-                    let key = cand.to_string_lossy().to_ascii_lowercase();
+            }
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Some(path_var) = std::env::var_os("PATH") {
+            for bin_name in ["mysql", "mariadb"] {
+                for dir in std::env::split_paths(&path_var) {
+                    let candidate = dir.join(bin_name);
+                    if !candidate.is_file() {
+                        continue;
+                    }
+                    let is_exec = std::fs::metadata(&candidate)
+                        .map(|m| m.permissions().mode() & 0o111 != 0)
+                        .unwrap_or(false);
+                    if !is_exec {
+                        continue;
+                    }
+                    let cand = canonicalize_cli_path(&candidate);
+                    let key = cand.to_string_lossy().into_owned();
                     if seen.insert(key) {
                         out.push(cand);
                     }
@@ -200,6 +224,7 @@ fn find_in_system_path() -> Vec<PathBuf> {
             }
         }
     }
+
     out
 }
 
@@ -261,6 +286,8 @@ pub fn collect_common_mysql_cli_candidates() -> Vec<PathBuf> {
         let direct = [
             "/usr/bin/mysql",
             "/usr/local/bin/mysql",
+            "/usr/bin/mariadb",
+            "/usr/local/bin/mariadb",
             "/opt/homebrew/bin/mysql",
             "/opt/homebrew/opt/mysql-client/bin/mysql",
             "/usr/local/mysql/bin/mysql",
@@ -353,7 +380,11 @@ where
         found: false,
         path: String::new(),
         version: String::new(),
-        message: "未在系统 PATH 或常见安装目录中找到 mysql.exe。请在设置中心浏览或填写 MySQL 安装目录下的 bin\\mysql.exe。".to_string(),
+        message: if cfg!(target_os = "windows") {
+            "未在系统 PATH 或常见安装目录中找到 mysql.exe。请在设置中心浏览或填写 MySQL 安装目录下的 bin\\mysql.exe。".to_string()
+        } else {
+            "未在系统 PATH 或常见目录中找到 mysql / mariadb 客户端。请安装 mysql 或 mariadb-clients，或在设置中心手动指定路径（如 /usr/bin/mysql）。".to_string()
+        },
         source: "none".to_string(),
     }
 }
@@ -384,11 +415,22 @@ pub fn detect_mysql_cli_sync(custom_path: Option<&str>, saved_path: &str) -> Mys
     )
 }
 
+#[cfg(test)]
 pub fn build_mysql_cli_args(
     host: &str,
     port: u16,
     user: &str,
     database: Option<&str>,
+) -> Vec<String> {
+    build_mysql_cli_args_with_options(host, port, user, database, false)
+}
+
+pub fn build_mysql_cli_args_with_options(
+    host: &str,
+    port: u16,
+    user: &str,
+    database: Option<&str>,
+    allow_local_infile: bool,
 ) -> Vec<String> {
     let mut args = vec![
         "-h".to_string(),
@@ -402,6 +444,9 @@ pub fn build_mysql_cli_args(
         "--force".to_string(),
         "--default-character-set=utf8mb4".to_string(),
     ];
+    if allow_local_infile {
+        args.push("--local-infile=1".to_string());
+    }
     if let Some(db) = database.map(str::trim).filter(|s| !s.is_empty()) {
         args.push(db.to_string());
     }
@@ -571,11 +616,9 @@ pub async fn start_sqlcmd_session(
         db_state.crypto.decrypt(&profile.encrypted_password)?
     };
 
-    let saved_cli_path = settings_state
-        .get_snapshot()
-        .await
-        .connection
-        .mysql_cli_path;
+    let conn_cfg = settings_state.get_snapshot().await.connection;
+    let saved_cli_path = conn_cfg.mysql_cli_path;
+    let allow_local_infile = conn_cfg.allow_local_infile || profile.allow_local_infile;
 
     let detect = tokio::task::spawn_blocking(move || detect_mysql_cli_sync(None, &saved_cli_path))
         .await
@@ -590,11 +633,12 @@ pub async fn start_sqlcmd_session(
         .filter(|s| !s.is_empty())
         .or_else(|| active_info.database.clone());
 
-    let args = build_mysql_cli_args(
+    let args = build_mysql_cli_args_with_options(
         &active_info.host,
         active_info.port,
         &active_info.user,
         target_db.as_deref(),
+        allow_local_infile,
     );
 
     let mut cmd = Command::new(&detect.path);

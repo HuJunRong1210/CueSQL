@@ -769,6 +769,7 @@
   padding: 0 10px;
   background: transparent;
   border-bottom: 1px solid var(--border);
+  border-radius: calc(var(--radius-panel) - 1px) calc(var(--radius-panel) - 1px) 0 0;
   display: flex;
   align-items: center;
   overflow-x: auto;
@@ -784,7 +785,17 @@
   min-width: max-content;
 }
 
+.tabbar.is-tab-dragging {
+  user-select: none;
+  cursor: grabbing;
+}
+
+.tabbar.is-tab-dragging .tab-item {
+  cursor: grabbing;
+}
+
 .tab-item {
+  position: relative;
   height: 26px;
   align-self: center;
   display: inline-flex;
@@ -799,7 +810,35 @@
   cursor: pointer;
   max-width: 210px;
   flex-shrink: 0;
+  touch-action: pan-x;
   transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease, border-color var(--dur-fast) ease;
+}
+
+.tab-item.is-dragging {
+  z-index: 6;
+  opacity: 0.94;
+  background: var(--surface-card);
+  border-color: var(--accent);
+  box-shadow: var(--shadow-flyout);
+  pointer-events: none;
+  will-change: transform;
+}
+
+.tab-item.is-drop-shifting {
+  transition: transform 160ms var(--ease-spring);
+  will-change: transform;
+}
+
+.tab-drop-indicator {
+  position: fixed;
+  width: 2px;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-tint);
+  pointer-events: none;
+  z-index: 80;
+  transform: translate3d(0, 0, 0);
+  transition: opacity 100ms ease;
 }
 
 .tab-rename-input {
@@ -904,6 +943,7 @@
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  border-radius: 0 0 calc(var(--radius-panel) - 1px) calc(var(--radius-panel) - 1px);
   background: var(--surface-l2);
 }
 
@@ -916,7 +956,7 @@
   flex-direction: column;
   background: transparent;
   border: none;
-  border-radius: 0;
+  border-radius: 0 0 calc(var(--radius-panel) - 1px) calc(var(--radius-panel) - 1px);
   overflow: hidden;
   contain: layout paint style;
 }
@@ -934,11 +974,16 @@
   height: 100%;
   min-height: 0;
   overflow: hidden;
+  border-radius: 0 0 calc(var(--radius-panel) - 1px) calc(var(--radius-panel) - 1px);
   font-family: var(--font-terminal, var(--mono));
   font-size: var(--terminal-font-size, var(--editor-font-size));
   font-weight: var(--terminal-font-weight, 400);
   text-shadow: var(--terminal-text-shadow, none);
   letter-spacing: var(--terminal-letter-spacing, normal);
+}
+
+.cm-editor .cm-gutters {
+  border-bottom-left-radius: calc(var(--radius-panel) - 1px);
 }
 
 .cm-gutters .cm-gutterElement {
@@ -1042,6 +1087,7 @@
 
 .cm-scroller {
   font-family: var(--font-terminal, var(--mono)) !important;
+  border-radius: 0 0 calc(var(--radius-panel) - 1px) calc(var(--radius-panel) - 1px);
 }
 
 .resizer-h {

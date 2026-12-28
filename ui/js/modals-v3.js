@@ -10,12 +10,15 @@ let sqlImportHydrated = false;
 let mockDataHydrated = false;
 let exportDataHydrated = false;
 let createDbHydrated = false;
+let dbDangerHydrated = false;
 let hooks = {};
 let mockCtx = null;
 let mockRules = [];
 let exportState = null;
 let sqlImportPreflight = null;
 let createDbSwitchCb = null;
+let createDbEditState = null; // null = create mode, { database, onDone } = edit charset mode
+let dbDangerState = null;
 
 export function updateDeterminateProgress(prefix, { percent = 0, text = null, visible = true } = {}) {
   const wrap = $(`${prefix}-progress-wrap`);
@@ -775,27 +778,36 @@ const CHARSET_COLLATIONS = {
 };
 
 function renderCreateDbPreview() {
-  const name = ($("createdb-name")?.value || "").trim() || "new_database";
+  const isEdit = Boolean(createDbEditState);
+  const name = isEdit ? createDbEditState.database : ($("createdb-name")?.value || "").trim() || "new_database";
   const escaped = name.replace(/`/g, "``");
   const charset = $("createdb-charset")?.value || "utf8mb4";
   const collation = $("createdb-collation")?.value || "utf8mb4_unicode_ci";
   if ($("createdb-preview")) {
-    $("createdb-preview").textContent = `CREATE DATABASE \`${escaped}\` CHARACTER SET ${charset} COLLATE ${collation};`;
+    const verb = isEdit ? "ALTER DATABASE" : "CREATE DATABASE";
+    $("createdb-preview").textContent = `${verb} \`${escaped}\` CHARACTER SET ${charset} COLLATE ${collation};`;
   }
 }
 
-function syncCreateDbCollations() {
+function syncCreateDbCollations(preferredCollation = null) {
   const charset = $("createdb-charset")?.value || "utf8mb4";
   const colSel = $("createdb-collation");
   if (!colSel) return;
-  const list = CHARSET_COLLATIONS[charset] || CHARSET_COLLATIONS.utf8mb4;
+  const baseList = CHARSET_COLLATIONS[charset] || CHARSET_COLLATIONS.utf8mb4;
+  const list = preferredCollation && !baseList.includes(preferredCollation)
+    ? [preferredCollation, ...baseList]
+    : baseList;
   colSel.innerHTML = list.map((c) => `<option value="${c}">${c}</option>`).join("");
+  if (preferredCollation && list.includes(preferredCollation)) {
+    colSel.value = preferredCollation;
+  }
   syncCustomSelectsIn($("dlg-create-db"));
   renderCreateDbPreview();
 }
 
 async function submitCreateDatabase() {
-  const name = ($("createdb-name")?.value || "").trim();
+  const isEdit = Boolean(createDbEditState);
+  const name = isEdit ? createDbEditState.database : ($("createdb-name")?.value || "").trim();
   const feedback = $("createdb-feedback");
   if (!name || name.length > 64) {
     if (feedback) {
@@ -809,11 +821,12 @@ async function submitCreateDatabase() {
   if (mode === "ReadOnly" || mode === "Sandbox") {
     const safetyBox = $("createdb-safety-box");
     const safetyMsg = $("createdb-safety-msg");
+    const sqlOp = isEdit ? "ALTER DATABASE" : "CREATE DATABASE";
     if (safetyMsg) {
       safetyMsg.textContent =
         mode === "ReadOnly"
-          ? "当前处于「只读模式」，已拦截 CREATE DATABASE。是否切换至正常模式并创建？"
-          : "当前处于「沙盒模式」，CREATE DATABASE 会触发隐式提交。是否切换至正常模式并创建？";
+          ? `当前处于「只读模式」，已拦截 ${sqlOp}。是否切换至正常模式并继续？`
+          : `当前处于「沙盒模式」，${sqlOp} 会触发隐式提交。是否切换至正常模式并继续？`;
     }
     animateModalHeight($("dlg-create-db"), () => safetyBox?.classList.remove("hidden"));
     return;
@@ -821,19 +834,28 @@ async function submitCreateDatabase() {
 
   const charset = $("createdb-charset")?.value || "utf8mb4";
   const collation = $("createdb-collation")?.value || "utf8mb4_unicode_ci";
-  const shouldSwitch = Boolean($("createdb-switch")?.checked);
+  const shouldSwitch = !isEdit && Boolean($("createdb-switch")?.checked);
   const submitBtn = $("btn-createdb-submit");
   if (submitBtn) submitBtn.disabled = true;
   feedback?.classList.add("hidden");
 
   try {
-    const createdName = await api.createDatabase(name, charset, collation);
-    $("dlg-create-db")?.close();
-    hooks.onStatus?.(`已创建数据库 ${createdName}`);
-    hooks.onToast?.(`数据库「${createdName}」创建成功`, "success");
-    await hooks.onRefreshMeta?.();
-    if (shouldSwitch && createDbSwitchCb) {
-      await createDbSwitchCb(createdName);
+    if (isEdit) {
+      await api.alterDatabaseCharset(name, charset, collation);
+      const doneCb = createDbEditState.onDone;
+      $("dlg-create-db")?.close();
+      hooks.onStatus?.(`已更新数据库 ${name} 字符集与排序规则`);
+      hooks.onToast?.(`数据库「${name}」字符集已更新`, "success");
+      await doneCb?.();
+    } else {
+      const createdName = await api.createDatabase(name, charset, collation);
+      $("dlg-create-db")?.close();
+      hooks.onStatus?.(`已创建数据库 ${createdName}`);
+      hooks.onToast?.(`数据库「${createdName}」创建成功`, "success");
+      await hooks.onRefreshMeta?.();
+      if (shouldSwitch && createDbSwitchCb) {
+        await createDbSwitchCb(createdName);
+      }
     }
   } catch (e) {
     if (feedback) {
@@ -852,7 +874,7 @@ function ensureCreateDbHydrated() {
   if (!dlg) return;
   syncCustomSelectsIn(dlg);
   $("createdb-name")?.addEventListener("input", renderCreateDbPreview);
-  $("createdb-charset")?.addEventListener("change", syncCreateDbCollations);
+  $("createdb-charset")?.addEventListener("change", () => syncCreateDbCollations());
   $("createdb-collation")?.addEventListener("change", renderCreateDbPreview);
   $("btn-createdb-submit")?.addEventListener("click", submitCreateDatabase);
   $("btn-createdb-switch-normal")?.addEventListener("click", async () => {
@@ -868,9 +890,16 @@ export function openCreateDatabaseDialog({ onSwitchDatabase = null } = {}) {
     hooks.onToast?.("请先连接 MySQL 数据库", "warn");
     return;
   }
+  createDbEditState = null;
   createDbSwitchCb = onSwitchDatabase;
   ensureCreateDbHydrated();
-  if ($("createdb-name")) $("createdb-name").value = "";
+  if ($("createdb-title")) $("createdb-title").textContent = "创建数据库";
+  if ($("btn-createdb-submit")) $("btn-createdb-submit").textContent = "创建数据库";
+  if ($("createdb-name")) {
+    $("createdb-name").value = "";
+    $("createdb-name").disabled = false;
+  }
+  $("createdb-switch-wrap")?.classList.remove("hidden");
   if ($("createdb-charset")) $("createdb-charset").value = "utf8mb4";
   syncCreateDbCollations();
   $("createdb-safety-box")?.classList.add("hidden");
@@ -879,5 +908,117 @@ export function openCreateDatabaseDialog({ onSwitchDatabase = null } = {}) {
   if (dlg && !dlg.open) {
     dlg.showModal();
     requestAnimationFrame(() => $("createdb-name")?.focus());
+  }
+}
+
+export function openEditDatabaseCharsetDialog({ database, charset = "utf8mb4", collation = "utf8mb4_unicode_ci", onDone = null } = {}) {
+  if (!appState.activeConnection || !database) return;
+  createDbEditState = { database, onDone };
+  createDbSwitchCb = null;
+  ensureCreateDbHydrated();
+  if ($("createdb-title")) $("createdb-title").textContent = `编辑字符集 / 排序规则：${database}`;
+  if ($("btn-createdb-submit")) $("btn-createdb-submit").textContent = "保存修改";
+  if ($("createdb-name")) {
+    $("createdb-name").value = database;
+    $("createdb-name").disabled = true;
+  }
+  $("createdb-switch-wrap")?.classList.add("hidden");
+  const csSel = $("createdb-charset");
+  if (csSel) {
+    csSel.value = CHARSET_COLLATIONS[charset] ? charset : "utf8mb4";
+  }
+  syncCreateDbCollations(collation);
+  $("createdb-safety-box")?.classList.add("hidden");
+  $("createdb-feedback")?.classList.add("hidden");
+  const dlg = $("dlg-create-db");
+  if (dlg && !dlg.open) {
+    dlg.showModal();
+    requestAnimationFrame(() => $("createdb-charset")?.focus());
+  }
+}
+
+function syncDbDangerSubmitState() {
+  if (!dbDangerState) return;
+  const typed = ($("dbdanger-confirm-input")?.value || "").trim();
+  const submitBtn = $("btn-dbdanger-submit");
+  if (submitBtn) submitBtn.disabled = typed !== dbDangerState.database;
+}
+
+function ensureDbDangerHydrated() {
+  if (dbDangerHydrated) return;
+  dbDangerHydrated = true;
+  const dlg = hydrateDialogTemplate("dlg-db-danger");
+  if (!dlg) return;
+  syncCustomSelectsIn(dlg);
+  $("dbdanger-confirm-input")?.addEventListener("input", syncDbDangerSubmitState);
+  $("btn-dbdanger-submit")?.addEventListener("click", async () => {
+    if (!dbDangerState) return;
+    const { database, mode, onDone } = dbDangerState;
+    const submitBtn = $("btn-dbdanger-submit");
+    const feedback = $("dbdanger-feedback");
+    if (submitBtn) submitBtn.disabled = true;
+    feedback?.classList.add("hidden");
+    try {
+      if (mode === "clear") {
+        const clearMode = $("dbdanger-mode")?.value || "truncate_all";
+        const res = await api.clearDatabase(database, clearMode);
+        if (res.failed && res.failed.length > 0) {
+          const lines = res.failed.slice(0, 8).map((f) => `• ${f.name}: ${f.error}`);
+          if (feedback) {
+            feedback.textContent = `已完成 ${res.succeeded.length} 张，失败 ${res.failed.length} 张（可能受外键约束或权限影响）：\n${lines.join("\n")}`;
+            feedback.classList.remove("hidden");
+          }
+          hooks.onToast?.(`清空完成但有 ${res.failed.length} 项失败`, "warn");
+          await onDone?.();
+          return;
+        }
+        $("dlg-db-danger")?.close();
+        hooks.onToast?.(`已清空数据库「${database}」（共 ${res.succeeded.length} 项）`, "success");
+        await onDone?.();
+      } else {
+        await api.dropDatabase(database);
+        $("dlg-db-danger")?.close();
+        hooks.onToast?.(`已删除数据库「${database}」`, "success");
+        await onDone?.();
+      }
+    } catch (e) {
+      if (feedback) {
+        feedback.textContent = String(e);
+        feedback.classList.remove("hidden");
+      }
+    } finally {
+      syncDbDangerSubmitState();
+    }
+  });
+}
+
+export function openDatabaseDangerDialog({ database, mode = "drop", tableCount = 0, onDone = null } = {}) {
+  if (!database) return;
+  const sys = new Set(["mysql", "information_schema", "performance_schema", "sys"]);
+  if (sys.has(database.toLowerCase())) {
+    hooks.onToast?.(`系统核心库「${database}」禁止执行该操作`, "warn");
+    return;
+  }
+  dbDangerState = { database, mode, onDone };
+  ensureDbDangerHydrated();
+  const isClear = mode === "clear";
+  if ($("dbdanger-title")) $("dbdanger-title").textContent = isClear ? `清空数据库：${database}` : `删除数据库：${database}`;
+  if ($("dbdanger-desc")) {
+    $("dbdanger-desc").textContent = isClear
+      ? `该操作不可逆（DDL 会触发隐式提交，无法回滚）！\n目标数据库：${database}（当前已加载约 ${tableCount} 个对象）。\n请确认外键依赖后再执行。`
+      : `该操作不可逆（DROP DATABASE 无法回滚）！\n将永久删除数据库「${database}」及其全部表、视图、数据和例程（约 ${tableCount} 个对象）。`;
+  }
+  $("dbdanger-mode-row")?.classList.toggle("hidden", !isClear);
+  if ($("dbdanger-target-name")) $("dbdanger-target-name").textContent = database;
+  if ($("dbdanger-confirm-input")) $("dbdanger-confirm-input").value = "";
+  $("dbdanger-feedback")?.classList.add("hidden");
+  if ($("btn-dbdanger-submit")) {
+    $("btn-dbdanger-submit").textContent = isClear ? "确认清空数据库" : "确认永久删除";
+    $("btn-dbdanger-submit").disabled = true;
+  }
+  const dlg = $("dlg-db-danger");
+  if (dlg && !dlg.open) {
+    dlg.showModal();
+    requestAnimationFrame(() => $("dbdanger-confirm-input")?.focus());
   }
 }

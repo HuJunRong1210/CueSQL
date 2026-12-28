@@ -98,6 +98,94 @@ export function createQueryRunnerModule(ctx) {
       fixBtn.classList.add("hidden");
     }
 
+    const actionsWrap = $("ed-actions-wrap");
+    const actionFeedback = $("ed-action-feedback");
+    if (actionFeedback) {
+      actionFeedback.textContent = "";
+      actionFeedback.classList.add("hidden");
+    }
+    if (actionsWrap) {
+      actionsWrap.innerHTML = "";
+      const actions = Array.isArray(diag.actions) ? diag.actions : [];
+      if (actions.length > 0) {
+        actionsWrap.classList.remove("hidden");
+        actions.forEach((act) => {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = act.primary ? "btn btn-sm btn-primary" : "btn btn-sm btn-ghost";
+          btn.textContent = act.label || act.id;
+          btn.addEventListener("click", async () => {
+            btn.disabled = true;
+            try {
+              if (act.id === "enable_local_infile") {
+                const msg = await api.enableServerLocalInfile();
+                if (actionFeedback) {
+                  actionFeedback.textContent = msg;
+                  actionFeedback.classList.remove("hidden");
+                }
+                ctx.showFluentToast?.("服务端 local_infile 已临时开启", "success");
+              } else if (act.id === "copy_check_local_infile" || act.id === "copy_check_secure_priv") {
+                const text = act.payload || "SHOW VARIABLES LIKE 'local_infile';";
+                await navigator.clipboard.writeText(text);
+                ctx.showFluentToast?.(`已复制：${text}`, "success");
+              } else if (act.id === "detect_start_mysql") {
+                const services = await api.detectLocalMysqlServices();
+                if (!services || services.length === 0) {
+                  if (actionFeedback) {
+                    actionFeedback.textContent = "未自动检测到本机 MySQL/MariaDB 服务（Linux 请运行 sudo systemctl start mysql；Windows 可点「打开服务管理器」手动启动）。";
+                    actionFeedback.classList.remove("hidden");
+                  }
+                } else {
+                  actionsWrap.querySelectorAll(".ed-svc-btn").forEach((n) => n.remove());
+                  services.forEach((svc) => {
+                    const sBtn = document.createElement("button");
+                    sBtn.type = "button";
+                    sBtn.className = "btn btn-sm btn-primary ed-svc-btn";
+                    sBtn.textContent = `启动 ${svc.name}（${svc.status}）`;
+                    sBtn.addEventListener("click", async () => {
+                      sBtn.disabled = true;
+                      try {
+                        const r = await api.startLocalMysqlService(svc.name);
+                        if (actionFeedback) {
+                          actionFeedback.textContent = r;
+                          actionFeedback.classList.remove("hidden");
+                        }
+                      } catch (err) {
+                        if (actionFeedback) {
+                          actionFeedback.textContent = String(err);
+                          actionFeedback.classList.remove("hidden");
+                        }
+                      } finally {
+                        sBtn.disabled = false;
+                      }
+                    });
+                    actionsWrap.appendChild(sBtn);
+                  });
+                }
+              } else if (act.id === "open_service_manager") {
+                await api.openServiceManager();
+              } else if (act.id === "copy_start_cmd") {
+                const isWin = /win/i.test(navigator.userAgent);
+                const cmd = isWin ? "net start MySQL80" : "sudo systemctl start mysql";
+                await navigator.clipboard.writeText(cmd);
+                ctx.showFluentToast?.(`已复制启动命令：${cmd}`, "success");
+              }
+            } catch (e) {
+              if (actionFeedback) {
+                actionFeedback.textContent = String(e);
+                actionFeedback.classList.remove("hidden");
+              }
+            } finally {
+              btn.disabled = false;
+            }
+          });
+          actionsWrap.appendChild(btn);
+        });
+      } else {
+        actionsWrap.classList.add("hidden");
+      }
+    }
+
     $("dlg-error-doctor").showModal();
     if (diag.fixedSql) fixBtn.focus();
   }
@@ -419,14 +507,82 @@ export function createQueryRunnerModule(ctx) {
     return "确认执行高危 SQL";
   }
 
+  let stopPhase = "idle"; // "idle" | "stopping" | "force"
+  let stopUpgradeTimer = null;
+
+  function clearStopPhase() {
+    stopPhase = "idle";
+    if (stopUpgradeTimer) {
+      clearTimeout(stopUpgradeTimer);
+      stopUpgradeTimer = null;
+    }
+  }
+
   async function runOrStopSql(confirmDangerous = false, overrideTarget = null) {
     if (appState.isExecuting) {
+      if (stopPhase === "force") {
+        ctx.setStatus("正在强制断开并重置连接...");
+        try {
+          const out = await Promise.race([
+            api.forceDisconnectAndReset(),
+            new Promise((_, reject) => setTimeout(() => reject(new Error("强制重置超时")), 5000)),
+          ]);
+          ctx.setStatus(out?.message || "已强制断开卡死连接并重置本地状态");
+          ctx.showFluentToast?.("已强制断开卡死连接并重置状态", "warn");
+        } catch (e) {
+          ctx.showFluentToast?.(`强制重置提示：${e}`, "warn");
+        } finally {
+          clearStopPhase();
+          ctx.endTopbarProgress?.();
+          ctx.updateRunButtonUI(false, "idle");
+        }
+        return;
+      }
+
+      if (stopPhase === "stopping") {
+        return;
+      }
+
+      stopPhase = "stopping";
+      ctx.updateRunButtonUI(true, "stopping");
       ctx.setStatus("正在发送 KILL QUERY 中断信号...");
+      stopUpgradeTimer = setTimeout(() => {
+        if (appState.isExecuting && stopPhase === "stopping") {
+          stopPhase = "force";
+          ctx.updateRunButtonUI(true, "force");
+          ctx.setStatus("中断等待超 3s，再次点击「强制断开并重置」可立即释放工作台");
+        }
+      }, 3000);
+
       try {
-        const msg = await api.stopActiveQuery();
+        const res = await Promise.race([
+          api.stopActiveQuery(),
+          new Promise((_, reject) => setTimeout(() => reject(new Error("发送中断信号超时（7s）")), 7000)),
+        ]);
+        const msg = typeof res === "string" ? res : res?.message || "已发送中断信号";
         ctx.setStatus(msg);
+        if (res?.forceReset) {
+          clearStopPhase();
+          ctx.endTopbarProgress?.();
+          ctx.updateRunButtonUI(false, "idle");
+        } else if (res?.status === "timeout") {
+          stopPhase = "force";
+          ctx.updateRunButtonUI(true, "force");
+        }
       } catch (e) {
-        ctx.showMessageDialog("强停查询失败", String(e));
+        stopPhase = "force";
+        ctx.updateRunButtonUI(true, "force");
+        ctx.setStatus(`中断异常：${e}（可点击「强制断开并重置」）`);
+        ctx.showFluentToast?.(String(e), "warn");
+      } finally {
+        if (!appState.isExecuting) {
+          clearStopPhase();
+          ctx.updateRunButtonUI(false, "idle");
+        } else if (stopPhase === "stopping") {
+          // 仍未结束时保留 3s 自动切换「强制断开并重置」计时器，不卡死按钮
+          const btn = $("btn-run-stop");
+          if (btn) btn.disabled = false;
+        }
       }
       return;
     }
@@ -531,8 +687,9 @@ export function createQueryRunnerModule(ctx) {
       ctx.setStatus("SQL 执行异常");
       ctx.showMessageDialog("SQL 执行失败", String(e), true);
     } finally {
+      clearStopPhase();
       ctx.endTopbarProgress?.();
-      ctx.updateRunButtonUI(false);
+      ctx.updateRunButtonUI(false, "idle");
     }
   }
 

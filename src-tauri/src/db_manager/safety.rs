@@ -114,7 +114,10 @@ impl DbManagerState {
             is_executing: Arc::new(AtomicBool::new(false)),
             schema_cache: Arc::new(RwLock::new(SchemaMetadata::default())),
             in_flight_table_fetches: Arc::new(InFlightFetchCoordinator::default()),
+            active_conn_id: Arc::new(AtomicU64::new(0)),
             active_browse_conn_id: Arc::new(AtomicU64::new(0)),
+            exec_generation: Arc::new(AtomicU64::new(0)),
+            cancel_tx: Arc::new(std::sync::Mutex::new(None)),
             long_task_cancel: Arc::new(AtomicBool::new(false)),
             sandbox_changes: Arc::new(RwLock::new(Vec::new())),
         }
@@ -155,7 +158,13 @@ impl DbManagerState {
 
     pub async fn disconnect_gracefully(&self) {
         self.long_task_cancel.store(true, Ordering::SeqCst);
+        self.active_conn_id.store(0, Ordering::SeqCst);
         self.active_browse_conn_id.store(0, Ordering::SeqCst);
+        if let Ok(mut tx) = self.cancel_tx.lock() {
+            if let Some(sender) = tx.take() {
+                let _ = sender.send(());
+            }
+        }
         let mut guard = self.query_conn.lock().await;
         if let Some(conn) = guard.take() {
             let _ = conn.disconnect().await;
@@ -218,6 +227,7 @@ pub(crate) fn to_summary(c: &StoredConnection) -> ConnectionSummary {
         database: c.database.clone(),
         env_tag: c.env_tag.clone(),
         auto_read_only: c.auto_read_only,
+        allow_local_infile: c.allow_local_infile,
     }
 }
 

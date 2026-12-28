@@ -506,7 +506,7 @@ export class SqlCmdView {
           <div class="sqlcmd-actions">
             <button type="button" class="btn btn-sm btn-ghost" data-sqlcmd-act="clear" title="清空当前终端输出 (clear / cls)">清空屏幕</button>
             <button type="button" class="btn btn-sm btn-ghost" data-sqlcmd-act="copy" title="复制终端输出全部文本">复制输出</button>
-            <button type="button" class="btn btn-sm btn-ghost" data-sqlcmd-act="restart" title="关闭当前会话并重启 mysql.exe 进程">重启会话</button>
+            <button type="button" class="btn btn-sm btn-ghost" data-sqlcmd-act="restart" title="关闭当前会话并重启 mysql 客户端进程">重启会话</button>
           </div>
         </div>
         <div class="sqlcmd-output" data-sqlcmd-output role="log" aria-live="polite"></div>
@@ -560,7 +560,7 @@ export class SqlCmdView {
       this.dbBadgeEl.textContent = `库：${vs.database || "未指定"}`;
     }
     if (this.cliPathEl) {
-      const cli = vs.cliPath || "自动探测 mysql.exe";
+      const cli = vs.cliPath || (navigator.userAgent.includes("Windows") ? "自动探测 mysql.exe" : "自动探测 mysql");
       this.cliPathEl.textContent = cli;
       this.cliPathEl.title = cli;
     }
